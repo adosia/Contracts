@@ -33,12 +33,21 @@
   <main>
     <!-- TAB 1: PRINT STUDIO & CHECKOUT -->
     <section id="tab-studio" class="tab-panel active">
+      <div class="catalog-bar">
+        <div class="search-wrap">
+          <span class="search-icon">&#128269;</span>
+          <input id="catalogSearch" type="text" placeholder="Search doomsday kits, waterproof, battery, whistle, parts..." />
+        </div>
+        <div id="categoryChips" class="cat-chips"></div>
+      </div>
+
       <div class="studio-grid">
         <!-- Left: 3D Print Bed Studio -->
         <div class="studio-stage">
           <div class="stage-toolbar">
             <div class="stage-title-group">
-              <span id="stageModelName" class="stage-model-name">Loading model...</span>
+              <span id="stageModelName" class="stage-model-name">Loading catalog...</span>
+              <span id="stageTypeTag" class="badge orange" style="display:none">MULTI-PART KIT</span>
               <span id="stageEngineTag" class="badge">Analytical Slicer</span>
             </div>
             <div class="stage-tools">
@@ -57,6 +66,11 @@
             </div>
             <button id="btnUploadSTL" class="upload-fab" type="button">+ Drop Claude .STL</button>
             <input id="stlFileInput" type="file" accept=".stl" hidden />
+          </div>
+
+          <div id="kitInspector" class="kit-inspector">
+            <div id="kitPartsRow" class="kit-parts-row"></div>
+            <div id="kitDesc" class="kit-desc"></div>
           </div>
 
           <div id="modelStrip" class="model-strip"></div>

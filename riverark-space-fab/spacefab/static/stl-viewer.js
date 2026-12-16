@@ -16,7 +16,7 @@
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   }
 
-  function parseSTL(buffer) {
+  function parseRawSTL(buffer) {
     var view = new DataView(buffer);
     var isBinary = false;
     if (buffer.byteLength >= 84) {
@@ -41,7 +41,7 @@
 
     if (isBinary) {
       var count = Math.min(view.getUint32(80, true), Math.floor((buffer.byteLength - 84) / 50));
-      var step = count > 16000 ? Math.ceil(count / 16000) : 1;
+      var step = count > 14000 ? Math.ceil(count / 14000) : 1;
       for (var i = 0; i < count; i += step) {
         var off = 84 + i * 50;
         var v0 = [view.getFloat32(off + 12, true), view.getFloat32(off + 16, true), view.getFloat32(off + 20, true)];
@@ -65,19 +65,72 @@
       }
     }
 
-    var cx = (minX + maxX) / 2;
-    var cy = (minY + maxY) / 2;
-    var radius = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1) * 0.52;
+    return { tris: tris, minX: minX, maxX: maxX, minY: minY, maxY: maxY, minZ: minZ, maxZ: maxZ };
+  }
 
-    // Rest model cleanly on Z = 0 build plate!
-    var normalized = tris.map(function (t) {
+  function parseSTL(buffer) {
+    var raw = parseRawSTL(buffer);
+    var cx = (raw.minX + raw.maxX) / 2;
+    var cy = (raw.minY + raw.maxY) / 2;
+    var radius = Math.max(raw.maxX - raw.minX, raw.maxY - raw.minY, raw.maxZ - raw.minZ, 1) * 0.52;
+
+    var normalized = raw.tris.map(function (t) {
       return t.map(function (v) {
-        return [(v[0] - cx) / radius, (v[1] - cy) / radius, (v[2] - minZ) / radius];
+        return [(v[0] - cx) / radius, (v[1] - cy) / radius, (v[2] - raw.minZ) / radius];
       });
     });
 
-    var heightNorm = (maxZ - minZ) / radius;
-    return { tris: normalized, heightNorm: heightNorm };
+    return { tris: normalized, heightNorm: (raw.maxZ - raw.minZ) / radius };
+  }
+
+  function layoutMultiSTL(buffers) {
+    var parts = buffers.map(parseRawSTL).filter(function (p) { return p.tris.length > 0; });
+    if (!parts.length) return { tris: [], heightNorm: 0.4 };
+
+    // Arrange parts cleanly in a 2-column grid on the build plate (Z = 0)
+    var cols = Math.ceil(Math.sqrt(parts.length));
+    var cellW = 0, cellD = 0;
+    parts.forEach(function (p) {
+      cellW = Math.max(cellW, (p.maxX - p.minX) + 14);
+      cellD = Math.max(cellD, (p.maxY - p.minY) + 14);
+    });
+    var rows = Math.ceil(parts.length / cols);
+
+    var combined = [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = 0;
+
+    parts.forEach(function (p, idx) {
+      var col = idx % cols;
+      var row = Math.floor(idx / cols);
+      var targetX = (col - (cols - 1) / 2) * cellW;
+      var targetY = (row - (rows - 1) / 2) * cellD;
+      var pcx = (p.minX + p.maxX) / 2;
+      var pcy = (p.minY + p.maxY) / 2;
+      var step = p.tris.length > 4500 ? Math.ceil(p.tris.length / 4500) : 1;
+
+      for (var i = 0; i < p.tris.length; i += step) {
+        var tri = p.tris[i].map(function (v) {
+          var x = (v[0] - pcx) + targetX;
+          var y = (v[1] - pcy) + targetY;
+          var z = v[2] - p.minZ;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z > maxZ) maxZ = z;
+          return [x, y, z];
+        });
+        combined.push(tri);
+      }
+    });
+
+    var cx = (minX + maxX) / 2;
+    var cy = (minY + maxY) / 2;
+    var radius = Math.max(maxX - minX, maxY - minY, maxZ, 1) * 0.48;
+    var normalized = combined.map(function (t) {
+      return t.map(function (v) {
+        return [(v[0] - cx) / radius, (v[1] - cy) / radius, v[2] / radius];
+      });
+    });
+    return { tris: normalized, heightNorm: maxZ / radius };
   }
 
   function STLViewer(canvas) {
@@ -159,6 +212,12 @@
 
   STLViewer.prototype.loadBuffer = function (buffer) {
     this.mesh = parseSTL(buffer);
+    this.resetCamera();
+    this.render();
+  };
+
+  STLViewer.prototype.loadMultipleBuffers = function (buffers) {
+    this.mesh = layoutMultiSTL(buffers);
     this.resetCamera();
     this.render();
   };

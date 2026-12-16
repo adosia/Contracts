@@ -62,7 +62,9 @@ class SpaceFabApp:
         return self.sandbox_riverark, True
 
     def create_order_and_invoice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        model_id = str(payload.get("model_id") or "").strip()
+        item_type = str(payload.get("item_type") or ("kit" if payload.get("kit_id") else "single")).strip().lower()
+        kit_id = str(payload.get("kit_id") or "").strip()
+        model_id = str(payload.get("model_id") or kit_id).strip()
         material = str(payload.get("material") or "PLA").strip().upper()
         color = str(payload.get("color") or "obsidian").strip().lower()
         layer_height = str(payload.get("layer_height") or "0.20").strip()
@@ -75,15 +77,52 @@ class SpaceFabApp:
         shipping_address = str(payload.get("shipping_address") or "").strip()
         shipping_zip = str(payload.get("shipping_zip") or "").strip()
 
-        model = self.catalog.get_model(model_id)
-        quote = model.quote(
-            material=material,
-            quantity=quantity,
-            layer_height=layer_height,
-            infill_pct=infill_pct,
-            supports=supports,
-            shipping_method=shipping_method,
-        )
+        parts_list = []
+        if item_type == "kit":
+            kit = self.catalog.get_kit(
+                kit_id or model_id,
+                material=material,
+                layer_height=layer_height,
+                infill_pct=infill_pct,
+                supports=supports,
+                quantity=quantity,
+                shipping_method=shipping_method,
+            )
+            item_id = kit["kit_id"]
+            item_name = kit["name"]
+            quote = kit["quote"]
+            parts_list = [
+                {
+                    "part_id": p["part_id"],
+                    "name": p["name"],
+                    "filename": p["filename"],
+                    "quantity": int(p["quantity"]) * quantity,
+                    "role": p.get("role", ""),
+                }
+                for p in kit["parts"]
+            ]
+        else:
+            model = self.catalog.get_model(model_id)
+            item_id = model.model_id
+            item_name = model.name
+            quote = model.quote(
+                material=material,
+                quantity=quantity,
+                layer_height=layer_height,
+                infill_pct=infill_pct,
+                supports=supports,
+                shipping_method=shipping_method,
+            )
+            parts_list = [
+                {
+                    "part_id": model.model_id,
+                    "name": model.name,
+                    "filename": model.filename,
+                    "quantity": quantity,
+                    "role": "Single printable part",
+                }
+            ]
+
         total_usd = float(quote["total_usd"])
 
         printer = self.db.get_printer(machine_id, include_secrets=True)
@@ -106,7 +145,7 @@ class SpaceFabApp:
             trade_no=trade_no,
             items=[
                 {
-                    "description": f"Adosia 3D Print: {model.name} ({material} {layer_height}mm x{quantity})",
+                    "description": f"Adosia {'Kit' if item_type == 'kit' else '3D Print'}: {item_name} ({material} {layer_height}mm x{quantity})",
                     "amount": total_usd,
                 }
             ],
@@ -119,8 +158,10 @@ class SpaceFabApp:
 
         order_record = {
             "order_id": order_id,
-            "model_id": model.model_id,
-            "model_name": model.name,
+            "model_id": item_id,
+            "model_name": item_name,
+            "item_type": item_type,
+            "parts_json": json.dumps(parts_list),
             "material": material,
             "color": color,
             "layer_height": layer_height,
@@ -274,34 +315,63 @@ class SpaceFabApp:
         printer = self.db.get_printer(order["machine_id"], include_secrets=True)
         if not printer:
             raise KeyError("Printer not found.")
-        stl_path = self.catalog.get_model_path(order["model_id"])
-        sliced = slice_stl_to_gcode(
-            stl_path=stl_path,
-            output_dir=self.data_dir / "sliced",
-            layer_height=str(order.get("layer_height") or "0.20"),
-            infill_pct=int(order.get("infill_pct") or 20),
-            supports=bool(order.get("supports")),
+
+        # Support multi-part Kit dispatch (dispatches every STL in the kit)
+        if order.get("item_type") == "kit":
+            parts = json.loads(order.get("parts_json") or "[]")
+            stl_paths = [
+                self.catalog.get_kit_part_path(order["model_id"], p["filename"])
+                for p in parts
+            ]
+        else:
+            stl_paths = [self.catalog.get_model_path(order["model_id"])]
+
+        dispatched_jobs = []
+        for idx, stl_path in enumerate(stl_paths):
+            sliced = slice_stl_to_gcode(
+                stl_path=stl_path,
+                output_dir=self.data_dir / "sliced",
+                layer_height=str(order.get("layer_height") or "0.20"),
+                infill_pct=int(order.get("infill_pct") or 20),
+                supports=bool(order.get("supports")),
+            )
+            artifact_path = Path(sliced["artifact_path"])
+            part_order = dict(order)
+            if len(stl_paths) > 1:
+                part_order["order_id"] = f"{order['order_id']}-P{idx + 1}"
+            d_res = dispatch_print_job(
+                order=part_order,
+                artifact_path=artifact_path,
+                driver=printer.get("printer_driver", "sim"),
+                endpoint=printer.get("printer_endpoint", ""),
+                api_key=printer.get("printer_api_key", ""),
+                bambu_serial=printer.get("bambu_serial", ""),
+                bambu_access_code=printer.get("bambu_access_code", ""),
+                queue_dir=self.queue_dir,
+            )
+            d_res["slicer"] = sliced
+            dispatched_jobs.append(d_res)
+
+        primary_job_id = (
+            dispatched_jobs[0]["print_job_id"]
+            if len(dispatched_jobs) == 1
+            else f"{dispatched_jobs[0]['driver']}:{order['order_id']} ({len(dispatched_jobs)} parts)"
         )
-        artifact_path = Path(sliced["artifact_path"])
-        dispatch = dispatch_print_job(
-            order=order,
-            artifact_path=artifact_path,
-            driver=printer.get("printer_driver", "sim"),
-            endpoint=printer.get("printer_endpoint", ""),
-            api_key=printer.get("printer_api_key", ""),
-            bambu_serial=printer.get("bambu_serial", ""),
-            bambu_access_code=printer.get("bambu_access_code", ""),
-            queue_dir=self.queue_dir,
-        )
-        dispatch["slicer"] = sliced
         updated = self.db.update_order(
             order_id,
             {
                 "fulfillment_status": "printing",
-                "print_job_id": dispatch["print_job_id"],
+                "print_job_id": primary_job_id,
             },
         )
-        return {"order": updated, "dispatch": dispatch}
+        return {
+            "order": updated,
+            "dispatch": {
+                "print_job_id": primary_job_id,
+                "parts_dispatched": len(dispatched_jobs),
+                "jobs": dispatched_jobs,
+            },
+        }
 
     def ship_order_and_attest(
         self, order_id: str, carrier: str, tracking_number: str
@@ -472,6 +542,43 @@ def make_handler(app: SpaceFabApp):
                             "layer_heights": LAYER_HEIGHTS,
                         },
                     )
+                    return
+
+                if path == "/api/catalog":
+                    q_text = (qs.get("q") or [""])[0]
+                    category = (qs.get("category") or [""])[0]
+                    item_type = (qs.get("type") or ["all"])[0]
+                    material = (qs.get("material") or ["PLA"])[0]
+                    layer_height = (qs.get("layer_height") or ["0.20"])[0]
+                    infill_pct = int((qs.get("infill_pct") or ["20"])[0])
+                    supports = (qs.get("supports") or ["0"])[0].lower() in ("1", "true", "yes")
+                    quantity = int((qs.get("quantity") or ["1"])[0])
+                    shipping_method = (qs.get("shipping_method") or ["usps_ground"])[0]
+                    self._send_json(
+                        200,
+                        app.catalog.search_catalog(
+                            q=q_text,
+                            category=category,
+                            item_type=item_type,
+                            material=material,
+                            layer_height=layer_height,
+                            infill_pct=infill_pct,
+                            supports=supports,
+                            quantity=quantity,
+                            shipping_method=shipping_method,
+                        ),
+                    )
+                    return
+
+                m_kit_part = re.match(r"^/api/kits/([^/]+)/parts/([^/]+)$", path)
+                if m_kit_part:
+                    stl_path = app.catalog.get_kit_part_path(m_kit_part.group(1), m_kit_part.group(2))
+                    data = stl_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "model/stl")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
                     return
 
                 if path == "/api/models":
@@ -801,6 +908,15 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
 
 def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
     e = html.escape
+    parts = json.loads(order.get("parts_json") or "[]")
+    parts_html = ""
+    if parts:
+        rows = "".join(
+            f'<li style="margin:4px 0">&#9744; <strong>{int(p.get("quantity", 1))}&times; {e(p.get("name", ""))}</strong>'
+            f' <span class="muted">({e(p.get("filename", ""))})</span></li>'
+            for p in parts
+        )
+        parts_html = f'<div class="lbl" style="margin-top:14px">QC Parts Checklist</div><ul style="list-style:none;padding:0;margin:6px 0 0">{rows}</ul>'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><title>Packing Slip {e(order['order_id'])}</title>
 <style>
@@ -819,9 +935,10 @@ def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
     <div><div class="lbl">Ship To</div><strong>{e(order['buyer_name'])}</strong><br/>{e(order.get('shipping_address') or 'Address on file')}<br/>ZIP: {e(order.get('shipping_zip') or '')}</div>
     <div><div class="lbl">Fulfilled By</div><strong>{e(order['machine_id'])}</strong><br/>Shipping: {e((order.get('shipping_method') or 'usps_ground').replace('_',' ').upper())}<br/>Total Paid: <strong>${order['total_usd']:.2f} USD</strong></div>
   </div>
-  <div class="lbl">3D Printed Part</div>
+  <div class="lbl">{'Multi-Part 3D Kit' if order.get('item_type') == 'kit' else '3D Printed Part'}</div>
   <div style="font-size:1rem;font-weight:700">{e(order['model_name'])} &times; {order['quantity']}</div>
   <div class="muted">{e(order['material'])} ({e(order.get('color','obsidian'))}) &middot; {e(order.get('layer_height','0.20'))}mm layer &middot; {order.get('infill_pct',20)}% infill &middot; {order['filament_grams']}g</div>
+  {parts_html}
   <div style="margin-top:20px;display:flex;align-items:center;gap:16px">
     <canvas id="slipQr" width="110" height="110"></canvas>
     <div class="muted"><strong>Scan for live shipping status &amp; Cardano CIP-68 operator proof</strong><br/><code>{e(track_url)}</code></div>

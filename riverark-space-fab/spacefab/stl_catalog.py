@@ -7,16 +7,31 @@ grams, print duration, and exact USD quote without external slicer binaries.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
 import struct
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .kits_generator import ensure_flagship_kits
 from .shipping import get_shipping_price, quote_shipping_options
 from .slicer import MATERIALS, estimate_slice
+
+KIT_BUNDLE_DISCOUNT = 0.10  # 10% multi-part kit discount on material + machine time
+
+
+def infer_category(filename: str) -> str:
+    low = filename.lower()
+    if any(k in low for k in ("doomsday", "survival", "capsule", "filter", "water", "battery", "vault", "emergency", "hurricane", "solar", "radio", "seed")):
+        return "Doomsday & Off-Grid"
+    if any(k in low for k in ("whistle", "wrench", "clamp", "tool", "tensioner", "spool", "hook", "bracket", "clip", "mount", "jig", "funnel")):
+        return "Field Tools"
+    if any(k in low for k in ("nozzle", "rocket", "space", "drone", "adapter", "gear")):
+        return "Aerospace & Hardware"
+    return "Storage & Desk"
 
 
 @dataclass
@@ -72,6 +87,9 @@ class ModelStats:
         shipping_method: str = "usps_ground",
     ) -> Dict[str, object]:
         out = asdict(self)
+        out["item_type"] = "single"
+        out["category"] = infer_category(self.filename)
+        out["tags"] = [w for w in re.split(r"[-_.\s]+", self.model_id.lower()) if len(w) > 1]
         out["quote"] = self.quote(
             material=material,
             quantity=quantity,
@@ -198,6 +216,7 @@ class ModelCatalog:
         self.models_dir = Path(models_dir)
         self.models_dir.mkdir(parents=True, exist_ok=True)
         ensure_sample_models(self.models_dir)
+        ensure_flagship_kits(self.models_dir)
 
     def list_models(
         self,
@@ -225,6 +244,240 @@ class ModelCatalog:
             except ValueError:
                 continue
         return items
+
+    def list_kits(
+        self,
+        material: str = "PLA",
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        quantity: int = 1,
+        shipping_method: str = "usps_ground",
+    ) -> List[Dict[str, Any]]:
+        kits_root = self.models_dir / "kits"
+        if not kits_root.is_dir():
+            return []
+        kits: List[Dict[str, Any]] = []
+        for manifest_path in sorted(kits_root.glob("*/kit.json")):
+            try:
+                kits.append(
+                    self._load_kit(
+                        manifest_path,
+                        material=material,
+                        layer_height=layer_height,
+                        infill_pct=infill_pct,
+                        supports=supports,
+                        quantity=quantity,
+                        shipping_method=shipping_method,
+                    )
+                )
+            except Exception:
+                continue
+        return kits
+
+    def get_kit(
+        self,
+        kit_id: str,
+        material: str = "PLA",
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        quantity: int = 1,
+        shipping_method: str = "usps_ground",
+    ) -> Dict[str, Any]:
+        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "", kit_id)
+        manifest_path = self.models_dir / "kits" / safe_id / "kit.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Kit not found: {kit_id}")
+        return self._load_kit(
+            manifest_path,
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            shipping_method=shipping_method,
+        )
+
+    def get_kit_part_path(self, kit_id: str, filename: str) -> Path:
+        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "", kit_id)
+        safe_file = sanitize_filename(filename)
+        path = (self.models_dir / "kits" / safe_id / safe_file).resolve()
+        root = (self.models_dir / "kits" / safe_id).resolve()
+        if not str(path).startswith(str(root)) or not path.is_file():
+            raise FileNotFoundError(f"Kit part not found: {kit_id}/{filename}")
+        return path
+
+    def _load_kit(
+        self,
+        manifest_path: Path,
+        material: str = "PLA",
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        quantity: int = 1,
+        shipping_method: str = "usps_ground",
+    ) -> Dict[str, Any]:
+        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+        kit_dir = manifest_path.parent
+        kit_id = str(meta.get("kit_id") or kit_dir.name)
+        qty = max(1, int(quantity))
+
+        parts_out: List[Dict[str, Any]] = []
+        total_vol_cm3 = 0.0
+        total_tris = 0
+        total_pieces = 0
+        max_x = max_y = max_z = 0.0
+
+        for p in meta.get("parts") or []:
+            p_path = kit_dir / p["filename"]
+            if not p_path.is_file():
+                continue
+            stats = self.inspect_file(p_path)
+            p_qty = max(1, int(p.get("quantity") or 1))
+            total_vol_cm3 += stats.volume_cm3 * p_qty
+            total_tris += stats.triangles * p_qty
+            total_pieces += p_qty
+            max_x = max(max_x, stats.size_x_mm)
+            max_y = max(max_y, stats.size_y_mm)
+            max_z = max(max_z, stats.size_z_mm)
+            parts_out.append(
+                {
+                    "part_id": str(p.get("part_id") or stats.model_id),
+                    "name": str(p.get("name") or stats.name),
+                    "filename": stats.filename,
+                    "quantity": p_qty,
+                    "role": str(p.get("role") or ""),
+                    "triangles": stats.triangles,
+                    "size_x_mm": stats.size_x_mm,
+                    "size_y_mm": stats.size_y_mm,
+                    "size_z_mm": stats.size_z_mm,
+                    "volume_cm3": stats.volume_cm3,
+                    "stl_url": f"/api/kits/{kit_id}/parts/{stats.filename}",
+                }
+            )
+
+        if not parts_out:
+            raise ValueError(f"Kit {kit_id} has no valid STL parts.")
+
+        sliced = estimate_slice(
+            volume_cm3=round(total_vol_cm3, 2),
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=qty,
+        )
+        # Apply 10% multi-part kit bundle savings on material + machine time
+        raw_print = float(sliced["material_usd"]) + float(sliced["machine_usd"])
+        bundle_savings = round(raw_print * KIT_BUNDLE_DISCOUNT, 2)
+        discounted_subtotal = round(max(1.0, float(sliced["subtotal_usd"]) - bundle_savings), 2)
+        ship = get_shipping_price(shipping_method, float(sliced["filament_grams"]))
+        shipping_usd = float(ship["price_usd"])
+        total_usd = round(discounted_subtotal + shipping_usd, 2)
+
+        quote = {
+            **sliced,
+            "bundle_discount_usd": bundle_savings,
+            "subtotal_usd": discounted_subtotal,
+            "shipping_method": ship["id"],
+            "shipping_label": ship["label"],
+            "shipping_carrier": ship["carrier"],
+            "shipping_eta": ship["eta"],
+            "shipping_usd": shipping_usd,
+            "shipping_options": quote_shipping_options(float(sliced["filament_grams"])),
+            "total_usd": total_usd,
+        }
+
+        return {
+            "item_type": "kit",
+            "kit_id": kit_id,
+            "model_id": kit_id,
+            "name": str(meta.get("name") or _pretty_name(kit_id)),
+            "category": str(meta.get("category") or "Doomsday & Off-Grid"),
+            "tagline": str(meta.get("tagline") or ""),
+            "description": str(meta.get("description") or ""),
+            "recommended_material": str(meta.get("recommended_material") or "PETG"),
+            "difficulty": str(meta.get("difficulty") or "Easy"),
+            "assembly_notes": str(meta.get("assembly_notes") or ""),
+            "tags": [str(t).lower() for t in (meta.get("tags") or [])],
+            "part_count": len(parts_out),
+            "total_pieces": total_pieces,
+            "parts": parts_out,
+            "triangles": total_tris,
+            "size_x_mm": round(max_x, 1),
+            "size_y_mm": round(max_y, 1),
+            "size_z_mm": round(max_z, 1),
+            "volume_cm3": round(total_vol_cm3, 2),
+            "quote": quote,
+        }
+
+    def search_catalog(
+        self,
+        q: str = "",
+        category: str = "",
+        item_type: str = "all",
+        material: str = "PLA",
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        quantity: int = 1,
+        shipping_method: str = "usps_ground",
+    ) -> Dict[str, Any]:
+        kits = self.list_kits(
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            shipping_method=shipping_method,
+        )
+        models = self.list_models(
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            shipping_method=shipping_method,
+        )
+
+        # Collect all available categories before filtering
+        all_cats = sorted({str(x["category"]) for x in kits + models})
+
+        query = (q or "").strip().lower()
+        cat_filter = (category or "").strip().lower()
+        type_filter = (item_type or "all").strip().lower()
+
+        def matches(item: Dict[str, Any]) -> bool:
+            if type_filter in ("kit", "kits") and item["item_type"] != "kit":
+                return False
+            if type_filter in ("single", "singles", "model") and item["item_type"] != "single":
+                return False
+            if cat_filter and cat_filter != "all" and str(item["category"]).lower() != cat_filter:
+                return False
+            if query:
+                hay = " ".join(
+                    [
+                        str(item.get("name", "")),
+                        str(item.get("category", "")),
+                        str(item.get("tagline", "")),
+                        str(item.get("description", "")),
+                        " ".join(item.get("tags") or []),
+                        " ".join(p.get("name", "") for p in (item.get("parts") or [])),
+                    ]
+                ).lower()
+                return all(tok in hay for tok in query.split())
+            return True
+
+        f_kits = [k for k in kits if matches(k)]
+        f_models = [m for m in models if matches(m)]
+        return {
+            "categories": all_cats,
+            "kits": f_kits,
+            "models": f_models,
+            "items": f_kits + f_models,
+            "total_count": len(f_kits) + len(f_models),
+        }
 
     def get_model(self, model_id: str) -> ModelStats:
         safe = sanitize_filename(model_id)

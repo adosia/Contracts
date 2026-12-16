@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS orders (
     order_id TEXT PRIMARY KEY,
     model_id TEXT NOT NULL,
     model_name TEXT NOT NULL,
+    item_type TEXT NOT NULL DEFAULT 'single',
+    parts_json TEXT NOT NULL DEFAULT '[]',
     material TEXT NOT NULL,
     color TEXT NOT NULL DEFAULT 'obsidian',
     layer_height TEXT NOT NULL DEFAULT '0.20',
@@ -131,6 +133,8 @@ class SpaceFabDB:
                     "shipping_method": "TEXT NOT NULL DEFAULT 'usps_ground'",
                     "shipping_usd": "REAL NOT NULL DEFAULT 5.25",
                     "shipping_address": "TEXT NOT NULL DEFAULT ''",
+                    "item_type": "TEXT NOT NULL DEFAULT 'single'",
+                    "parts_json": "TEXT NOT NULL DEFAULT '[]'",
                 },
             )
 
@@ -395,7 +399,7 @@ class SpaceFabDB:
             conn.execute(
                 """
                 INSERT INTO orders (
-                    order_id, model_id, model_name, material, color,
+                    order_id, model_id, model_name, item_type, parts_json, material, color,
                     layer_height, infill_pct, supports, quantity,
                     total_usd, shipping_method, shipping_usd,
                     filament_grams, print_hours, machine_id,
@@ -405,7 +409,7 @@ class SpaceFabDB:
                     sandbox, payment_status, fulfillment_status,
                     ship_deadline_at, created_at
                 ) VALUES (
-                    :order_id, :model_id, :model_name, :material, :color,
+                    :order_id, :model_id, :model_name, :item_type, :parts_json, :material, :color,
                     :layer_height, :infill_pct, :supports, :quantity,
                     :total_usd, :shipping_method, :shipping_usd,
                     :filament_grams, :print_hours, :machine_id,

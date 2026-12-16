@@ -451,6 +451,56 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
             os.environ.pop("ADOSIA_ADMIN_TOKEN", None)
 
 
+        # 12. Multi-part Doomsday Kit catalog search, kit checkout, multi-part dispatch & QC packing slip
+        code, cat = self._req("GET", "/api/catalog?category=Doomsday%20%26%20Off-Grid&type=kit")
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(len(cat["kits"]), 3)
+        capsule_kit = next(k for k in cat["kits"] if k["kit_id"] == "waterproof-edc-survival-capsule")
+        self.assertEqual(capsule_kit["part_count"], 4)
+        self.assertGreater(capsule_kit["quote"]["bundle_discount_usd"], 0)
+
+        code, q_whistle = self._req("GET", "/api/catalog?q=whistle")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(q_whistle["kits"]), 1)
+        self.assertEqual(q_whistle["kits"][0]["kit_id"], "field-rescue-signaling-kit")
+
+        # Verify each kit part STL serves cleanly and parses with valid positive volume
+        for part in capsule_kit["parts"]:
+            with urlrequest.urlopen(f"{self.base_url}{part['stl_url']}", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                tris, dims, vol = parse_stl_bytes(resp.read())
+                self.assertGreater(tris, 10)
+                self.assertGreater(vol, 1.0)
+
+        # Place multi-part kit order -> settle -> verify all 4 STL parts dispatch + QC checklist renders
+        code, kit_order = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "color": "signal",
+                "machine_id": "ADOSIA-PRINTER-02",
+                "buyer_name": "Prepper Alex",
+                "shipping_zip": "33101",
+            },
+        )
+        self.assertEqual(code, 201)
+        k_oid = kit_order["order"]["order_id"]
+        self.assertEqual(kit_order["order"]["item_type"], "kit")
+
+        code, k_paid = self._req("POST", f"/api/orders/{k_oid}/simulate-pay")
+        self.assertEqual(code, 200)
+        self.assertIn("4 parts", k_paid["order"]["print_job_id"])
+
+        with urlrequest.urlopen(f"{self.base_url}/api/orders/{k_oid}/packing-slip", timeout=5) as resp:
+            slip = resp.read().decode("utf-8")
+            self.assertIn("QC Parts Checklist", slip)
+            self.assertIn("Ribbed Capsule Body", slip)
+            self.assertIn("MOLLE Belt Holster", slip)
+
+
 class TestCardanoCBORAndProviderSync(unittest.TestCase):
     def test_printer_datum_cbor_roundtrip_and_multi_provider_sync(self) -> None:
         sample = {
