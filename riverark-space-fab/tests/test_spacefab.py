@@ -16,7 +16,6 @@ from spacefab.cardano_bond import (
     Ed25519ShippingOracle,
     _normalize_koios_utxos,
     _normalize_kupo_utxos,
-    _normalize_maestro_utxos,
     compute_order_cap_usd,
     decode_bond_utxos,
     fetch_bond_utxos,
@@ -489,20 +488,7 @@ class TestCardanoCBORAndProviderSync(unittest.TestCase):
         self.assertEqual(len(u_parsed), 1)
         self.assertEqual(u_parsed[0]["utxo_ref"], f"{'88' * 32}#1")
 
-        # 3. Maestro format
-        maestro_raw = [
-            {
-                "tx_hash": "77" * 32,
-                "index": 2,
-                "assets": [{"unit": "lovelace", "amount": "752000000"}, {"unit": ref_unit, "amount": "1"}],
-                "datum": {"bytes": cbor_hex},
-            }
-        ]
-        m_parsed = decode_bond_utxos(_normalize_maestro_utxos(maestro_raw), policy_id=policy)
-        self.assertEqual(len(m_parsed), 1)
-        self.assertEqual(m_parsed[0]["bond_lovelace"], 750_000_000)
-
-        # 4. Live mock Koios HTTP fetch
+        # 3. Live mock Koios HTTP fetch
         class MockKoios(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
                 return

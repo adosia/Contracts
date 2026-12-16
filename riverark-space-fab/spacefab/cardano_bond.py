@@ -236,12 +236,6 @@ KOIOS_URLS = {
     "preview": "https://preview.koios.rest/api/v1",
 }
 
-MAESTRO_URLS = {
-    "mainnet": "https://mainnet.gomaestro-api.org/v1",
-    "preprod": "https://preprod.gomaestro-api.org/v1",
-    "preview": "https://preview.gomaestro-api.org/v1",
-}
-
 
 def fetch_bond_utxos(
     script_address: str,
@@ -250,7 +244,7 @@ def fetch_bond_utxos(
     api_key: Optional[str] = None,
     endpoint_url: Optional[str] = None,
 ) -> list:
-    """Provider-agnostic read-only Cardano UTxO lookup (Koios, self-hosted Kupo, or Maestro).
+    """Self-sovereign read-only Cardano UTxO lookup (Koios or self-hosted Kupo).
 
     Defaults to Koios (decentralized community Cardano API; works without an API key)
     and supports self-hosted Kupo (`KUPO_URL`) for zero third-party dependency.
@@ -292,20 +286,7 @@ def fetch_bond_utxos(
             enriched.append({**m, "_resolved_inline_datum": inline_hex})
         return _normalize_kupo_utxos(enriched)
 
-    if prov == "maestro":
-        base = (endpoint_url or os.environ.get("MAESTRO_URL") or MAESTRO_URLS.get(net, MAESTRO_URLS["preprod"])).rstrip("/")
-        key = api_key or os.environ.get("MAESTRO_API_KEY", "").strip()
-        if not key:
-            raise ValueError("Maestro provider requires MAESTRO_API_KEY.")
-        req = urlrequest.Request(
-            f"{base}/addresses/{script_address}/utxos",
-            headers={"api-key": key, "Accept": "application/json"},
-        )
-        with urlrequest.urlopen(req, timeout=12) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        return _normalize_maestro_utxos(payload.get("data", []))
-
-    raise ValueError(f"Unsupported Cardano provider '{prov}'. Use 'koios', 'kupo', or 'maestro'.")
+    raise ValueError(f"Unsupported Cardano provider '{prov}'. Use 'koios' or self-hosted 'kupo'.")
 
 
 def _normalize_koios_utxos(rows: list) -> list:
@@ -345,32 +326,6 @@ def _normalize_kupo_utxos(rows: list) -> list:
                 "lovelace": int(val.get("coins") or 0),
                 "assets": assets,
                 "inline_datum": r.get("_resolved_inline_datum", ""),
-            }
-        )
-    return out
-
-
-def _normalize_maestro_utxos(rows: list) -> list:
-    out = []
-    for r in rows or []:
-        datum = r.get("datum") or {}
-        inline_hex = datum.get("bytes", "") if isinstance(datum, dict) else ""
-        assets = {}
-        lovelace = 0
-        for a in r.get("assets") or []:
-            unit = str(a.get("unit") or "")
-            qty = int(a.get("amount") or 0)
-            if unit == "lovelace":
-                lovelace = qty
-            else:
-                assets[unit] = qty
-        out.append(
-            {
-                "tx_hash": r.get("tx_hash", ""),
-                "output_index": int(r.get("index") or 0),
-                "lovelace": lovelace,
-                "assets": assets,
-                "inline_datum": inline_hex,
             }
         )
     return out

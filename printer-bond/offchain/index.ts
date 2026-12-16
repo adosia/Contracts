@@ -11,12 +11,11 @@
  *   - cooldown : Enter 7-day Cooldown prior to withdrawal
  *   - withdraw : Reclaim ADA bond after cooldown while keeping CIP-68 reputation intact
  *
- * Env vars (provider-agnostic — zero Blockfrost dependency):
- *   CARDANO_PROVIDER        "koios" (default) | "kupmios" | "maestro"
+ * Env vars (self-sovereign — zero centralized SaaS API dependency):
+ *   CARDANO_PROVIDER        "koios" (default) | "kupmios"
  *   CARDANO_NETWORK         "Preprod" (default) | "Mainnet"
- *   KOIOS_URL               Optional custom Koios URL (defaults to public Koios)
- *   KUPO_URL / OGMIOS_URL   Required when CARDANO_PROVIDER=kupmios (self-hosted node)
- *   MAESTRO_API_KEY         Required when CARDANO_PROVIDER=maestro
+ *   KOIOS_URL               Optional custom Koios URL (defaults to community Koios)
+ *   KUPO_URL / OGMIOS_URL   Used when CARDANO_PROVIDER=kupmios (self-hosted node)
  *   OPERATOR_SEED_PHRASE    Operator 24-word mnemonic (never committed)
  */
 
@@ -29,7 +28,6 @@ import {
   Koios,
   Kupmios,
   Lucid,
-  Maestro,
   credentialToAddress,
   fromText,
   getAddressDetails,
@@ -98,10 +96,6 @@ async function initLucid() {
     const kupoUrl = process.env.KUPO_URL || "http://127.0.0.1:1442";
     const ogmiosUrl = process.env.OGMIOS_URL || "http://127.0.0.1:1337";
     provider = new Kupmios(kupoUrl, ogmiosUrl);
-  } else if (providerKind === "maestro") {
-    const apiKey = process.env.MAESTRO_API_KEY;
-    if (!apiKey) throw new Error("Set MAESTRO_API_KEY when CARDANO_PROVIDER=maestro.");
-    provider = new Maestro({ network, apiKey });
   } else {
     const koiosUrl =
       process.env.KOIOS_URL ||
