@@ -1180,15 +1180,19 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Order {e(order['order_id'])} — Adosia Space Fab</title>
+<link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
 <link rel="stylesheet" href="/styles.css"/></head>
 <body style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px">
-  <div class="panel" style="max-width:600px;width:100%">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-      <div class="brand-wrap"><div class="brand-mark">A</div><div>
-        <div class="brand-title">Order {e(order['order_id'])}</div>
-        <div class="brand-sub">Adosia Space Fab &middot; Paid via riverArk Strike USD</div>
-      </div></div>
-      <span class="badge green">${order['total_usd']:.2f} USD</span>
+  <div class="panel" style="max-width:620px;width:100%">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px">
+      <div class="brand-wrap">
+        <img class="brand-emblem" src="/assets/adosia-icon.png" alt="Adosia"/>
+        <div>
+          <img src="/assets/adosia-wordmark-white.png" alt="Adosia" style="height:15px;display:block;margin-bottom:3px"/>
+          <div class="brand-sub">Order <strong class="mono" style="color:var(--text)">{e(order['order_id'])}</strong> &middot; Settled via riverArk USD</div>
+        </div>
+      </div>
+      <span class="badge green num">${order['total_usd']:.2f} USD</span>
     </div>
     {protection_banner}
     <div class="stepper">
@@ -1209,7 +1213,13 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
         <div style="color:var(--text-2);margin-top:4px">Fulfilled by <strong>{e(printer.get('display_name', order['machine_id']))}</strong> ({printer.get('bond_ada', 0)} ADA bonded)</div>
       </div>
     </div>
-    <div style="margin-top:16px;text-align:center"><a href="/" class="btn btn-secondary btn-sm">Back to Print Studio</a></div>
+    <div style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <span style="display:inline-flex;align-items:center;gap:6px;font-size:0.74rem;color:var(--text-3)">
+        <img src="/assets/riverark-mark.png" alt="riverArk" style="width:15px;height:15px;border-radius:50%"/>
+        Powered by riverArk + Cardano ADA Bonds
+      </span>
+      <a href="/" class="btn btn-secondary btn-sm">Back to Marketplace</a>
+    </div>
   </div>
 </body></html>"""
 
@@ -1226,18 +1236,25 @@ def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
         )
         parts_html = f'<div class="lbl" style="margin-top:14px">QC Parts Checklist</div><ul style="list-style:none;padding:0;margin:6px 0 0">{rows}</ul>'
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"/><title>Packing Slip {e(order['order_id'])}</title>
+<html lang="en"><head><meta charset="utf-8"/><title>ADOSIA SPACE FAB — Packing Slip {e(order['order_id'])}</title>
+<link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
 <style>
-  body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;max-width:560px;margin:24px auto;padding:24px;border:2px solid #111;border-radius:10px}}
+  body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;max-width:560px;margin:24px auto;padding:24px;border:2px solid #111;border-radius:12px}}
   h1{{margin:0 0 4px;font-size:1.35rem}} .muted{{color:#555;font-size:0.86rem}}
   .grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0;padding:14px 0;border-top:1px solid #ddd;border-bottom:1px solid #ddd}}
   .lbl{{font-size:0.72rem;text-transform:uppercase;letter-spacing:0.06em;color:#666;font-weight:700;margin-bottom:4px}}
   @media print{{.no-print{{display:none}} body{{border:none;margin:0}}}}
 </style></head>
 <body>
-  <div style="display:flex;justify-content:space-between;align-items:flex-start">
-    <div><h1>ADOSIA SPACE FAB</h1><div class="muted">Packing Slip &middot; Non-Custodial riverArk USD Fulfillment</div></div>
-    <div style="text-align:right;font-family:monospace;font-weight:700;font-size:1.1rem">{e(order['order_id'])}</div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
+        <img src="/assets/adosia-wordmark-dark.png" alt="ADOSIA SPACE FAB" style="height:22px;display:block"/>
+        <span style="font-size:0.72rem;font-weight:800;letter-spacing:0.1em;padding:2px 7px;border:1.5px solid #111;border-radius:5px">SPACE FAB</span>
+      </div>
+      <div class="muted">Packing Slip &middot; Non-Custodial riverArk USD Fulfillment</div>
+    </div>
+    <div style="text-align:right;font-family:monospace;font-weight:700;font-size:1.08rem">{e(order['order_id'])}</div>
   </div>
   <div class="grid">
     <div><div class="lbl">Ship To</div><strong>{e(order['buyer_name'])}</strong><br/>{e(order.get('shipping_address') or 'Address on file')}<br/>ZIP: {e(order.get('shipping_zip') or '')}</div>

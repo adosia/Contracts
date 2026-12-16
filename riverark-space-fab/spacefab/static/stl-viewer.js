@@ -253,16 +253,24 @@
     '  vec3 N = normalize(vNorm);\n' +
     '  if (!gl_FrontFacing) N = -N;\n' +
     '  vec3 V = normalize(uEye - vPos);\n' +
-    '  vec3 L1 = normalize(vec3(0.55, 0.45, 0.85));\n' +
-    '  vec3 L2 = normalize(vec3(-0.65, -0.50, 0.55));\n' +
-    '  vec3 L3 = normalize(vec3(0.0, -0.60, -0.35));\n' +
+    '  // 3-point aerospace studio lighting: warm key, cool cyan-slate fill, sharp top-back rim\n' +
+    '  vec3 L1 = normalize(vec3(0.58, 0.42, 0.82));\n' +
+    '  vec3 L2 = normalize(vec3(-0.70, -0.45, 0.48));\n' +
+    '  vec3 L3 = normalize(vec3(-0.15, 0.72, 0.55));\n' +
     '  float diff1 = max(dot(N, L1), 0.0);\n' +
-    '  float diff2 = max(dot(N, L2), 0.0) * 0.36;\n' +
-    '  float diff3 = max(dot(N, L3), 0.0) * 0.14;\n' +
+    '  float diff2 = max(dot(N, L2), 0.0) * 0.34;\n' +
+    '  float diff3 = max(dot(N, L3), 0.0) * 0.20;\n' +
     '  vec3 H1 = normalize(L1 + V);\n' +
-    '  float spec = pow(max(dot(N, H1), 0.0), 36.0) * 0.28;\n' +
-    '  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.12;\n' +
-    '  vec3 col = uColor * (0.24 + diff1 * 0.72 + diff2 + diff3) + vec3(spec + fresnel);\n' +
+    '  vec3 H2 = normalize(L3 + V);\n' +
+    '  float spec1 = pow(max(dot(N, H1), 0.0), 44.0) * 0.34;\n' +
+    '  float spec2 = pow(max(dot(N, H2), 0.0), 22.0) * 0.14;\n' +
+    '  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.18;\n' +
+    '  // Subtle grounded contact ambient occlusion near the heated PEI build plate (z=0)\n' +
+    '  float groundAO = smoothstep(0.0, 0.18, vPos.z) * 0.18 + 0.82;\n' +
+    '  vec3 warmKey = vec3(1.0, 0.98, 0.95) * (diff1 * 0.74);\n' +
+    '  vec3 coolFill = vec3(0.76, 0.88, 1.0) * (diff2 + diff3 * 0.7);\n' +
+    '  vec3 rimTint = vec3(0.85, 0.93, 1.0) * fresnel;\n' +
+    '  vec3 col = uColor * (vec3(0.22) + warmKey + coolFill) * groundAO + vec3(spec1 + spec2) + rimTint;\n' +
     '  gl_FragColor = vec4(col, uAlpha);\n' +
     '}\n';
 
@@ -383,7 +391,7 @@
     gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(grid), gl.STATIC_DRAW);
 
-    // Center crosshair axes
+    // Center crosshair axes + outer build-plate rim border
     var axes = new Float32Array([
       0, -h, zGrid + 0.0005, 0, h, zGrid + 0.0005,
       -h, 0, zGrid + 0.0005, h, 0, zGrid + 0.0005,
@@ -391,6 +399,16 @@
     this.axesBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.axesBuf);
     gl.bufferData(gl.ARRAY_BUFFER, axes, gl.STATIC_DRAW);
+
+    var rim = new Float32Array([
+      -h, -h, zGrid + 0.0008,  h, -h, zGrid + 0.0008,
+       h, -h, zGrid + 0.0008,  h,  h, zGrid + 0.0008,
+       h,  h, zGrid + 0.0008, -h,  h, zGrid + 0.0008,
+      -h,  h, zGrid + 0.0008, -h, -h, zGrid + 0.0008,
+    ]);
+    this.rimBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.rimBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, rim, gl.STATIC_DRAW);
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -470,22 +488,22 @@
     }
 
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.045, 0.045, 0.06, 1.0);
+    gl.clearColor(0.039, 0.044, 0.059, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     var targetZ = this.meshInfo ? Math.min(0.75, this.meshInfo.heightNorm * 0.42) : 0.3;
-    var dist = 3.25 / this.zoom;
+    var dist = 3.18 / this.zoom;
     var cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     var eye = [
       dist * cp * Math.cos(this.yaw),
       dist * cp * Math.sin(this.yaw),
       targetZ + dist * sp,
     ];
-    var proj = mat4Perspective((38 * Math.PI) / 180, w / h, 0.05, 50.0);
+    var proj = mat4Perspective((36 * Math.PI) / 180, w / h, 0.05, 50.0);
     var view = mat4LookAt(eye, [0, 0, targetZ], [0, 0, 1]);
     var mvp = mat4Mul(proj, view);
 
-    // 1. Draw PEI Build Plate + Grid
+    // 1. Draw PEI Build Plate + Grid + Outer Rim
     gl.useProgram(this.flatProg);
     var fPos = gl.getAttribLocation(this.flatProg, 'aPos');
     var fMVP = gl.getUniformLocation(this.flatProg, 'uMVP');
@@ -495,17 +513,22 @@
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.plateBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 0.095, 0.095, 0.115, 1.0);
+    gl.uniform4f(fCol, 0.075, 0.084, 0.11, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 1.0, 1.0, 1.0, 0.09);
+    gl.uniform4f(fCol, 0.72, 0.82, 1.0, 0.085);
     gl.drawArrays(gl.LINES, 0, this.gridCount);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.rimBuf);
+    gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4f(fCol, 0.72, 0.84, 1.0, 0.22);
+    gl.drawArrays(gl.LINES, 0, 8);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.axesBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 0.976, 0.451, 0.086, 0.35);
+    gl.uniform4f(fCol, 0.976, 0.451, 0.086, 0.44);
     gl.drawArrays(gl.LINES, 0, 4);
 
     if (!this.meshInfo) return;
@@ -550,26 +573,25 @@
     }
   };
 
-  // Shared offscreen WebGL renderer for instant 3D Marketplace Card thumbnails
+  // Shared offscreen WebGL renderer for instant hi-res 3D Marketplace Card thumbnails
   var _thumbViewer = null;
   STLViewer.renderThumbnail = function (buffers, hexColor) {
     try {
       if (!_thumbViewer) {
         var offCanvas = document.createElement('canvas');
-        offCanvas.width = 480;
-        offCanvas.height = 320;
+        offCanvas.width = 600;
+        offCanvas.height = 380;
         // Override getBoundingClientRect so render() uses exact offscreen size
-        offCanvas.getBoundingClientRect = function () { return { width: 480, height: 320 }; };
+        offCanvas.getBoundingClientRect = function () { return { width: 600, height: 380 }; };
         _thumbViewer = new STLViewer(offCanvas);
         _thumbViewer.setSpinning(false);
-        // Need preserveDrawingBuffer? Call toDataURL synchronously right after render()!
       }
       _thumbViewer.colorRgb = hexToRgb01(hexColor || '#f97316');
       var info = buildMeshBuffers(buffers.map(parseRawSTL));
       _thumbViewer._uploadMesh(info);
-      _thumbViewer.yaw = 0.72;
-      _thumbViewer.pitch = 0.50;
-      _thumbViewer.zoom = 1.08;
+      _thumbViewer.yaw = 0.74;
+      _thumbViewer.pitch = 0.46;
+      _thumbViewer.zoom = 1.12;
       _thumbViewer.render();
       return _thumbViewer.canvas.toDataURL('image/png');
     } catch (_) {

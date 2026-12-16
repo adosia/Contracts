@@ -115,7 +115,9 @@
 
     document.getElementById('buyerNav').style.display = isOp ? 'none' : 'flex';
     document.getElementById('operatorNav').style.display = isOp ? 'flex' : 'none';
-    document.getElementById('btnModeToggle').textContent = isOp ? '← Back to Storefront' : 'Operator Portal';
+    var modeBtn = document.getElementById('btnModeToggle');
+    modeBtn.textContent = isOp ? '← Back to Storefront' : 'Operator Portal';
+    modeBtn.classList.toggle('is-operator', isOp);
 
     document.querySelectorAll('.tab-btn').forEach(function (b) {
       b.classList.toggle('active', b.dataset.tab === tabId);
@@ -140,10 +142,44 @@
     switchTab(state.mode === 'buyer' ? 'orders' : 'marketplace');
   });
   document.getElementById('brandHome').addEventListener('click', function () { switchTab('marketplace'); });
+  document.getElementById('brandHome').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab('marketplace'); }
+  });
   document.getElementById('btnBackToMarket').addEventListener('click', function () { switchTab('marketplace'); });
   document.getElementById('btnHeroStudio').addEventListener('click', function () { switchTab('studio'); });
   document.getElementById('btnHeroUpload').addEventListener('click', function () {
     document.getElementById('stlFileInput').click();
+  });
+
+  // Reset Marketplace Filters
+  document.getElementById('btnResetFilters').addEventListener('click', function () {
+    state.searchQuery = '';
+    state.categoryFilter = 'all';
+    state.typeFilter = 'all';
+    state.sortBy = 'featured';
+    state.maxPrice = '';
+    state.maxHours = '';
+    document.getElementById('marketSearch').value = '';
+    document.getElementById('marketSort').value = 'featured';
+    document.getElementById('marketMaxPrice').value = '';
+    document.getElementById('marketMaxHours').value = '';
+    loadCatalog();
+  });
+
+  // Global Keyboard Shortcuts ('/' focuses search, 'Escape' closes modals/drawers)
+  document.addEventListener('keydown', function (e) {
+    var tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+      e.preventDefault();
+      if (state.activeTab !== 'marketplace') switchTab('marketplace');
+      var inp = document.getElementById('marketSearch');
+      if (inp) { inp.focus(); inp.select(); }
+    } else if (e.key === 'Escape') {
+      document.getElementById('cartDrawerBackdrop').classList.remove('open');
+      if (document.getElementById('checkoutModal').classList.contains('open')) {
+        closeCheckoutModal();
+      }
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -228,13 +264,29 @@
     var kitsCount = state.allItems.filter(function (x) { return x.item_type === 'kit'; }).length;
     var singleCount = state.allItems.length - kitsCount;
     document.getElementById('heroCatalogStat').innerHTML =
-      '<span class="dot"></span> ' + kitsCount + ' Multi-Part Kits &middot; ' + singleCount + ' Single Parts';
+      '<span class="dot orange"></span> ' + kitsCount + ' Multi-Part Kits &middot; ' + singleCount + ' Single Parts';
+
+    var hasFilters = Boolean(
+      state.searchQuery.trim() ||
+      state.categoryFilter !== 'all' ||
+      state.typeFilter !== 'all' ||
+      state.maxPrice ||
+      state.maxHours
+    );
+    var resCountEl = document.getElementById('marketResultCount');
+    if (resCountEl) {
+      resCountEl.textContent = 'Showing ' + state.items.length + ' of ' + state.allItems.length + ' designs';
+    }
+    var resetBtn = document.getElementById('btnResetFilters');
+    if (resetBtn) {
+      resetBtn.style.display = hasFilters ? 'inline-block' : 'none';
+    }
 
     if (!state.items.length) {
       grid.innerHTML =
-        '<div class="panel" style="grid-column:1/-1;text-align:center;padding:38px">' +
-          '<strong>No designs match your filters.</strong>' +
-          '<div style="color:var(--text-2);font-size:0.84rem;margin-top:6px">Clear search/budget filters or upload a custom Claude .STL file.</div>' +
+        '<div class="panel" style="grid-column:1/-1;text-align:center;padding:42px 24px">' +
+          '<strong style="font-size:1rem">No designs match your current filters.</strong>' +
+          '<div style="color:var(--text-2);font-size:0.84rem;margin-top:6px">Clear your search or budget filters, or upload a custom .STL directly into the 3D Studio.</div>' +
         '</div>';
       return;
     }
@@ -253,28 +305,29 @@
 
       var descLine = isKit
         ? escapeHtml(item.tagline || item.description || (item.part_count + ' interlocking STL parts'))
-        : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' × ' + item.size_y_mm + ' × ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm³)');
+        : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' &times; ' + item.size_y_mm + ' &times; ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm&sup3;)');
 
       card.innerHTML =
         '<div class="thumb-stage">' +
           '<img alt="' + escapeHtml(item.name) + '" style="display:' + (THUMB_CACHE[key] ? 'block' : 'none') + '" src="' + (THUMB_CACHE[key] || '') + '" />' +
-          '<div class="thumb-placeholder" style="display:' + (THUMB_CACHE[key] ? 'none' : 'grid') + '">Rendering 3D preview...</div>' +
+          '<div class="thumb-placeholder" style="display:' + (THUMB_CACHE[key] ? 'none' : 'grid') + '">Rendering WebGL 3D preview...</div>' +
           '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
+          '<div class="thumb-hover-pill">Inspect in 3D Studio &rarr;</div>' +
         '</div>' +
         '<div class="product-body">' +
           '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           '<div class="product-specs num">' +
-            '<span>' + q.filament_grams + 'g filament</span>' +
-            '<span>&middot; ' + q.print_hours + ' hrs</span>' +
-            (isKit ? '<span>&middot; ' + item.part_count + ' STLs</span>' : '') +
+            '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
+            '<span class="spec-pill">' + q.print_hours + ' hrs</span>' +
+            (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
-            '<div class="product-price num">$' + q.total_usd.toFixed(2) + ' <small>USD</small></div>' +
+            '<div class="product-price num">$' + q.total_usd.toFixed(2) + '<small>USD</small></div>' +
             '<div class="product-actions">' +
               '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">3D Studio</button>' +
-              '<button class="btn btn-cta btn-sm" style="width:auto;padding:6px 11px" data-addcart="' + escapeHtml(key) + '" type="button">+ Cart</button>' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px" data-addcart="' + escapeHtml(key) + '" type="button">+ Cart</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -380,18 +433,24 @@
       gramsTotal += c.unit_grams * c.quantity;
       hoursTotal += c.unit_hours * c.quantity;
 
+      var thumbKey = c.item_type + ':' + c.model_id;
+      var thumbHtml = THUMB_CACHE[thumbKey]
+        ? '<img class="cart-thumb" src="' + THUMB_CACHE[thumbKey] + '" alt="' + escapeHtml(c.name) + '" />'
+        : '<img class="cart-thumb" src="/assets/adosia-icon.png" alt="Adosia" style="padding:10px;opacity:0.65" />';
+
       var row = document.createElement('div');
       row.className = 'cart-item';
       row.innerHTML =
-        '<div style="flex:1">' +
-          '<div style="font-weight:650;font-size:0.86rem">' + escapeHtml(c.name) + ' ' +
-            (c.item_type === 'kit' ? '<span class="badge orange" style="font-size:0.64rem;padding:2px 6px">' + c.part_count + ' STLs</span>' : '') +
+        thumbHtml +
+        '<div style="flex:1;min-width:0">' +
+          '<div style="font-weight:680;font-size:0.86rem">' + escapeHtml(c.name) + ' ' +
+            (c.item_type === 'kit' ? '<span class="badge orange" style="font-size:0.63rem;padding:2px 6px">' + c.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' +
             escapeHtml(c.material) + ' &middot; ' + escapeHtml(c.color_name || c.color) + ' &middot; ' +
             escapeHtml(c.layer_height) + 'mm &middot; ' + c.infill_pct + '% infill' +
           '</div>' +
-          '<div style="margin-top:7px;display:flex;align-items:center;gap:8px">' +
+          '<div style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
             '<div class="qty-stepper">' +
               '<button type="button" data-dec="' + idx + '">−</button>' +
               '<span class="num" style="font-size:0.8rem">' + c.quantity + '</span>' +
@@ -400,7 +459,7 @@
             '<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.71rem" data-rm="' + idx + '">Remove</button>' +
           '</div>' +
         '</div>' +
-        '<div class="num" style="font-weight:750;font-size:0.9rem">$' + lineUsd.toFixed(2) + '</div>';
+        '<div class="num" style="font-weight:780;font-size:0.92rem;white-space:nowrap">$' + lineUsd.toFixed(2) + '</div>';
       list.appendChild(row);
     });
 
@@ -448,6 +507,12 @@
   });
   document.getElementById('btnCloseCart').addEventListener('click', function () {
     document.getElementById('cartDrawerBackdrop').classList.remove('open');
+  });
+  document.getElementById('cartDrawerBackdrop').addEventListener('click', function (e) {
+    if (e.target === e.currentTarget) e.currentTarget.classList.remove('open');
+  });
+  document.getElementById('checkoutModal').addEventListener('click', function (e) {
+    if (e.target === e.currentTarget) closeCheckoutModal();
   });
   document.getElementById('cartShipSelect').addEventListener('change', renderCartDrawer);
 
@@ -857,7 +922,9 @@
     var activePrinters = state.printers.filter(function (p) { return p.status === 'Active'; });
     var totalBond = activePrinters.reduce(function (acc, p) { return acc + (p.bond_ada || 0); }, 0);
     document.getElementById('heroFleetStat').innerHTML =
-      '<span class="dot"></span> ' + activePrinters.length + ' Active Bonded Printers (' + Math.round(totalBond) + ' ADA Bonded)';
+      '<span class="dot blue"></span> ' + activePrinters.length + ' Active Bonded Printers (' + Math.round(totalBond).toLocaleString() + ' ADA Bonded)';
+    var kpiBonded = document.getElementById('opKpiBonded');
+    if (kpiBonded) kpiBonded.textContent = Math.round(totalBond).toLocaleString() + ' ADA';
 
     if (!state.selectedPrinterId && state.printers.length) {
       state.selectedPrinterId = (activePrinters[0] || state.printers[0]).machine_id;
@@ -1169,6 +1236,21 @@
     state.orders = ordData.orders || [];
     state.attestations = attData.attestations || [];
     document.getElementById('oracleVkey').textContent = attData.oracle_vkey || '';
+    var kpiOrd = document.getElementById('opKpiOrders');
+    var kpiAct = document.getElementById('opKpiActive');
+    var kpiShp = document.getElementById('opKpiShipped');
+    if (kpiOrd) kpiOrd.textContent = String(state.orders.length);
+    if (kpiAct) {
+      kpiAct.textContent = String(state.orders.filter(function (o) {
+        return o.payment_status === 'paid' && o.fulfillment_status !== 'shipped' &&
+          o.fulfillment_status !== 'slashed_missed_deadline' && o.fulfillment_status !== 'refunded_by_operator';
+      }).length);
+    }
+    if (kpiShp) {
+      kpiShp.textContent = String(state.orders.filter(function (o) {
+        return o.fulfillment_status === 'shipped';
+      }).length);
+    }
     renderOrders();
     renderAttestations();
   }

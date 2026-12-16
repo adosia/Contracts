@@ -3,39 +3,55 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Adosia Space Fab — 3D Design Search &amp; Procurement Marketplace</title>
+  <title>Adosia Space Fab — Decentralized 3D Manufacturing &amp; Kit Procurement</title>
+  <link rel="icon" type="image/png" href="/assets/adosia-icon.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand-wrap" style="cursor:pointer" id="brandHome">
-      <div class="brand-mark">A</div>
-      <div>
-        <div class="brand-title">Adosia Space Fab</div>
-        <div class="brand-sub">Design Search &amp; On-Demand Procurement &middot; riverArk USD + Cardano ADA Bonds</div>
+    <div class="topbar-inner">
+      <div class="brand-wrap" id="brandHome" role="button" tabindex="0" aria-label="Adosia Space Fab Home">
+        <img class="brand-emblem" src="/assets/adosia-icon.png" alt="Adosia Emblem" />
+        <img class="brand-wordmark" src="/assets/adosia-wordmark-white.png" alt="Adosia" />
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-product-pill">SPACE FAB</span>
       </div>
-    </div>
 
-    <nav class="nav-pills" id="buyerNav">
-      <button class="tab-btn active" data-tab="marketplace">Marketplace</button>
-      <button class="tab-btn" data-tab="studio">3D Print Studio</button>
-    </nav>
+      <nav class="nav-pills" id="buyerNav" aria-label="Buyer navigation">
+        <button class="tab-btn active" data-tab="marketplace" type="button">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>
+          Marketplace
+        </button>
+        <button class="tab-btn" data-tab="studio" type="button">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 2.5 17 6.5v7L10 17.5 3 13.5v-7L10 2.5Z"/><path d="M3 6.5 10 10.5l7-4M10 10.5v7"/></svg>
+          3D Print Studio
+        </button>
+      </nav>
 
-    <nav class="nav-pills" id="operatorNav" style="display:none">
-      <button class="tab-btn" data-tab="orders">Fulfillment &amp; Shipping</button>
-      <button class="tab-btn" data-tab="fleet">Printer Fleet &amp; ADA Bonds</button>
-    </nav>
+      <nav class="nav-pills operator-nav" id="operatorNav" style="display:none" aria-label="Operator navigation">
+        <button class="tab-btn" data-tab="orders" type="button">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6.5h14M5 3.5h10l2 3v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-9l2-3Z"/><path d="M8 10.5h4"/></svg>
+          Fulfillment &amp; Shipping
+        </button>
+        <button class="tab-btn" data-tab="fleet" type="button">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 8h6M7 12h4"/><circle cx="13.5" cy="12" r="1" fill="currentColor"/></svg>
+          Fleet &amp; ADA Bonds
+        </button>
+      </nav>
 
-    <div class="header-meta">
-      <span id="slicerBadge" class="badge orange"><span class="dot"></span> Slicer Ready</span>
-      <button id="btnOpenCart" class="cart-trigger" type="button">
-        Cart <span id="cartBadgeCount" class="cart-count num">0</span>
-      </button>
-      <button id="btnModeToggle" class="btn btn-secondary btn-sm" type="button">Operator Portal</button>
+      <div class="header-meta">
+        <span id="slicerBadge" class="badge orange" title="Active Slicer Engine"><span class="dot"></span> Slicer Ready</span>
+        <button id="btnOpenCart" class="cart-trigger" type="button" aria-label="Open Procurement Cart">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M5.5 6.5h9l1 9.5a1.2 1.2 0 0 1-1.2 1.3H5.7A1.2 1.2 0 0 1 4.5 16l1-9.5Z"/><path d="M7.5 6.5V5a2.5 2.5 0 0 1 5 0v1.5"/></svg>
+          <span>Cart</span>
+          <span id="cartBadgeCount" class="cart-count num">0</span>
+        </button>
+        <button id="btnModeToggle" class="btn btn-secondary btn-sm mode-toggle" type="button">Operator Portal</button>
+      </div>
     </div>
   </header>
 
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <main>
     <!-- ================================================================
@@ -43,47 +59,84 @@
          ================================================================ -->
     <section id="tab-marketplace" class="tab-panel active">
       <div class="market-hero">
-        <div>
-          <h2>AI-to-Atoms 3D Procurement Marketplace</h2>
-          <p>Browse multi-part preparedness kits &amp; functional 3D designs. Pay in USD with Cash App or Strike via <strong>riverArk</strong> &mdash; fulfilled by <strong>ADA-bonded</strong> local 3D printer operators.</p>
-          <div class="hero-stats">
-            <span id="heroCatalogStat" class="badge orange"><span class="dot"></span> Loading catalog...</span>
-            <span id="heroFleetStat" class="badge blue"><span class="dot"></span> Loading bonded printers...</span>
-            <span class="badge green"><span class="dot"></span> Zero-MTL Buyer Protection</span>
+        <img class="hero-watermark" src="/assets/adosia-icon.png" alt="" aria-hidden="true" />
+        <div class="hero-top">
+          <div class="hero-copy">
+            <div class="hero-eyebrow">
+              <img src="/assets/adosia-icon.png" alt="" />
+              <span>DECENTRALIZED 3D MANUFACTURING &middot; OPEN SOURCE</span>
+            </div>
+            <h1>Turn AI Designs into<br /><span class="hero-gradient">Shipped Hardware.</span></h1>
+            <p>Search watertight multi-part survival kits &amp; functional 3D designs. Pay instantly in USD via <strong>riverArk</strong> &mdash; printed &amp; shipped by local operators backed by <strong>yield-earning Cardano ADA bonds</strong>.</p>
+          </div>
+          <div class="hero-cta-group">
+            <button id="btnHeroStudio" class="btn btn-cta" type="button">
+              <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 2.5 17 6.5v7L10 17.5 3 13.5v-7L10 2.5Z"/><path d="M3 6.5 10 10.5l7-4M10 10.5v7"/></svg>
+              Open 3D Print Studio
+            </button>
+            <button id="btnHeroUpload" class="btn btn-glass" type="button">
+              <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
+              Upload Custom .STL
+            </button>
           </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button id="btnHeroUpload" class="btn btn-secondary" type="button">+ Upload Custom .STL</button>
-          <button id="btnHeroStudio" class="btn btn-cta" style="width:auto" type="button">Open 3D Print Studio</button>
+
+        <div class="hero-telemetry">
+          <div class="telemetry-tile">
+            <span class="t-label">READY-TO-PRINT CATALOG</span>
+            <span id="heroCatalogStat" class="t-val"><span class="dot orange"></span> Loading catalog...</span>
+          </div>
+          <div class="telemetry-tile">
+            <span class="t-label">CARDANO BONDED FLEET</span>
+            <span id="heroFleetStat" class="t-val"><span class="dot blue"></span> Loading bonded printers...</span>
+          </div>
+          <div class="telemetry-tile">
+            <span class="t-label">SETTLEMENT &amp; PROTECTION</span>
+            <span class="t-val">
+              <img class="t-brand-ic" src="/assets/riverark-mark.png" alt="riverArk" />
+              riverArk Strike USD &middot; 2&times; ADA Reprint Guarantee
+            </span>
+          </div>
         </div>
       </div>
 
-      <div class="filter-toolbar">
-        <div class="search-wrap">
-          <span class="search-icon">&#128269;</span>
-          <input id="marketSearch" type="text" placeholder="Search doomsday kits, waterproof capsule, battery vault, whistle, parts..." />
+      <div class="filter-shell">
+        <div class="filter-toolbar">
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5" stroke-linecap="round"/></svg>
+            <input id="marketSearch" type="text" placeholder="Search kits, waterproof capsule, battery vault, rescue whistle, parts..." />
+            <kbd class="search-kbd">/</kbd>
+          </div>
+          <div class="filter-selects">
+            <select id="marketSort" class="filter-select" aria-label="Sort designs">
+              <option value="featured">Featured Kits First</option>
+              <option value="price_asc">Price: Low &rarr; High</option>
+              <option value="price_desc">Price: High &rarr; Low</option>
+              <option value="fastest">Fastest Print Time</option>
+              <option value="name">Name: A &rarr; Z</option>
+            </select>
+            <select id="marketMaxPrice" class="filter-select" aria-label="Max budget">
+              <option value="">Any Budget</option>
+              <option value="18">Under $18 USD</option>
+              <option value="25">Under $25 USD</option>
+              <option value="40">Under $40 USD</option>
+            </select>
+            <select id="marketMaxHours" class="filter-select" aria-label="Max print time">
+              <option value="">Any Print Time</option>
+              <option value="3">Quick (&le; 3 hrs)</option>
+              <option value="6">Same-Day (&le; 6 hrs)</option>
+            </select>
+          </div>
         </div>
-        <select id="marketSort" class="filter-select">
-          <option value="featured">Sort: Featured Kits First</option>
-          <option value="price_asc">Price: Low to High</option>
-          <option value="price_desc">Price: High to Low</option>
-          <option value="fastest">Fastest Print Time</option>
-          <option value="name">Name: A &rarr; Z</option>
-        </select>
-        <select id="marketMaxPrice" class="filter-select">
-          <option value="">Any Budget</option>
-          <option value="18">Under $18 USD</option>
-          <option value="25">Under $25 USD</option>
-          <option value="40">Under $40 USD</option>
-        </select>
-        <select id="marketMaxHours" class="filter-select">
-          <option value="">Any Print Time</option>
-          <option value="3">Quick Print (&le; 3 hrs)</option>
-          <option value="6">Same-Day (&le; 6 hrs)</option>
-        </select>
-      </div>
 
-      <div id="marketCategoryChips" class="cat-chips"></div>
+        <div class="chips-bar">
+          <div id="marketCategoryChips" class="cat-chips"></div>
+          <div class="results-meta">
+            <span id="marketResultCount" class="num">Loading...</span>
+            <button id="btnResetFilters" class="link-reset" type="button" style="display:none">Reset filters</button>
+          </div>
+        </div>
+      </div>
 
       <div id="marketGrid" class="market-grid"></div>
     </section>
@@ -93,12 +146,15 @@
          ================================================================ -->
     <section id="tab-studio" class="tab-panel">
       <div class="studio-crumb">
-        <button id="btnBackToMarket" class="btn btn-secondary btn-sm" type="button">&larr; Back to Marketplace</button>
-        <div style="font-size:0.8rem;color:var(--text-3)">Configure filament, slicer profile &amp; inspect every STL part in hardware WebGL</div>
+        <button id="btnBackToMarket" class="btn btn-secondary btn-sm" type="button">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12.5 5 7.5 10l5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Back to Marketplace
+        </button>
+        <div class="crumb-hint">Drag to orbit &middot; Scroll to zoom &middot; Hardware WebGL Z-Buffer</div>
       </div>
 
       <div class="studio-grid">
-        <!-- Left: WebGL 3D Print Bed Studio -->
+        <!-- Left: Sticky WebGL 3D Print Bed Studio -->
         <div class="studio-stage">
           <div class="stage-toolbar">
             <div class="stage-title-group">
@@ -120,11 +176,18 @@
               <div class="hud-pill"><strong id="hudVol" class="num">—</strong> cm&sup3;</div>
               <div class="hud-pill"><strong id="hudGrams" class="num">—</strong> g &middot; <strong id="hudHours" class="num">—</strong> h</div>
             </div>
-            <button id="btnUploadSTL" class="upload-fab" type="button">+ Drop Claude .STL</button>
+            <button id="btnUploadSTL" class="upload-fab" type="button">
+              <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
+              Drop .STL
+            </button>
             <input id="stlFileInput" type="file" accept=".stl" hidden />
           </div>
 
           <div id="kitInspector" class="kit-inspector">
+            <div class="kit-inspector-head">
+              <span class="kit-inspector-label">INTERACTIVE KIT BILL OF MATERIALS</span>
+              <span class="kit-inspector-tip">Click any part to solo on the build plate</span>
+            </div>
             <div id="kitPartsRow" class="kit-parts-row"></div>
             <div id="kitDesc" class="kit-desc"></div>
           </div>
@@ -134,8 +197,8 @@
 
         <!-- Right: Precision Print & Shipping Configurator -->
         <aside class="config-panel">
-          <div>
-            <div class="section-label"><span>Material</span><span id="matLabel" class="val">PETG Tough</span></div>
+          <div class="config-block">
+            <div class="section-label"><span>1. Filament Material</span><span id="matLabel" class="val">PETG Tough</span></div>
             <div id="materialSeg" class="seg-group">
               <button class="seg-btn" data-mat="PLA" type="button">PLA</button>
               <button class="seg-btn active" data-mat="PETG" type="button">PETG</button>
@@ -144,36 +207,39 @@
             </div>
           </div>
 
-          <div>
+          <div class="config-block">
             <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Signal Orange</span></div>
             <div id="swatchRow" class="swatch-row"></div>
           </div>
 
-          <div>
-            <div class="section-label"><span>Slicer Profile</span><span id="infillLabel" class="val num">20% Infill</span></div>
+          <div class="config-block">
+            <div class="section-label"><span>2. Slicer Profile</span><span id="infillLabel" class="val num">20% Infill</span></div>
             <div id="layerSeg" class="seg-group">
               <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
               <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
               <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
             </div>
             <div class="slicer-row">
-              <input id="infillRange" type="range" min="15" max="100" step="5" value="20" />
+              <input id="infillRange" type="range" min="15" max="100" step="5" value="20" aria-label="Infill percentage" />
               <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
             </div>
           </div>
 
-          <div>
-            <div class="section-label"><span>Shipping Speed</span><span id="parcelWeight" class="val num"></span></div>
+          <div class="config-block">
+            <div class="section-label"><span>3. Carrier Shipping</span><span id="parcelWeight" class="val num"></span></div>
             <div id="shipGrid" class="ship-grid"></div>
           </div>
 
-          <div>
-            <div class="section-label"><span>ADA-Bonded 3D Printer</span><span class="val">Yield-Backed</span></div>
+          <div class="config-block">
+            <div class="section-label"><span>4. ADA-Bonded Printer Node</span><span class="val badge-inline">Yield-Backed</span></div>
             <div id="printerSelector"></div>
           </div>
 
-          <div>
-            <div class="section-label"><span>Shipping Destination</span><span class="val">Qty <input id="qtyInput" type="number" min="1" max="20" value="1" style="width:54px;padding:3px 6px;display:inline-block" /></span></div>
+          <div class="config-block">
+            <div class="section-label">
+              <span>5. Shipping Destination</span>
+              <span class="val qty-inline">Qty <input id="qtyInput" type="number" min="1" max="20" value="1" /></span>
+            </div>
             <div class="field-grid">
               <input id="buyerName" type="text" placeholder="Full Name" />
               <input id="shippingZip" type="text" placeholder="ZIP Code (e.g. 33101)" />
@@ -183,13 +249,17 @@
 
           <div id="priceSummary" class="price-summary"></div>
 
-          <div style="display:grid;gap:8px">
-            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add Configured Item to Procurement Cart
-            </button>
+          <div class="checkout-cta-stack">
             <button id="checkoutBtn" class="btn btn-cta" type="button">
               Instant Buy with riverArk USD
             </button>
+            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
+              + Add Configured Item to Procurement Cart
+            </button>
+            <div class="riverark-micro">
+              <img src="/assets/riverark-mark.png" alt="riverArk" />
+              <span>Instant USD checkout via <strong>riverArk</strong> (Cash App &middot; Strike &middot; Lightning)</span>
+            </div>
           </div>
         </aside>
       </div>
@@ -199,12 +269,31 @@
          TAB 3 (OPERATOR PORTAL): FULFILLMENT & SHIPPING
          ================================================================ -->
     <section id="tab-orders" class="tab-panel">
+      <div class="ops-kpi-strip">
+        <div class="kpi-card">
+          <span class="kpi-label">TOTAL ORDERS</span>
+          <strong id="opKpiOrders" class="kpi-val num">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">ACTIVE PRINT QUEUE</span>
+          <strong id="opKpiActive" class="kpi-val num accent">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">SHIPPED &amp; CIP-68 ATTESTED</span>
+          <strong id="opKpiShipped" class="kpi-val num green">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">NETWORK BONDED ADA</span>
+          <strong id="opKpiBonded" class="kpi-val num blue">0 ADA</strong>
+        </div>
+      </div>
+
       <div class="ops-grid">
         <div class="panel">
           <div class="panel-head">
             <div>
               <h2>Print Fulfillment &amp; Carrier Shipping</h2>
-              <p>Paid orders settle in USD to the operator's Strike account and dispatch to their Bambu / OctoPrint hardware. Uploading tracking signs a Plutus V3 CIP-68 reputation proof.</p>
+              <p>Paid orders settle in USD to your Strike account and dispatch to Bambu / OctoPrint hardware. Uploading tracking signs a Plutus V3 CIP-68 reputation proof.</p>
             </div>
           </div>
           <div id="ordersList"></div>
@@ -217,8 +306,9 @@
               <p>Byte-verified Ed25519 attestations ready for <code>printer-bond/validators/printer_bond.ak</code>.</p>
             </div>
           </div>
-          <div style="font-size:0.74rem;color:var(--text-3);margin-bottom:12px">
-            Oracle Ed25519 vkey: <span id="oracleVkey" class="mono" style="color:var(--text-2);word-break:break-all"></span>
+          <div class="oracle-key-box">
+            <span class="oracle-key-lbl">Oracle Ed25519 vkey</span>
+            <span id="oracleVkey" class="mono"></span>
           </div>
           <div id="attestationsList"></div>
         </div>
@@ -269,11 +359,11 @@
                 <input id="syncScriptAddr" type="text" placeholder="addr_test1wpepkg9c4zx3a2a3t8v70t4uy26ee74w9wfe2t5s59ncdpsk42yjm" />
               </div>
               <div class="field-full">
-                <label class="f-lbl">Custom Endpoint URL (optional — e.g. http://127.0.0.1:1442 for Kupo)</label>
+                <label class="f-lbl">Custom Endpoint URL (optional &mdash; e.g. http://127.0.0.1:1442 for Kupo)</label>
                 <input id="syncEndpoint" type="text" placeholder="Leave blank for public Koios" />
               </div>
             </div>
-            <button id="btnSyncCardano" class="btn btn-secondary" style="margin-top:12px;width:100%" type="button">
+            <button id="btnSyncCardano" class="btn btn-secondary" style="margin-top:14px;width:100%" type="button">
               Sync Live Cardano CIP-68 Bonds
             </button>
           </div>
@@ -309,7 +399,7 @@
                 <input name="bond_ada" type="number" min="200" step="50" value="500" required />
               </div>
               <div class="field-full">
-                <label class="f-lbl">riverArk API Key (optional — blank = Sandbox mode)</label>
+                <label class="f-lbl">riverArk API Key (optional &mdash; blank = Sandbox mode)</label>
                 <input name="riverark_api_key" type="password" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
               </div>
             </div>
@@ -356,7 +446,7 @@
               <div id="hwTestStatus" class="hw-status"></div>
             </div>
 
-            <button type="submit" class="btn btn-cta" style="margin-top:10px">
+            <button type="submit" class="btn btn-cta" style="margin-top:12px">
               Register ADA-Bonded Printer Node
             </button>
           </form>
@@ -365,22 +455,48 @@
     </section>
   </main>
 
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <img class="footer-icon" src="/assets/adosia-icon.png" alt="Adosia" />
+        <img class="footer-wordmark" src="/assets/adosia-wordmark-white.png" alt="Adosia" />
+        <span class="footer-copy">&middot; Open-Source Decentralized Manufacturing (MIT)</span>
+      </div>
+      <div class="footer-rails">
+        <span class="footer-pill">
+          <img src="/assets/riverark-mark.png" alt="riverArk" />
+          USD Payments by <strong>riverArk</strong>
+        </span>
+        <span class="footer-pill">
+          <span class="dot blue"></span>
+          Cardano Plutus V3 CIP-68 Bonds (Koios / Kupo)
+        </span>
+      </div>
+    </div>
+  </footer>
+
   <!-- SLIDE-OVER MULTI-ITEM PROCUREMENT CART DRAWER -->
   <div id="cartDrawerBackdrop" class="drawer-backdrop">
-    <aside class="cart-drawer">
+    <aside class="cart-drawer" role="dialog" aria-label="Procurement Cart">
       <div class="drawer-head">
-        <h2>Procurement Cart (BOM)</h2>
-        <button id="btnCloseCart" class="btn btn-secondary btn-sm" type="button">Close</button>
+        <div class="drawer-title-lockup">
+          <img src="/assets/adosia-icon.png" alt="Adosia" />
+          <div>
+            <h2>Procurement Cart (BOM)</h2>
+            <div class="drawer-sub">Single-box combined shipment &middot; 1 riverArk USD invoice</div>
+          </div>
+        </div>
+        <button id="btnCloseCart" class="icon-close-btn" type="button" aria-label="Close cart">&times;</button>
       </div>
       <div class="drawer-body">
         <div id="cartItemsList"></div>
-        <div id="cartConfigSection" style="display:none;flex-direction:column;gap:12px">
+        <div id="cartConfigSection" style="display:none;flex-direction:column;gap:14px">
           <div>
             <div class="section-label"><span>Combined Box Shipping</span><span id="cartWeightLbl" class="val num"></span></div>
             <select id="cartShipSelect">
-              <option value="usps_ground">USPS Ground Advantage (3–5d)</option>
-              <option value="usps_priority">USPS Priority Mail (2–3d)</option>
-              <option value="ups_ground">UPS Ground (2–4d)</option>
+              <option value="usps_ground">USPS Ground Advantage (3&ndash;5d)</option>
+              <option value="usps_priority">USPS Priority Mail (2&ndash;3d)</option>
+              <option value="ups_ground">UPS Ground (2&ndash;4d)</option>
               <option value="local_pickup">Local Maker Pickup (Free)</option>
             </select>
           </div>
@@ -388,26 +504,35 @@
             <div class="section-label"><span>Fulfillment Printer (ADA-Bonded)</span></div>
             <select id="cartPrinterSelect"></select>
           </div>
-          <div class="field-grid">
-            <input id="cartBuyerName" type="text" placeholder="Full Name" />
-            <input id="cartShippingZip" type="text" placeholder="ZIP Code" />
-            <input id="cartShippingAddress" class="field-full" type="text" placeholder="Street Address, City, State" />
+          <div>
+            <div class="section-label"><span>Shipping Address</span></div>
+            <div class="field-grid">
+              <input id="cartBuyerName" type="text" placeholder="Full Name" />
+              <input id="cartShippingZip" type="text" placeholder="ZIP Code" />
+              <input id="cartShippingAddress" class="field-full" type="text" placeholder="Street Address, City, State" />
+            </div>
           </div>
         </div>
       </div>
       <div class="drawer-foot">
-        <div id="cartSummaryBox" class="price-summary" style="margin-bottom:10px"></div>
+        <div id="cartSummaryBox" class="price-summary" style="margin-bottom:12px"></div>
         <button id="btnCartCheckout" class="btn btn-cta" type="button">Checkout Cart with riverArk USD</button>
       </div>
     </aside>
   </div>
 
-  <!-- STRIPE-GRADE RIVERARK CHECKOUT SHEET -->
+  <!-- STRIPE-GRADE CO-BRANDED ADOSIA x RIVERARK CHECKOUT SHEET -->
   <div id="checkoutModal" class="modal-backdrop">
-    <div class="pay-sheet">
-      <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#71717a">
-        riverArk Instant USD Settlement
+    <div class="pay-sheet" role="dialog" aria-label="riverArk USD Checkout">
+      <div class="pay-brand-bar">
+        <div class="pay-brand-logos">
+          <img class="pay-adosia-ic" src="/assets/adosia-icon.png" alt="Adosia" />
+          <span class="pay-x">&times;</span>
+          <img class="pay-riverark-ic" src="/assets/riverark-mark.png" alt="riverArk" />
+        </div>
+        <span class="pay-brand-tag">riverArk Instant USD Settlement</span>
       </div>
+
       <div id="modalPayAmt" class="pay-amt num">$0.00</div>
       <div id="modalOrderMeta" class="pay-meta"></div>
 
@@ -419,16 +544,22 @@
       <div class="pay-actions">
         <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Cash App</a>
         <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike</a>
-        <a id="btnLightning" class="btn pay-ln">Open Lightning Wallet</a>
-        <button id="btnCopyInv" class="btn pay-ln" type="button">Copy BOLT11 Invoice</button>
+        <div class="pay-secondary-row">
+          <a id="btnLightning" class="btn pay-ln btn-sm">Lightning Wallet</a>
+          <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
+        </div>
         <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
           Sandbox Mode: Simulate Instant Lightning Payment
         </button>
         <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
-          Invoice Expired — Generate Fresh Code
+          Invoice Expired &mdash; Generate Fresh Code
         </button>
       </div>
-      <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:12px;width:100%" type="button">Cancel</button>
+
+      <div class="pay-trust-foot">
+        Backed by Operator's Cardano ADA Bond &middot; Auto-Reprint Rescue on Missed Deadline
+      </div>
+      <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:10px;width:100%" type="button">Cancel</button>
     </div>
   </div>
 
