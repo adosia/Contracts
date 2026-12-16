@@ -320,7 +320,7 @@ class ModelCatalog:
     ) -> Dict[str, Any]:
         meta = json.loads(manifest_path.read_text(encoding="utf-8"))
         kit_dir = manifest_path.parent
-        kit_id = str(meta.get("kit_id") or kit_dir.name)
+        kit_id = str(meta.get("kit_id") or meta.get("id") or kit_dir.name)
         qty = max(1, int(quantity))
 
         parts_out: List[Dict[str, Any]] = []
@@ -329,12 +329,20 @@ class ModelCatalog:
         total_pieces = 0
         max_x = max_y = max_z = 0.0
 
-        for p in meta.get("parts") or []:
-            p_path = kit_dir / p["filename"]
+        raw_parts = meta.get("parts") or [
+            {"filename": fp.name} for fp in sorted(kit_dir.glob("*.stl"))
+        ]
+        for p in raw_parts:
+            if isinstance(p, str):
+                p = {"filename": p}
+            fname = str(p.get("filename") or p.get("file") or p.get("stl") or "").strip()
+            if not fname:
+                continue
+            p_path = kit_dir / os.path.basename(fname)
             if not p_path.is_file():
                 continue
             stats = self.inspect_file(p_path)
-            p_qty = max(1, int(p.get("quantity") or 1))
+            p_qty = max(1, int(p.get("quantity") or p.get("qty") or 1))
             total_vol_cm3 += stats.volume_cm3 * p_qty
             total_tris += stats.triangles * p_qty
             total_pieces += p_qty
@@ -343,11 +351,11 @@ class ModelCatalog:
             max_z = max(max_z, stats.size_z_mm)
             parts_out.append(
                 {
-                    "part_id": str(p.get("part_id") or stats.model_id),
-                    "name": str(p.get("name") or stats.name),
+                    "part_id": str(p.get("part_id") or p.get("id") or stats.model_id),
+                    "name": str(p.get("name") or p.get("title") or stats.name),
                     "filename": stats.filename,
                     "quantity": p_qty,
-                    "role": str(p.get("role") or ""),
+                    "role": str(p.get("role") or p.get("description") or p.get("notes") or ""),
                     "triangles": stats.triangles,
                     "size_x_mm": stats.size_x_mm,
                     "size_y_mm": stats.size_y_mm,
