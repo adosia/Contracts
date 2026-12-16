@@ -429,6 +429,27 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertIn("9400111899220001234567", track_html)
 
+        # 11. Operator auth guard when ADOSIA_ADMIN_TOKEN is enabled
+        import os
+        os.environ["ADOSIA_ADMIN_TOKEN"] = "super-secret-op-token"
+        try:
+            code, denied = self._req(
+                "POST", "/api/printers/ADOSIA-TEST-09/topup", body={"added_ada": 100}
+            )
+            self.assertEqual(code, 401)
+            self.assertTrue(denied.get("auth_required"))
+
+            code, allowed = self._req(
+                "POST",
+                "/api/printers/ADOSIA-TEST-09/topup",
+                body={"added_ada": 100},
+                headers={"X-Operator-Token": "super-secret-op-token"},
+            )
+            self.assertEqual(code, 200)
+            self.assertGreaterEqual(allowed["printer"]["bond_ada"], 400.0)
+        finally:
+            os.environ.pop("ADOSIA_ADMIN_TOKEN", None)
+
 
 class TestCardanoCBORAndProviderSync(unittest.TestCase):
     def test_printer_datum_cbor_roundtrip_and_multi_provider_sync(self) -> None:

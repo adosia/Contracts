@@ -390,6 +390,29 @@ def make_handler(app: SpaceFabApp):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
+        def _is_operator_authorized(self) -> bool:
+            required = os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()
+            if not required:
+                return True
+            hdr = (self.headers.get("X-Operator-Token") or "").strip()
+            if not hdr:
+                auth = (self.headers.get("Authorization") or "").strip()
+                if auth.lower().startswith("bearer "):
+                    hdr = auth[7:].strip()
+            return bool(hdr) and hdr == required
+
+        def _require_operator(self) -> bool:
+            if self._is_operator_authorized():
+                return True
+            self._send_json(
+                401,
+                {
+                    "error": "Operator authentication required. Set X-Operator-Token (ADOSIA_ADMIN_TOKEN).",
+                    "auth_required": True,
+                },
+            )
+            return False
+
         def _send_html(self, code: int, body: str) -> None:
             raw = body.encode("utf-8")
             self.send_response(code)
@@ -442,6 +465,7 @@ def make_handler(app: SpaceFabApp):
                             "oracle_vkey": app.oracle.vkey_hex,
                             "ada_usd": app.ada_usd,
                             "models_dir": str(app.models_dir),
+                            "operator_auth_enabled": bool(os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()),
                             "slicer_engine": detected["engine"] if detected else "analytical",
                             "materials": MATERIALS,
                             "colors": FILAMENT_COLORS,
@@ -553,7 +577,26 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
+                # Public buyer routes (checkout, invoice renewal, sandbox simulation)
+                if path == "/api/orders":
+                    body = self._read_json()
+                    self._send_json(201, app.create_order_and_invoice(body))
+                    return
+
+                m_renew = re.match(r"^/api/orders/([^/]+)/renew$", path)
+                if m_renew:
+                    self._send_json(200, app.renew_order_invoice(m_renew.group(1)))
+                    return
+
+                m_sim = re.match(r"^/api/orders/([^/]+)/simulate-pay$", path)
+                if m_sim:
+                    self._send_json(200, app.simulate_sandbox_payment(m_sim.group(1)))
+                    return
+
+                # Operator / Admin routes (protected when ADOSIA_ADMIN_TOKEN is configured)
                 if path == "/api/cardano/sync":
+                    if not self._require_operator():
+                        return
                     body = self._read_json()
                     script_addr = str(
                         body.get("script_address")
@@ -582,6 +625,8 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/models/upload":
+                    if not self._require_operator():
+                        return
                     filename = (qs.get("filename") or [self.headers.get("X-Filename") or "claude-model.stl"])[0]
                     length = int(self.headers.get("Content-Length") or 0)
                     raw = self.rfile.read(length)
@@ -590,6 +635,8 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/printers/test-connection":
+                    if not self._require_operator():
+                        return
                     body = self._read_json()
                     probe = test_printer_connection(
                         driver=str(body.get("printer_driver") or "sim"),
@@ -603,6 +650,8 @@ def make_handler(app: SpaceFabApp):
 
                 m_test = re.match(r"^/api/printers/([^/]+)/test-connection$", path)
                 if m_test:
+                    if not self._require_operator():
+                        return
                     printer = app.db.get_printer(m_test.group(1), include_secrets=True)
                     if not printer:
                         raise KeyError(f"Printer not found: {m_test.group(1)}")
@@ -617,6 +666,8 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/printers":
+                    if not self._require_operator():
+                        return
                     body = self._read_json()
                     ping_result = None
                     if body.get("riverark_api_key"):
@@ -640,6 +691,8 @@ def make_handler(app: SpaceFabApp):
 
                 m_topup = re.match(r"^/api/printers/([^/]+)/topup$", path)
                 if m_topup:
+                    if not self._require_operator():
+                        return
                     body = self._read_json()
                     printer = app.db.topup_printer_bond(m_topup.group(1), float(body.get("added_ada") or 0))
                     self._send_json(200, {"printer": printer})
@@ -647,27 +700,16 @@ def make_handler(app: SpaceFabApp):
 
                 m_cd = re.match(r"^/api/printers/([^/]+)/cooldown$", path)
                 if m_cd:
+                    if not self._require_operator():
+                        return
                     printer = app.db.request_cooldown(m_cd.group(1))
                     self._send_json(200, {"printer": printer})
                     return
 
-                if path == "/api/orders":
-                    body = self._read_json()
-                    self._send_json(201, app.create_order_and_invoice(body))
-                    return
-
-                m_renew = re.match(r"^/api/orders/([^/]+)/renew$", path)
-                if m_renew:
-                    self._send_json(200, app.renew_order_invoice(m_renew.group(1)))
-                    return
-
-                m_sim = re.match(r"^/api/orders/([^/]+)/simulate-pay$", path)
-                if m_sim:
-                    self._send_json(200, app.simulate_sandbox_payment(m_sim.group(1)))
-                    return
-
                 m_disp = re.match(r"^/api/orders/([^/]+)/dispatch$", path)
                 if m_disp:
+                    if not self._require_operator():
+                        return
                     body = self._read_json()
                     self._send_json(
                         200,
@@ -677,6 +719,8 @@ def make_handler(app: SpaceFabApp):
 
                 m_ship = re.match(r"^/api/orders/([^/]+)/ship$", path)
                 if m_ship:
+                    if not self._require_operator():
+                        return
                     body = self._read_json()
                     res = app.ship_order_and_attest(
                         m_ship.group(1),
@@ -688,6 +732,8 @@ def make_handler(app: SpaceFabApp):
 
                 m_slash = re.match(r"^/api/orders/([^/]+)/slash$", path)
                 if m_slash:
+                    if not self._require_operator():
+                        return
                     res = app.slash_missed_order(m_slash.group(1))
                     self._send_json(200, res)
                     return

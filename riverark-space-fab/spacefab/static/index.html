@@ -151,14 +151,53 @@
     <!-- TAB 3: PRINTER FLEET & HARDWARE HOOKUP -->
     <section id="tab-fleet" class="tab-panel">
       <div class="ops-grid">
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Active ADA-Bonded Printer Nodes</h2>
-              <p>Operators lock yield-earning ADA bonds on Cardano to unlock instant riverArk Strike USD orders.</p>
+        <div style="display:flex;flex-direction:column;gap:20px">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Active ADA-Bonded Printer Nodes</h2>
+                <p>Operators lock yield-earning ADA bonds on Cardano to unlock instant riverArk Strike USD orders.</p>
+              </div>
+              <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">Operator Key</button>
             </div>
+            <div id="fleetList"></div>
           </div>
-          <div id="fleetList"></div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Sync On-Chain Cardano Bonds (Koios / Kupo)</h2>
+                <p>Read live CIP-68 <code>PrinterDatum</code> UTxOs directly from decentralized Koios or your self-hosted Kupo node.</p>
+              </div>
+            </div>
+            <div class="field-grid">
+              <div>
+                <label class="f-lbl">Cardano Provider</label>
+                <select id="syncProvider">
+                  <option value="koios">Koios (Decentralized Community API)</option>
+                  <option value="kupo">Self-Hosted Kupo Node</option>
+                </select>
+              </div>
+              <div>
+                <label class="f-lbl">Network</label>
+                <select id="syncNetwork">
+                  <option value="preprod">Cardano Preprod</option>
+                  <option value="mainnet">Cardano Mainnet</option>
+                </select>
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Bond Script Address (from deploy_blueprint.py)</label>
+                <input id="syncScriptAddr" type="text" placeholder="addr_test1wpepkg9c4zx3a2a3t8v70t4uy26ee74w9wfe2t5s59ncdpsk42yjm" />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Custom Endpoint URL (optional — e.g. http://127.0.0.1:1442 for Kupo)</label>
+                <input id="syncEndpoint" type="text" placeholder="Leave blank for public Koios" />
+              </div>
+            </div>
+            <button id="btnSyncCardano" class="btn btn-secondary" style="margin-top:12px;width:100%" type="button">
+              Sync Live Cardano CIP-68 Bonds
+            </button>
+          </div>
         </div>
 
         <div class="panel">

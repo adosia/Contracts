@@ -1,0 +1,39 @@
+services:
+  spacefab:
+    build: .
+    container_name: adosia-space-fab
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      # Set a strong secret in production to protect Fleet & Fulfillment admin endpoints
+      - ADOSIA_ADMIN_TOKEN=${ADOSIA_ADMIN_TOKEN:-}
+      # Self-sovereign Cardano indexing: decentralized Koios (default) or self-hosted Kupo
+      - CARDANO_PROVIDER=${CARDANO_PROVIDER:-koios}
+      - CARDANO_NETWORK=${CARDANO_NETWORK:-preprod}
+      - KUPO_URL=${KUPO_URL:-}
+      - ADOSIA_BOND_SCRIPT_ADDRESS=${ADOSIA_BOND_SCRIPT_ADDRESS:-}
+      - ADOSIA_BOND_POLICY_ID=${ADOSIA_BOND_POLICY_ID:-}
+      # Optional fixed 64-hex Ed25519 seed for the Shipping Oracle (auto-generated in /app/data if blank)
+      - ADOSIA_ORACLE_SEED_HEX=${ADOSIA_ORACLE_SEED_HEX:-}
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+
+  # Optional automatic HTTPS reverse proxy (uncomment when deploying to a public domain)
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy_data:/data
+  #     - caddy_config:/config
+  #   depends_on:
+  #     - spacefab
+#
+# volumes:
+#   caddy_data:
+#   caddy_config:

@@ -1,0 +1,5 @@
+# Replace with your public domain (e.g. fab.adosia.io) for automatic Let's Encrypt HTTPS
+{$SPACEFAB_DOMAIN:localhost} {
+    encode gzip zstd
+    reverse_proxy spacefab:8787
+}

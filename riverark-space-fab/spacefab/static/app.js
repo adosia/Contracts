@@ -46,7 +46,12 @@
   }
 
   async function api(path, opts) {
-    var res = await fetch(path, opts || {});
+    var options = Object.assign({}, opts || {});
+    var tok = localStorage.getItem('adosia_operator_token') || '';
+    if (tok) {
+      options.headers = Object.assign({ 'X-Operator-Token': tok }, options.headers || {});
+    }
+    var res = await fetch(path, options);
     var json = await res.json().catch(function () { return {}; });
     if (!res.ok) throw new Error(json.error || ('HTTP ' + res.status));
     return json;
@@ -722,6 +727,43 @@
       wrap.appendChild(det);
     });
   }
+
+  document.getElementById('btnAdminToken').addEventListener('click', function () {
+    var current = localStorage.getItem('adosia_operator_token') || '';
+    var next = window.prompt('Enter ADOSIA_ADMIN_TOKEN (leave blank to clear):', current);
+    if (next === null) return;
+    if (next.trim()) {
+      localStorage.setItem('adosia_operator_token', next.trim());
+      toast('Operator token saved in browser storage.', 'ok');
+    } else {
+      localStorage.removeItem('adosia_operator_token');
+      toast('Operator token cleared.', 'ok');
+    }
+  });
+
+  document.getElementById('btnSyncCardano').addEventListener('click', async function () {
+    var addr = document.getElementById('syncScriptAddr').value.trim();
+    if (!addr) {
+      toast('Enter your deployed printer_bond script address first.', 'err');
+      return;
+    }
+    try {
+      var res = await api('/api/cardano/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: document.getElementById('syncProvider').value,
+          network: document.getElementById('syncNetwork').value,
+          script_address: addr,
+          endpoint_url: document.getElementById('syncEndpoint').value.trim(),
+        }),
+      });
+      toast('Synced ' + res.synced_count + ' on-chain printer bond(s) via ' + res.provider.toUpperCase() + '.', 'ok');
+      loadPrinters();
+    } catch (e) {
+      toast('Cardano sync failed: ' + e.message, 'err');
+    }
+  });
 
   renderSwatches();
   loadModels();
