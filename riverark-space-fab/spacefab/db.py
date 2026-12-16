@@ -569,6 +569,72 @@ class SpaceFabDB:
             "slashed_ada": round(actual_slash / LOVELACE_PER_ADA, 2),
         }
 
+    def sync_onchain_printer_datum(self, datum: Dict[str, Any]) -> Dict[str, Any]:
+        """Update or insert a printer's bond & CIP-68 reputation from decoded Cardano CBOR."""
+        machine_id = str(datum["machine_id"]).strip().upper()
+        now = int(time.time())
+        unlock_sec = (
+            int(datum["cooldown_unlock_ms"] // 1000)
+            if datum.get("cooldown_unlock_ms")
+            else None
+        )
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT machine_id FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE printers
+                    SET operator_pkh = ?, region_code = ?, cip68_asset_id = ?,
+                        bond_lovelace = ?, jobs_completed = ?, jobs_missed = ?,
+                        attestation_nonce = ?, last_attestation_hash = ?,
+                        status = ?, cooldown_unlock_at = ?
+                    WHERE machine_id = ?
+                    """,
+                    (
+                        datum["operator_pkh"],
+                        datum["region_code"],
+                        datum.get("cip68_asset_id", ""),
+                        int(datum["bond_lovelace"]),
+                        int(datum["jobs_completed"]),
+                        int(datum["jobs_missed"]),
+                        int(datum["attestation_nonce"]),
+                        datum.get("last_attestation_hash", ""),
+                        datum["status"],
+                        unlock_sec,
+                        machine_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO printers (
+                        machine_id, display_name, region_code, operator_pkh,
+                        stake_key_hash, cip68_asset_id, bond_lovelace,
+                        jobs_completed, jobs_missed, attestation_nonce,
+                        last_attestation_hash, status, cooldown_unlock_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        machine_id,
+                        f"On-Chain Node {machine_id}",
+                        datum["region_code"],
+                        datum["operator_pkh"],
+                        "onchain-staked",
+                        datum.get("cip68_asset_id", ""),
+                        int(datum["bond_lovelace"]),
+                        int(datum["jobs_completed"]),
+                        int(datum["jobs_missed"]),
+                        int(datum["attestation_nonce"]),
+                        datum.get("last_attestation_hash", ""),
+                        datum["status"],
+                        unlock_sec,
+                        now,
+                    ),
+                )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
     def list_attestations(self, machine_id: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             if machine_id:

@@ -226,6 +226,11 @@ class Ed25519ShippingOracle:
             return False
 
 
+from .cardano_cbor import decode_printer_datum_cbor
+
+CIP68_REF_PREFIX = "000643b0"
+
+
 def fetch_bond_utxos_blockfrost(
     script_address: str,
     project_id: Optional[str] = None,
@@ -233,7 +238,7 @@ def fetch_bond_utxos_blockfrost(
 ) -> list:
     """Optional read-only Blockfrost lookup for live CIP-68 bond UTxOs."""
     pid = project_id or os.environ.get("BLOCKFROST_PROJECT_ID", "").strip()
-    if not pid:
+    if not pid or not script_address:
         return []
     base = {
         "mainnet": "https://cardano-mainnet.blockfrost.io/api/v0",
@@ -246,3 +251,33 @@ def fetch_bond_utxos_blockfrost(
     )
     with urlrequest.urlopen(req, timeout=10) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def parse_blockfrost_bond_utxos(utxos: list, policy_id: str = "") -> list:
+    """Decode live Blockfrost UTxOs carrying CIP-68 (100) Ref NFTs + inline PrinterDatum CBOR."""
+    printers = []
+    for utxo in utxos or []:
+        inline_hex = utxo.get("inline_datum")
+        if not inline_hex:
+            continue
+        ref_unit = ""
+        for amt in utxo.get("amount") or []:
+            unit = str(amt.get("unit") or "")
+            if unit == "lovelace":
+                continue
+            if policy_id and not unit.startswith(policy_id):
+                continue
+            asset_name = unit[56:]
+            if asset_name.startswith(CIP68_REF_PREFIX) and str(amt.get("quantity")) == "1":
+                ref_unit = unit
+                break
+        if not ref_unit:
+            continue
+        try:
+            datum = decode_printer_datum_cbor(inline_hex)
+            datum["cip68_asset_id"] = ref_unit
+            datum["utxo_ref"] = f"{utxo.get('tx_hash', '')}#{utxo.get('output_index', 0)}"
+            printers.append(datum)
+        except Exception:
+            continue
+    return printers

@@ -646,6 +646,8 @@
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
                       '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Proof</button>' +
+                      '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +
+                      '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
                       '<button class="btn btn-secondary btn-sm" data-dispatch="' + escapeHtml(o.order_id) + '">Re-Send to Printer</button>' +
                       '<button class="btn btn-danger btn-sm" data-slash="' + escapeHtml(o.order_id) + '">Missed Deadline Slash</button>' +
                     '</div>'
@@ -724,4 +726,36 @@
   renderSwatches();
   loadModels();
   loadPrinters();
+
+  // Auto-watch models/ directory every 5s so Claude-generated .stl files appear immediately!
+  var knownModelIds = null;
+  setInterval(async function () {
+    if (!document.getElementById('tab-studio').classList.contains('active')) return;
+    try {
+      var data = await api('/api/models?material=' + encodeURIComponent(state.material) +
+        '&layer_height=' + encodeURIComponent(state.layerHeight) +
+        '&infill_pct=' + state.infillPct +
+        '&supports=' + (state.supports ? '1' : '0') +
+        '&quantity=' + state.quantity +
+        '&shipping_method=' + encodeURIComponent(state.shippingMethod));
+      var incoming = data.models || [];
+      var ids = incoming.map(function (m) { return m.model_id; });
+      if (knownModelIds === null) {
+        knownModelIds = ids;
+        return;
+      }
+      var added = incoming.filter(function (m) { return knownModelIds.indexOf(m.model_id) === -1; });
+      if (added.length || ids.length !== knownModelIds.length) {
+        knownModelIds = ids;
+        state.models = incoming;
+        if (added.length) {
+          state.selectedModelId = added[added.length - 1].model_id;
+          lastLoaded3D = null;
+          toast('New 3D model detected: ' + added[added.length - 1].name, 'ok');
+        }
+        renderModelStrip();
+        renderSelectedModel();
+      }
+    } catch (_) {}
+  }, 5000);
 }());

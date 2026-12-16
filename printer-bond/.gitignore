@@ -1,3 +1,6 @@
 build/
 artifacts/
 *.log
+plutus.deployed.json
+deployment.json
+offchain/node_modules/

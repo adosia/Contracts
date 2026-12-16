@@ -15,6 +15,12 @@ from spacefab.cardano_bond import (
     LOVELACE_PER_ADA,
     Ed25519ShippingOracle,
     compute_order_cap_usd,
+    parse_blockfrost_bond_utxos,
+)
+from spacefab.cardano_cbor import (
+    decode_printer_datum_cbor,
+    encode_bond_params_cbor,
+    encode_printer_datum_cbor,
 )
 from spacefab.printer_bridge import dispatch_print_job, test_printer_connection
 from spacefab.riverark_client import RiverArkAPIError, RiverArkClient
@@ -408,6 +414,64 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
         code, cooled = self._req("POST", "/api/printers/ADOSIA-TEST-09/cooldown")
         self.assertEqual(code, 200)
         self.assertEqual(cooled["printer"]["status"], "Cooldown")
+
+        # 10. Packing slip and public buyer tracking HTML pages render cleanly
+        with urlrequest.urlopen(f"{self.base_url}/api/orders/{order_id}/packing-slip", timeout=5) as resp:
+            slip_html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn(order_id, slip_html)
+            self.assertIn("ADOSIA SPACE FAB", slip_html)
+        with urlrequest.urlopen(f"{self.base_url}/track/{order_id}", timeout=5) as resp:
+            track_html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn("9400111899220001234567", track_html)
+
+
+class TestCardanoCBORAndBlockfrostSync(unittest.TestCase):
+    def test_printer_datum_cbor_roundtrip_and_blockfrost_parsing(self) -> None:
+        sample = {
+            "operator_pkh": "11" * 28,
+            "machine_id": "BAMBU-X1C-PREPROD",
+            "region_code": "US-EAST",
+            "bond_lovelace": 750_000_000,
+            "jobs_completed": 27,
+            "jobs_missed": 0,
+            "attestation_nonce": 27,
+            "last_attestation_hash": "aa" * 32,
+            "status": "Active",
+        }
+        cbor_hex = encode_printer_datum_cbor(sample).hex()
+        decoded = decode_printer_datum_cbor(cbor_hex)
+        self.assertEqual(decoded["machine_id"], "BAMBU-X1C-PREPROD")
+        self.assertEqual(decoded["bond_lovelace"], 750_000_000)
+        self.assertEqual(decoded["jobs_completed"], 27)
+        self.assertEqual(decoded["status"], "Active")
+
+        # Cooldown variant round-trip
+        cool = dict(sample, status="Cooldown", cooldown_unlock_ms=1_750_000_000_000)
+        dec_cool = decode_printer_datum_cbor(encode_printer_datum_cbor(cool).hex())
+        self.assertEqual(dec_cool["status"], "Cooldown")
+        self.assertEqual(dec_cool["cooldown_unlock_ms"], 1_750_000_000_000)
+
+        # Blockfrost UTxO list parser extracts CIP-68 (100) Ref NFT UTxOs
+        policy = "7fe515d921cb8966ed0af910bb7e2e8415500ebb8a8c5f498d4c0ecf"
+        ref_unit = policy + "000643b0" + "cd" * 28
+        fake_utxos = [
+            {
+                "tx_hash": "99" * 32,
+                "output_index": 0,
+                "amount": [{"unit": "lovelace", "quantity": "752000000"}, {"unit": ref_unit, "quantity": "1"}],
+                "inline_datum": cbor_hex,
+            }
+        ]
+        parsed = parse_blockfrost_bond_utxos(fake_utxos, policy_id=policy)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["machine_id"], "BAMBU-X1C-PREPROD")
+        self.assertEqual(parsed[0]["cip68_asset_id"], ref_unit)
+
+        # BondParams CBOR encodes deterministically for `aiken blueprint apply`
+        params_cbor = encode_bond_params_cbor("d0" * 32, "de" * 28)
+        self.assertTrue(params_cbor.startswith(b"\xd8\x79"))
 
 
 class TestSlicerShippingAndHardwareBridge(unittest.TestCase):

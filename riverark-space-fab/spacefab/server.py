@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import json
 import mimetypes
+import os
 import re
 import time
 import uuid
@@ -17,7 +19,9 @@ from .cardano_bond import (
     DEFAULT_ADA_USD,
     LOVELACE_PER_ADA,
     Ed25519ShippingOracle,
+    fetch_bond_utxos_blockfrost,
     hash32,
+    parse_blockfrost_bond_utxos,
 )
 from .db import SpaceFabDB
 from .printer_bridge import dispatch_print_job, test_printer_connection
@@ -386,6 +390,15 @@ def make_handler(app: SpaceFabApp):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
+        def _send_html(self, code: int, body: str) -> None:
+            raw = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
         def _send_json(self, code: int, data: Dict[str, Any]) -> None:
             raw = json.dumps(data).encode("utf-8")
             self.send_response(code)
@@ -489,6 +502,27 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, {"orders": orders})
                     return
 
+                m_track = re.match(r"^/track/([^/]+)$", path)
+                if m_track:
+                    order = app.db.get_order(m_track.group(1))
+                    if not order:
+                        self._send_html(404, "<h1>Order not found</h1>")
+                        return
+                    printer = app.db.get_printer(order["machine_id"]) or {}
+                    self._send_html(200, render_buyer_tracking_html(order, printer))
+                    return
+
+                m_slip = re.match(r"^/api/orders/([^/]+)/packing-slip$", path)
+                if m_slip:
+                    order = app.db.get_order(m_slip.group(1))
+                    if not order:
+                        self._send_html(404, "<h1>Order not found</h1>")
+                        return
+                    host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
+                    track_url = f"http://{host_hdr}/track/{order['order_id']}"
+                    self._send_html(200, render_packing_slip_html(order, track_url))
+                    return
+
                 m_status = re.match(r"^/api/orders/([^/]+)/status$", path)
                 if m_status:
                     self._send_json(200, app.poll_order_status(m_status.group(1)))
@@ -519,6 +553,26 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
+                if path == "/api/cardano/sync":
+                    body = self._read_json()
+                    script_addr = str(
+                        body.get("script_address")
+                        or os.environ.get("ADOSIA_BOND_SCRIPT_ADDRESS")
+                        or ""
+                    ).strip()
+                    policy_id = str(
+                        body.get("policy_id")
+                        or os.environ.get("ADOSIA_BOND_POLICY_ID")
+                        or ""
+                    ).strip()
+                    network = str(body.get("network") or os.environ.get("CARDANO_NETWORK") or "preprod").lower()
+                    project_id = str(body.get("blockfrost_project_id") or "").strip() or None
+                    utxos = fetch_bond_utxos_blockfrost(script_addr, project_id=project_id, network=network)
+                    decoded = parse_blockfrost_bond_utxos(utxos, policy_id=policy_id)
+                    synced = [app.db.sync_onchain_printer_datum(d) for d in decoded]
+                    self._send_json(200, {"synced_count": len(synced), "printers": synced})
+                    return
+
                 if path == "/api/models/upload":
                     filename = (qs.get("filename") or [self.headers.get("X-Filename") or "claude-model.stl"])[0]
                     length = int(self.headers.get("Content-Length") or 0)
@@ -641,6 +695,87 @@ def make_handler(app: SpaceFabApp):
                 self._send_json(500, {"error": str(exc)})
 
     return Handler
+
+
+def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -> str:
+    e = html.escape
+    paid = order["payment_status"] == "paid"
+    printing = order["fulfillment_status"] in ("printing", "shipped")
+    shipped = order["fulfillment_status"] == "shipped"
+    t_url = carrier_tracking_url(order.get("carrier", ""), order.get("tracking_number", ""))
+    track_block = (
+        f'<a href="{e(t_url)}" target="_blank" rel="noopener" style="color:#34d399;font-weight:700">'
+        f'{e(order.get("carrier", ""))}: {e(order.get("tracking_number", ""))}</a>'
+        if shipped and t_url
+        else (e(order.get("tracking_number", "")) if shipped else "Pending carrier scan")
+    )
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Order {e(order['order_id'])} — Adosia Space Fab</title>
+<link rel="stylesheet" href="/styles.css"/></head>
+<body style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px">
+  <div class="panel" style="max-width:600px;width:100%">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <div class="brand-wrap"><div class="brand-mark">A</div><div>
+        <div class="brand-title">Order {e(order['order_id'])}</div>
+        <div class="brand-sub">Adosia Space Fab &middot; Paid via riverArk Strike USD</div>
+      </div></div>
+      <span class="badge green">${order['total_usd']:.2f} USD</span>
+    </div>
+    <div class="stepper">
+      <div class="step {'done' if paid else 'active'}">1. USD Paid</div>
+      <div class="step {'done' if shipped else ('active' if printing else '')}">2. 3D Printing</div>
+      <div class="step {'done' if shipped else ''}">3. Shipped</div>
+      <div class="step {'done' if shipped else ''}">4. CIP-68 Proof</div>
+    </div>
+    <div class="order-body-grid">
+      <div class="ship-box">
+        <div class="ship-box-title">Part &amp; Print Specs</div>
+        <div><strong>{e(order['model_name'])}</strong> &times; {order['quantity']}</div>
+        <div style="color:var(--text-2)">{e(order['material'])} ({e(order.get('color','obsidian'))}) &middot; {e(order.get('layer_height','0.20'))}mm &middot; {order.get('infill_pct',20)}% infill</div>
+      </div>
+      <div class="ship-box">
+        <div class="ship-box-title">Carrier Tracking</div>
+        <div>{track_block}</div>
+        <div style="color:var(--text-2);margin-top:4px">Fulfilled by <strong>{e(printer.get('display_name', order['machine_id']))}</strong> ({printer.get('bond_ada', 0)} ADA bonded)</div>
+      </div>
+    </div>
+    <div style="margin-top:16px;text-align:center"><a href="/" class="btn btn-secondary btn-sm">Back to Print Studio</a></div>
+  </div>
+</body></html>"""
+
+
+def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
+    e = html.escape
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>Packing Slip {e(order['order_id'])}</title>
+<style>
+  body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;max-width:560px;margin:24px auto;padding:24px;border:2px solid #111;border-radius:10px}}
+  h1{{margin:0 0 4px;font-size:1.35rem}} .muted{{color:#555;font-size:0.86rem}}
+  .grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0;padding:14px 0;border-top:1px solid #ddd;border-bottom:1px solid #ddd}}
+  .lbl{{font-size:0.72rem;text-transform:uppercase;letter-spacing:0.06em;color:#666;font-weight:700;margin-bottom:4px}}
+  @media print{{.no-print{{display:none}} body{{border:none;margin:0}}}}
+</style></head>
+<body>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start">
+    <div><h1>ADOSIA SPACE FAB</h1><div class="muted">Packing Slip &middot; Non-Custodial riverArk USD Fulfillment</div></div>
+    <div style="text-align:right;font-family:monospace;font-weight:700;font-size:1.1rem">{e(order['order_id'])}</div>
+  </div>
+  <div class="grid">
+    <div><div class="lbl">Ship To</div><strong>{e(order['buyer_name'])}</strong><br/>{e(order.get('shipping_address') or 'Address on file')}<br/>ZIP: {e(order.get('shipping_zip') or '')}</div>
+    <div><div class="lbl">Fulfilled By</div><strong>{e(order['machine_id'])}</strong><br/>Shipping: {e((order.get('shipping_method') or 'usps_ground').replace('_',' ').upper())}<br/>Total Paid: <strong>${order['total_usd']:.2f} USD</strong></div>
+  </div>
+  <div class="lbl">3D Printed Part</div>
+  <div style="font-size:1rem;font-weight:700">{e(order['model_name'])} &times; {order['quantity']}</div>
+  <div class="muted">{e(order['material'])} ({e(order.get('color','obsidian'))}) &middot; {e(order.get('layer_height','0.20'))}mm layer &middot; {order.get('infill_pct',20)}% infill &middot; {order['filament_grams']}g</div>
+  <div style="margin-top:20px;display:flex;align-items:center;gap:16px">
+    <canvas id="slipQr" width="110" height="110"></canvas>
+    <div class="muted"><strong>Scan for live shipping status &amp; Cardano CIP-68 operator proof</strong><br/><code>{e(track_url)}</code></div>
+  </div>
+  <div class="no-print" style="margin-top:20px"><button onclick="window.print()" style="padding:10px 18px;font-weight:700;cursor:pointer">Print Packing Slip</button></div>
+  <script src="/riverark-qr.js"></script>
+  <script>window.riverarkQR.draw(document.getElementById('slipQr'), {json.dumps(track_url)});</script>
+</body></html>"""
 
 
 def run_server(
