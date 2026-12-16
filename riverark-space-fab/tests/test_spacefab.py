@@ -522,7 +522,7 @@ class TestCardanoCBORAndProviderSync(unittest.TestCase):
             srv.server_close()
 
         # BondParams CBOR encodes deterministically for `aiken blueprint apply`
-        params_cbor = encode_bond_params_cbor("d0" * 32, "de" * 28)
+        params_cbor = encode_bond_params_cbor("d0" * 32)
         self.assertTrue(params_cbor.startswith(b"\xd8\x79"))
 
 

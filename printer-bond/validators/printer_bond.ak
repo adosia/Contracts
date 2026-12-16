@@ -61,21 +61,6 @@ fn expect_printer_datum(output: Output) -> PrinterDatum {
   d
 }
 
-/// Sum total lovelace paid to `target` across all transaction outputs.
-fn lovelace_paid_to(outputs: List<Output>, target: Address) -> Int {
-  list.foldl(
-    outputs,
-    0,
-    fn(out, acc) {
-      if out.address == target {
-        acc + lovelace_of(out.value)
-      } else {
-        acc
-      }
-    },
-  )
-}
-
 /// Extract the finite upper bound (ms) of the transaction validity interval.
 fn tx_upper_bound_ms(tx: Transaction) -> Int {
   expect Finite(upper) = tx.validity_range.upper_bound.bound_type
@@ -252,7 +237,14 @@ validator printer_bond(params: BondParams) {
         // Never slash below the 2 ADA min-UTxO holding the CIP-68 Ref NFT.
         let actual_slash = math.min(slash_lovelace, datum.bond_lovelace)
         let remaining_bond = datum.bond_lovelace - actual_slash
-        let treasury_paid = lovelace_paid_to(self.outputs, params.treasury_address)
+
+        // Native Conway (CIP-1694) Plutus V3 Cardano Protocol Treasury donation:
+        // zero wallet address, zero private keys, zero custody, zero MTLs.
+        let donated_to_treasury =
+          when self.treasury_donation is {
+            Some(amt) -> amt >= actual_slash
+            None -> False
+          }
 
         let expected_status =
           if remaining_bond < params.min_bond_lovelace {
@@ -266,7 +258,7 @@ validator printer_bond(params: BondParams) {
           (datum.bond_lovelace > 0)?,
           (bytearray.length(order_hash) == 32)?,
           sig_valid?,
-          (treasury_paid >= actual_slash)?,
+          donated_to_treasury?,
           (out_lovelace >= in_lovelace - actual_slash)?,
           (out_lovelace >= remaining_bond + min_ref_utxo_lovelace)?,
           (next.bond_lovelace == remaining_bond)?,
@@ -342,9 +334,6 @@ const test_attacker_stake: ByteArray =
 const test_policy_id: ByteArray =
   #"44444444444444444444444444444444444444444444444444444444"
 
-const test_treasury_hash: ByteArray =
-  #"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
-
 const test_machine_id: ByteArray = #"41444f5349412d5052494e5445522d3031"
 
 const test_region: ByteArray = #"55532d45415354"
@@ -364,7 +353,6 @@ const test_slash_sig: ByteArray =
 fn test_params() -> BondParams {
   BondParams {
     oracle_vkey: test_oracle_vkey,
-    treasury_address: address.from_script(test_treasury_hash),
     min_bond_lovelace: 200_000_000,
     cooldown_ms: 604_800_000,
   }
@@ -594,7 +582,7 @@ test record_shipments_rejects_replay_nonce() fail {
   )
 }
 
-test slash_pays_treasury_and_increments_missed() {
+test slash_donates_natively_to_cardano_treasury() {
   let d0 = base_datum()
   let d1 =
     PrinterDatum {
@@ -608,15 +596,8 @@ test slash_pays_treasury_and_increments_missed() {
     Transaction {
       ..transaction.placeholder,
       inputs: [make_bond_input(d0, 502_000_000)],
-      outputs: [
-        make_bond_output(test_script_addr(), d1, 452_000_000),
-        Output {
-          address: address.from_script(test_treasury_hash),
-          value: assets.from_lovelace(50_000_000),
-          datum: transaction.NoDatum,
-          reference_script: None,
-        },
-      ],
+      outputs: [make_bond_output(test_script_addr(), d1, 452_000_000)],
+      treasury_donation: Some(50_000_000),
     }
 
   printer_bond.spend(
@@ -632,7 +613,7 @@ test slash_pays_treasury_and_increments_missed() {
   )
 }
 
-test slash_rejects_diverting_funds_away_from_treasury() fail {
+test slash_rejects_missing_or_short_treasury_donation() fail {
   let d0 = base_datum()
   let d1 =
     PrinterDatum {
@@ -648,7 +629,7 @@ test slash_rejects_diverting_funds_away_from_treasury() fail {
       inputs: [make_bond_input(d0, 502_000_000)],
       outputs: [
         make_bond_output(test_script_addr(), d1, 452_000_000),
-        // Attacker tries to pocket the slashed ADA instead of sending to treasury
+        // Attacker tries to pocket the slashed ADA instead of donating to Cardano Treasury
         Output {
           address: address.from_verification_key(test_attacker_stake),
           value: assets.from_lovelace(50_000_000),
@@ -656,6 +637,7 @@ test slash_rejects_diverting_funds_away_from_treasury() fail {
           reference_script: None,
         },
       ],
+      treasury_donation: None,
     }
 
   printer_bond.spend(
@@ -692,15 +674,8 @@ test slash_cannot_hijack_operator_staking_credential() fail {
     Transaction {
       ..transaction.placeholder,
       inputs: [make_bond_input(d0, 502_000_000)],
-      outputs: [
-        make_bond_output(hijacked_addr, d1, 452_000_000),
-        Output {
-          address: address.from_script(test_treasury_hash),
-          value: assets.from_lovelace(50_000_000),
-          datum: transaction.NoDatum,
-          reference_script: None,
-        },
-      ],
+      outputs: [make_bond_output(hijacked_addr, d1, 452_000_000)],
+      treasury_donation: Some(50_000_000),
     }
 
   printer_bond.spend(

@@ -245,10 +245,6 @@ async function main() {
       ])
     );
     const redeemer = Data.to(new Constr(2, [att.order_hash, reqSlash, att.signature_hex]));
-    const treasuryAddr = credentialToAddress(network, {
-      type: "Script",
-      hash: manifest.params.treasury_script_hash,
-    });
     const nextAssets = { ...target.assets, lovelace: target.assets.lovelace - actualSlash };
 
     const tx = await lucid
@@ -256,11 +252,17 @@ async function main() {
       .collectFrom([target], redeemer)
       .attach.SpendingValidator(validator)
       .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, nextAssets)
-      .pay.ToAddress(treasuryAddr, { lovelace: actualSlash })
+      .addTreasuryDonation(actualSlash)
       .complete();
 
     const txHash = await (await tx.sign.withWallet().complete()).submit();
-    console.log(JSON.stringify({ action: "slash", txHash, actualSlash: actualSlash.toString(), treasuryAddr }, null, 2));
+    console.log(
+      JSON.stringify(
+        { action: "slash", txHash, treasuryDonationLovelace: actualSlash.toString() },
+        null,
+        2
+      )
+    );
     return;
   }
 

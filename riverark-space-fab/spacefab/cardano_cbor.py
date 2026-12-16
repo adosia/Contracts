@@ -172,24 +172,14 @@ def decode_plutus_cbor(raw: Union[bytes, str]) -> Any:
 
 def encode_bond_params_cbor(
     oracle_vkey_hex: str,
-    treasury_script_hash_hex: str,
     min_bond_lovelace: int = 200_000_000,
     cooldown_ms: int = 604_800_000,
 ) -> bytes:
     """Encode `BondParams` as Plutus Data CBOR for `aiken blueprint apply`."""
-    # Address { payment_credential: Script(hash) [tag 1], stake_credential: None [tag 1] }
-    treasury_addr = Constr(
-        0,
-        [
-            Constr(1, [bytes.fromhex(treasury_script_hash_hex)]),
-            Constr(1, []),  # Option::None
-        ],
-    )
     params = Constr(
         0,
         [
             bytes.fromhex(oracle_vkey_hex),
-            treasury_addr,
             int(min_bond_lovelace),
             int(cooldown_ms),
         ],

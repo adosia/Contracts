@@ -1,6 +1,5 @@
 use aiken/crypto.{VerificationKey, VerificationKeyHash, blake2b_256}
 use aiken/primitive/bytearray
-use cardano/address.{Address}
 use cardano/transaction.{OutputReference}
 
 /// CIP-68 (100) Reference NFT prefix: crc8-verified label 100
@@ -14,14 +13,12 @@ pub const min_ref_utxo_lovelace: Int = 2_000_000
 
 /// Immutable network-wide parameters compiled into the validator.
 ///
-/// Notice that `treasury_address` is immutable and non-custodial (e.g., Cardano
-/// Treasury or an unspendable burn script). Slashed ADA is never routed to an
-/// intermediary or platform wallet, keeping the protocol strictly zero-MTL.
+/// Slashed ADA is donated natively to the Cardano Protocol Treasury via Conway
+/// Plutus V3 `tx.treasury_donation` (CIP-1694) — zero custody, zero private keys,
+/// zero MTLs.
 pub type BondParams {
   /// 32-byte Ed25519 public key of the shipping/deadline attestation oracle.
   oracle_vkey: VerificationKey,
-  /// Immutable destination for slashed bond lovelace (Cardano Treasury / burn).
-  treasury_address: Address,
   /// Minimum bonded lovelace required to register and remain Active.
   min_bond_lovelace: Int,
   /// Mandatory cooldown duration (milliseconds) before an operator can withdraw.

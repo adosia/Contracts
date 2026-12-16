@@ -16,7 +16,7 @@ Adosia v2 separates **payments** from **trust**:
 ### Compliance Boundary (Zero Custody, Zero MTLs)
 
 - **No cross-asset swaps:** Buyer payments are Lightning → Operator's own Strike USD account (Strike holds the MTLs; riverArk is pure non-custodial software).
-- **No pooled refund treasury:** Slashed ADA from a missed shipping deadline goes strictly to the immutable `treasury_address` (Cardano Treasury / unspendable burn script) — never to a platform wallet or custodian.
+- **No pooled refund treasury:** Slashed ADA from a missed shipping deadline is donated natively into the **Cardano Protocol Treasury** using Conway-era Plutus V3 `tx.treasury_donation` (CIP-1694) — zero wallet address, zero private keys, zero custody, zero MTLs.
 
 ---
 

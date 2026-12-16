@@ -39,7 +39,6 @@ def _run_aiken(aiken_bin: str, args: list, cwd: Path) -> str:
 def deploy_blueprint(
     project_dir: Path,
     oracle_vkey: str,
-    treasury_hash: str,
     min_bond_ada: float = 200.0,
     cooldown_days: float = 7.0,
     aiken_bin: str = "aiken",
@@ -48,7 +47,6 @@ def deploy_blueprint(
     cooldown_ms = int(round(cooldown_days * 24 * 3600 * 1000))
     params_cbor_hex = encode_bond_params_cbor(
         oracle_vkey_hex=oracle_vkey,
-        treasury_script_hash_hex=treasury_hash,
         min_bond_lovelace=min_bond_lovelace,
         cooldown_ms=cooldown_ms,
     ).hex()
@@ -91,9 +89,9 @@ def deploy_blueprint(
     manifest = {
         "contract": "adosia/printer_bond",
         "plutus_version": "v3",
+        "slash_sink": "cardano_conway_treasury_donation (CIP-1694)",
         "params": {
             "oracle_vkey": oracle_vkey,
-            "treasury_script_hash": treasury_hash,
             "min_bond_lovelace": min_bond_lovelace,
             "cooldown_ms": cooldown_ms,
             "params_cbor_hex": params_cbor_hex,
@@ -111,11 +109,6 @@ def deploy_blueprint(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Parameterize Adosia Printer Bond Plutus V3 blueprint")
     parser.add_argument("--oracle-vkey", required=True, help="64-hex Ed25519 oracle verification key")
-    parser.add_argument(
-        "--treasury-hash",
-        default="deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        help="56-hex immutable burn / Cardano Treasury script hash",
-    )
     parser.add_argument("--min-bond-ada", type=float, default=200.0)
     parser.add_argument("--cooldown-days", type=float, default=7.0)
     parser.add_argument("--aiken-bin", default=shutil.which("aiken") or "aiken")
@@ -125,7 +118,6 @@ def main() -> None:
     manifest = deploy_blueprint(
         project_dir=project_dir,
         oracle_vkey=args.oracle_vkey,
-        treasury_hash=args.treasury_hash,
         min_bond_ada=args.min_bond_ada,
         cooldown_days=args.cooldown_days,
         aiken_bin=args.aiken_bin,
