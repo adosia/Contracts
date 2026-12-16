@@ -1,20 +1,81 @@
 /**
- * Adosia Space Fab — Studio 3D Print-Bed STL Viewer (zero dependencies).
- * Features perspective Bambu-style build plate, live filament color shading,
- * smooth turntable orbit, wireframe toggle, and drag/scroll camera controls.
+ * Adosia Space Fab — Hardware-Accelerated WebGL 3D Print-Bed STL Viewer (zero deps).
+ *
+ * Uses a real GPU depth buffer (gl.DEPTH_TEST), per-fragment studio lighting,
+ * zero triangle skipping, zero 2D-canvas anti-alias seams, and Z-up 3D-printing
+ * PEI build-plate rendering. Supports single STLs and multi-part Kit layouts.
  */
 (function (root) {
   'use strict';
 
-  function hexToRgb(hex) {
+  function hexToRgb01(hex) {
     var clean = String(hex || '#f97316').replace('#', '');
     if (clean.length === 3) {
       clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
     }
     var n = parseInt(clean, 16);
-    if (isNaN(n)) return [249, 115, 22];
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    if (isNaN(n)) return [0.976, 0.451, 0.086];
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
   }
+
+  // ---------------------------------------------------------------------------
+  // Minimal 4x4 Column-Major Matrix Math (Z-up right-handed)
+  // ---------------------------------------------------------------------------
+
+  function mat4Perspective(fovRad, aspect, near, far) {
+    var f = 1.0 / Math.tan(fovRad / 2);
+    var nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, (2 * far * near) * nf, 0,
+    ]);
+  }
+
+  function mat4LookAt(eye, target, up) {
+    var zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    var zl = Math.hypot(zx, zy, zz) || 1;
+    zx /= zl; zy /= zl; zz /= zl;
+
+    var xx = up[1] * zz - up[2] * zy;
+    var xy = up[2] * zx - up[0] * zz;
+    var xz = up[0] * zy - up[1] * zx;
+    var xl = Math.hypot(xx, xy, xz) || 1;
+    xx /= xl; xy /= xl; xz /= xl;
+
+    var yx = zy * xz - zz * xy;
+    var yy = zz * xx - zx * xz;
+    var yz = zx * xy - zy * xx;
+
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+      -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1,
+    ]);
+  }
+
+  function mat4Mul(a, b) {
+    var out = new Float32Array(16);
+    for (var col = 0; col < 4; col++) {
+      for (var row = 0; row < 4; row++) {
+        out[col * 4 + row] =
+          a[0 * 4 + row] * b[col * 4 + 0] +
+          a[1 * 4 + row] * b[col * 4 + 1] +
+          a[2 * 4 + row] * b[col * 4 + 2] +
+          a[3 * 4 + row] * b[col * 4 + 3];
+      }
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Binary & ASCII STL Parser (ZERO subsampling — keeps every triangle intact!)
+  // ---------------------------------------------------------------------------
 
   function parseRawSTL(buffer) {
     var view = new DataView(buffer);
@@ -29,124 +90,235 @@
       }
     }
 
-    var tris = [];
     var minX = Infinity, minY = Infinity, minZ = Infinity;
     var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-
-    function track(x, y, z) {
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-    }
+    var verts;
 
     if (isBinary) {
       var count = Math.min(view.getUint32(80, true), Math.floor((buffer.byteLength - 84) / 50));
-      var step = count > 14000 ? Math.ceil(count / 14000) : 1;
-      for (var i = 0; i < count; i += step) {
+      verts = new Float32Array(count * 9);
+      var w = 0;
+      for (var i = 0; i < count; i++) {
         var off = 84 + i * 50;
-        var v0 = [view.getFloat32(off + 12, true), view.getFloat32(off + 16, true), view.getFloat32(off + 20, true)];
-        var v1 = [view.getFloat32(off + 24, true), view.getFloat32(off + 28, true), view.getFloat32(off + 32, true)];
-        var v2 = [view.getFloat32(off + 36, true), view.getFloat32(off + 40, true), view.getFloat32(off + 44, true)];
-        track(v0[0], v0[1], v0[2]); track(v1[0], v1[1], v1[2]); track(v2[0], v2[1], v2[2]);
-        tris.push([v0, v1, v2]);
+        for (var k = 0; k < 3; k++) {
+          var x = view.getFloat32(off + 12 + k * 12, true);
+          var y = view.getFloat32(off + 16 + k * 12, true);
+          var z = view.getFloat32(off + 20 + k * 12, true);
+          verts[w++] = x; verts[w++] = y; verts[w++] = z;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
       }
     } else {
       var text = new TextDecoder().decode(new Uint8Array(buffer));
       var re = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g;
-      var m, cur = [];
+      var tmp = [];
+      var m;
       while ((m = re.exec(text)) !== null) {
-        var v = [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])];
-        track(v[0], v[1], v[2]);
-        cur.push(v);
-        if (cur.length === 3) {
-          tris.push(cur);
-          cur = [];
-        }
+        var vx = parseFloat(m[1]), vy = parseFloat(m[2]), vz = parseFloat(m[3]);
+        tmp.push(vx, vy, vz);
+        if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
+        if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
+        if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
       }
+      var usable = Math.floor(tmp.length / 9) * 9;
+      verts = new Float32Array(tmp.slice(0, usable));
     }
 
-    return { tris: tris, minX: minX, maxX: maxX, minY: minY, maxY: maxY, minZ: minZ, maxZ: maxZ };
+    return { verts: verts, minX: minX, maxX: maxX, minY: minY, maxY: maxY, minZ: minZ, maxZ: maxZ };
   }
 
-  function parseSTL(buffer) {
-    var raw = parseRawSTL(buffer);
-    var cx = (raw.minX + raw.maxX) / 2;
-    var cy = (raw.minY + raw.maxY) / 2;
-    var radius = Math.max(raw.maxX - raw.minX, raw.maxY - raw.minY, raw.maxZ - raw.minZ, 1) * 0.52;
+  function buildMeshBuffers(rawParts) {
+    var parts = rawParts.filter(function (p) { return p.verts.length >= 9; });
+    if (!parts.length) return null;
 
-    var normalized = raw.tris.map(function (t) {
-      return t.map(function (v) {
-        return [(v[0] - cx) / radius, (v[1] - cy) / radius, (v[2] - raw.minZ) / radius];
-      });
-    });
-
-    return { tris: normalized, heightNorm: (raw.maxZ - raw.minZ) / radius };
-  }
-
-  function layoutMultiSTL(buffers) {
-    var parts = buffers.map(parseRawSTL).filter(function (p) { return p.tris.length > 0; });
-    if (!parts.length) return { tris: [], heightNorm: 0.4 };
-
-    // Arrange parts cleanly in a 2-column grid on the build plate (Z = 0)
     var cols = Math.ceil(Math.sqrt(parts.length));
     var cellW = 0, cellD = 0;
-    parts.forEach(function (p) {
-      cellW = Math.max(cellW, (p.maxX - p.minX) + 14);
-      cellD = Math.max(cellD, (p.maxY - p.minY) + 14);
-    });
+    if (parts.length > 1) {
+      parts.forEach(function (p) {
+        cellW = Math.max(cellW, (p.maxX - p.minX) + 14);
+        cellD = Math.max(cellD, (p.maxY - p.minY) + 14);
+      });
+    }
     var rows = Math.ceil(parts.length / cols);
 
-    var combined = [];
+    var totalFloats = 0;
+    parts.forEach(function (p) { totalFloats += p.verts.length; });
+
+    var positioned = new Float32Array(totalFloats);
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = 0;
+    var cursor = 0;
 
     parts.forEach(function (p, idx) {
       var col = idx % cols;
       var row = Math.floor(idx / cols);
-      var targetX = (col - (cols - 1) / 2) * cellW;
-      var targetY = (row - (rows - 1) / 2) * cellD;
+      var targetX = parts.length > 1 ? (col - (cols - 1) / 2) * cellW : 0;
+      var targetY = parts.length > 1 ? (row - (rows - 1) / 2) * cellD : 0;
       var pcx = (p.minX + p.maxX) / 2;
       var pcy = (p.minY + p.maxY) / 2;
-      var step = p.tris.length > 4500 ? Math.ceil(p.tris.length / 4500) : 1;
-
-      for (var i = 0; i < p.tris.length; i += step) {
-        var tri = p.tris[i].map(function (v) {
-          var x = (v[0] - pcx) + targetX;
-          var y = (v[1] - pcy) + targetY;
-          var z = v[2] - p.minZ;
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-          if (z > maxZ) maxZ = z;
-          return [x, y, z];
-        });
-        combined.push(tri);
+      var v = p.verts;
+      for (var i = 0; i < v.length; i += 3) {
+        var x = (v[i] - pcx) + targetX;
+        var y = (v[i + 1] - pcy) + targetY;
+        var z = v[i + 2] - p.minZ;
+        positioned[cursor++] = x;
+        positioned[cursor++] = y;
+        positioned[cursor++] = z;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
       }
     });
 
     var cx = (minX + maxX) / 2;
     var cy = (minY + maxY) / 2;
-    var radius = Math.max(maxX - minX, maxY - minY, maxZ, 1) * 0.48;
-    var normalized = combined.map(function (t) {
-      return t.map(function (v) {
-        return [(v[0] - cx) / radius, (v[1] - cy) / radius, v[2] / radius];
-      });
-    });
-    return { tris: normalized, heightNorm: maxZ / radius };
+    var span = Math.max(maxX - minX, maxY - minY, maxZ, 1);
+    var scale = 1.65 / span;
+
+    var normals = new Float32Array(totalFloats);
+    for (var t = 0; t < totalFloats; t += 9) {
+      for (var k = 0; k < 3; k++) {
+        positioned[t + k * 3] = (positioned[t + k * 3] - cx) * scale;
+        positioned[t + k * 3 + 1] = (positioned[t + k * 3 + 1] - cy) * scale;
+        positioned[t + k * 3 + 2] = positioned[t + k * 3 + 2] * scale;
+      }
+      var ax = positioned[t], ay = positioned[t + 1], az = positioned[t + 2];
+      var bx = positioned[t + 3], by = positioned[t + 4], bz = positioned[t + 5];
+      var cxv = positioned[t + 6], cyv = positioned[t + 7], czv = positioned[t + 8];
+      var ux = bx - ax, uy = by - ay, uz = bz - az;
+      var wx = cxv - ax, wy = cyv - ay, wz = czv - az;
+      var nx = uy * wz - uz * wy;
+      var ny = uz * wx - ux * wz;
+      var nz = ux * wy - uy * wx;
+      var nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      for (var k2 = 0; k2 < 3; k2++) {
+        normals[t + k2 * 3] = nx;
+        normals[t + k2 * 3 + 1] = ny;
+        normals[t + k2 * 3 + 2] = nz;
+      }
+    }
+
+    // Wireframe edge lines (3 edges = 6 vertices per triangle)
+    var triCount = totalFloats / 9;
+    var wire = new Float32Array(triCount * 18);
+    var wo = 0;
+    for (var j = 0; j < totalFloats; j += 9) {
+      // v0-v1
+      wire[wo++] = positioned[j];     wire[wo++] = positioned[j + 1]; wire[wo++] = positioned[j + 2];
+      wire[wo++] = positioned[j + 3]; wire[wo++] = positioned[j + 4]; wire[wo++] = positioned[j + 5];
+      // v1-v2
+      wire[wo++] = positioned[j + 3]; wire[wo++] = positioned[j + 4]; wire[wo++] = positioned[j + 5];
+      wire[wo++] = positioned[j + 6]; wire[wo++] = positioned[j + 7]; wire[wo++] = positioned[j + 8];
+      // v2-v0
+      wire[wo++] = positioned[j + 6]; wire[wo++] = positioned[j + 7]; wire[wo++] = positioned[j + 8];
+      wire[wo++] = positioned[j];     wire[wo++] = positioned[j + 1]; wire[wo++] = positioned[j + 2];
+    }
+
+    return {
+      positions: positioned,
+      normals: normals,
+      wire: wire,
+      vertexCount: totalFloats / 3,
+      wireVertexCount: wire.length / 3,
+      heightNorm: maxZ * scale,
+    };
   }
+
+  // ---------------------------------------------------------------------------
+  // WebGL Shaders
+  // ---------------------------------------------------------------------------
+
+  var MESH_VS =
+    'attribute vec3 aPos;\n' +
+    'attribute vec3 aNorm;\n' +
+    'uniform mat4 uMVP;\n' +
+    'varying vec3 vPos;\n' +
+    'varying vec3 vNorm;\n' +
+    'void main() {\n' +
+    '  vPos = aPos;\n' +
+    '  vNorm = aNorm;\n' +
+    '  gl_Position = uMVP * vec4(aPos, 1.0);\n' +
+    '}\n';
+
+  var MESH_FS =
+    'precision mediump float;\n' +
+    'uniform vec3 uColor;\n' +
+    'uniform vec3 uEye;\n' +
+    'uniform float uAlpha;\n' +
+    'varying vec3 vPos;\n' +
+    'varying vec3 vNorm;\n' +
+    'void main() {\n' +
+    '  vec3 N = normalize(vNorm);\n' +
+    '  if (!gl_FrontFacing) N = -N;\n' +
+    '  vec3 V = normalize(uEye - vPos);\n' +
+    '  vec3 L1 = normalize(vec3(0.55, 0.45, 0.85));\n' +
+    '  vec3 L2 = normalize(vec3(-0.65, -0.50, 0.55));\n' +
+    '  vec3 L3 = normalize(vec3(0.0, -0.60, -0.35));\n' +
+    '  float diff1 = max(dot(N, L1), 0.0);\n' +
+    '  float diff2 = max(dot(N, L2), 0.0) * 0.36;\n' +
+    '  float diff3 = max(dot(N, L3), 0.0) * 0.14;\n' +
+    '  vec3 H1 = normalize(L1 + V);\n' +
+    '  float spec = pow(max(dot(N, H1), 0.0), 36.0) * 0.28;\n' +
+    '  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.12;\n' +
+    '  vec3 col = uColor * (0.24 + diff1 * 0.72 + diff2 + diff3) + vec3(spec + fresnel);\n' +
+    '  gl_FragColor = vec4(col, uAlpha);\n' +
+    '}\n';
+
+  var FLAT_VS =
+    'attribute vec3 aPos;\n' +
+    'uniform mat4 uMVP;\n' +
+    'void main() { gl_Position = uMVP * vec4(aPos, 1.0); }\n';
+
+  var FLAT_FS =
+    'precision mediump float;\n' +
+    'uniform vec4 uColor;\n' +
+    'void main() { gl_FragColor = uColor; }\n';
+
+  function compileShader(gl, type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  function createProgram(gl, vsSrc, fsSrc) {
+    var p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl, gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compileShader(gl, gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p));
+    }
+    return p;
+  }
+
+  // ---------------------------------------------------------------------------
+  // STLViewer Component
+  // ---------------------------------------------------------------------------
 
   function STLViewer(canvas) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.mesh = null;
-    this.colorRgb = hexToRgb('#27272a');
+    this.gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true }) ||
+              canvas.getContext('experimental-webgl', { antialias: true, alpha: false, depth: true });
+    this.colorRgb = hexToRgb01('#f97316');
     this.wireframe = false;
     this.spinning = true;
-    this.rotX = -0.52;
-    this.rotZ = 0.65;
+    this.yaw = 0.65;
+    this.pitch = 0.48;
     this.zoom = 1.0;
     this.dragging = false;
     this.lastX = 0;
     this.lastY = 0;
-    this._raf = null;
+    this.meshInfo = null;
+
+    if (this.gl) {
+      this._initGL();
+    }
 
     var self = this;
     canvas.addEventListener('pointerdown', function (e) {
@@ -159,8 +331,8 @@
     });
     canvas.addEventListener('pointermove', function (e) {
       if (!self.dragging) return;
-      self.rotZ += (e.clientX - self.lastX) * 0.009;
-      self.rotX = Math.max(-1.45, Math.min(-0.12, self.rotX + (e.clientY - self.lastY) * 0.009));
+      self.yaw -= (e.clientX - self.lastX) * 0.009;
+      self.pitch = Math.max(0.08, Math.min(1.48, self.pitch + (e.clientY - self.lastY) * 0.009));
       self.lastX = e.clientX;
       self.lastY = e.clientY;
       self.render();
@@ -168,7 +340,7 @@
     canvas.addEventListener('pointerup', function () { self.dragging = false; });
     canvas.addEventListener('wheel', function (e) {
       e.preventDefault();
-      self.zoom = Math.max(0.55, Math.min(2.2, self.zoom * (e.deltaY > 0 ? 0.93 : 1.07)));
+      self.zoom = Math.max(0.5, Math.min(2.6, self.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
       self.render();
     }, { passive: false });
 
@@ -176,20 +348,82 @@
     this._loop();
   }
 
+  STLViewer.prototype._initGL = function () {
+    var gl = this.gl;
+    this.meshProg = createProgram(gl, MESH_VS, MESH_FS);
+    this.flatProg = createProgram(gl, FLAT_VS, FLAT_FS);
+
+    this.posBuf = gl.createBuffer();
+    this.normBuf = gl.createBuffer();
+    this.wireBuf = gl.createBuffer();
+
+    // Build PEI heated build plate (slightly below Z=0 at -0.004 to prevent Z-fighting with model base)
+    var h = 1.32;
+    var zPlate = -0.004;
+    var plateVerts = new Float32Array([
+      -h, -h, zPlate,  h, -h, zPlate,  h,  h, zPlate,
+      -h, -h, zPlate,  h,  h, zPlate, -h,  h, zPlate,
+    ]);
+    this.plateBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.plateBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, plateVerts, gl.STATIC_DRAW);
+
+    // Subtle grid + outer border
+    var grid = [];
+    var steps = 10;
+    var zGrid = -0.002;
+    for (var i = 0; i <= steps; i++) {
+      var t = -h + (2 * h * i) / steps;
+      if (i === steps / 2) continue; // center axis drawn separately in orange
+      grid.push(t, -h, zGrid, t, h, zGrid);
+      grid.push(-h, t, zGrid, h, t, zGrid);
+    }
+    this.gridCount = grid.length / 3;
+    this.gridBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(grid), gl.STATIC_DRAW);
+
+    // Center crosshair axes
+    var axes = new Float32Array([
+      0, -h, zGrid + 0.0005, 0, h, zGrid + 0.0005,
+      -h, 0, zGrid + 0.0005, h, 0, zGrid + 0.0005,
+    ]);
+    this.axesBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.axesBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, axes, gl.STATIC_DRAW);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  };
+
+  STLViewer.prototype._uploadMesh = function (info) {
+    this.meshInfo = info;
+    if (!this.gl || !info) return;
+    var gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, info.positions, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, info.normals, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.wireBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, info.wire, gl.STATIC_DRAW);
+  };
+
   STLViewer.prototype._loop = function () {
     var self = this;
     function frame() {
-      if (self.spinning && self.mesh && !self.dragging) {
-        self.rotZ += 0.0045;
+      if (self.spinning && self.meshInfo && !self.dragging) {
+        self.yaw += 0.005;
         self.render();
       }
-      self._raf = requestAnimationFrame(frame);
+      requestAnimationFrame(frame);
     }
-    this._raf = requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
   };
 
   STLViewer.prototype.setColor = function (hex) {
-    this.colorRgb = hexToRgb(hex);
+    this.colorRgb = hexToRgb01(hex);
     this.render();
   };
 
@@ -204,27 +438,28 @@
   };
 
   STLViewer.prototype.resetCamera = function () {
-    this.rotX = -0.52;
-    this.rotZ = 0.65;
+    this.yaw = 0.65;
+    this.pitch = 0.48;
     this.zoom = 1.0;
     this.render();
   };
 
   STLViewer.prototype.loadBuffer = function (buffer) {
-    this.mesh = parseSTL(buffer);
+    this._uploadMesh(buildMeshBuffers([parseRawSTL(buffer)]));
     this.resetCamera();
     this.render();
   };
 
   STLViewer.prototype.loadMultipleBuffers = function (buffers) {
-    this.mesh = layoutMultiSTL(buffers);
+    this._uploadMesh(buildMeshBuffers(buffers.map(parseRawSTL)));
     this.resetCamera();
     this.render();
   };
 
   STLViewer.prototype.render = function () {
+    var gl = this.gl;
+    if (!gl) return;
     var canvas = this.canvas;
-    var ctx = this.ctx;
     var dpr = window.devicePixelRatio || 1;
     var rect = canvas.getBoundingClientRect();
     var w = Math.max(280, Math.floor(rect.width || 620));
@@ -233,144 +468,85 @@
       canvas.width = w * dpr;
       canvas.height = h * dpr;
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Warm obsidian studio backdrop with subtle radial spotlight
-    var rad = ctx.createRadialGradient(w * 0.5, h * 0.44, 30, w * 0.5, h * 0.52, Math.max(w, h) * 0.72);
-    rad.addColorStop(0, '#18181f');
-    rad.addColorStop(0.6, '#0e0e13');
-    rad.addColorStop(1, '#08080b');
-    ctx.fillStyle = rad;
-    ctx.fillRect(0, 0, w, h);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.045, 0.045, 0.06, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    var cz = Math.cos(this.rotZ), sz = Math.sin(this.rotZ);
-    var cx = Math.cos(this.rotX), sx = Math.sin(this.rotX);
-    var scale = Math.min(w, h) * 0.34 * this.zoom;
-    var ox = w * 0.5;
-    var zLift = this.mesh ? Math.min(0.85, this.mesh.heightNorm * 0.45) : 0.4;
-    var oy = h * 0.56;
-    var camDist = 4.6;
-
-    function project(v) {
-      var x0 = v[0];
-      var y0 = v[1];
-      var z0 = v[2] - zLift;
-      var x1 = x0 * cz - y0 * sz;
-      var y1 = x0 * sz + y0 * cz;
-      var y2 = y1 * cx - z0 * sx;
-      var z2 = y1 * sx + z0 * cx;
-      var persp = (scale * camDist) / Math.max(1.2, camDist - z2);
-      return [ox + x1 * persp, oy - y2 * persp, z2];
-    }
-
-    // Draw Bambu-style heated PEI build plate at Z = 0
-    var plateHalf = 1.45;
-    var corners = [
-      project([-plateHalf, -plateHalf, 0]),
-      project([plateHalf, -plateHalf, 0]),
-      project([plateHalf, plateHalf, 0]),
-      project([-plateHalf, plateHalf, 0]),
+    var targetZ = this.meshInfo ? Math.min(0.75, this.meshInfo.heightNorm * 0.42) : 0.3;
+    var dist = 3.25 / this.zoom;
+    var cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    var eye = [
+      dist * cp * Math.cos(this.yaw),
+      dist * cp * Math.sin(this.yaw),
+      targetZ + dist * sp,
     ];
-    ctx.beginPath();
-    ctx.moveTo(corners[0][0], corners[0][1]);
-    ctx.lineTo(corners[1][0], corners[1][1]);
-    ctx.lineTo(corners[2][0], corners[2][1]);
-    ctx.lineTo(corners[3][0], corners[3][1]);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(24, 24, 29, 0.92)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    var proj = mat4Perspective((38 * Math.PI) / 180, w / h, 0.05, 50.0);
+    var view = mat4LookAt(eye, [0, 0, targetZ], [0, 0, 1]);
+    var mvp = mat4Mul(proj, view);
 
-    // Precision grid lines on build plate
-    var steps = 8;
-    ctx.lineWidth = 0.75;
-    for (var g = 1; g < steps; g++) {
-      var t = -plateHalf + (2 * plateHalf * g) / steps;
-      var isMid = g === steps / 2;
-      ctx.strokeStyle = isMid ? 'rgba(249, 115, 22, 0.22)' : 'rgba(255, 255, 255, 0.055)';
-      var a1 = project([t, -plateHalf, 0]), a2 = project([t, plateHalf, 0]);
-      ctx.beginPath(); ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]); ctx.stroke();
-      var b1 = project([-plateHalf, t, 0]), b2 = project([plateHalf, t, 0]);
-      ctx.beginPath(); ctx.moveTo(b1[0], b1[1]); ctx.lineTo(b2[0], b2[1]); ctx.stroke();
-    }
+    // 1. Draw PEI Build Plate + Grid
+    gl.useProgram(this.flatProg);
+    var fPos = gl.getAttribLocation(this.flatProg, 'aPos');
+    var fMVP = gl.getUniformLocation(this.flatProg, 'uMVP');
+    var fCol = gl.getUniformLocation(this.flatProg, 'uColor');
+    gl.uniformMatrix4fv(fMVP, false, mvp);
+    gl.enableVertexAttribArray(fPos);
 
-    if (!this.mesh || !this.mesh.tris.length) {
-      ctx.fillStyle = '#71717a';
-      ctx.font = '13px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Drop a Claude .STL file onto the build plate', w / 2, h / 2);
-      return;
-    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.plateBuf);
+    gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4f(fCol, 0.095, 0.095, 0.115, 1.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    // Soft contact shadow under part
-    var sh = project([0, 0, 0]);
-    var shGrad = ctx.createRadialGradient(sh[0], sh[1], 4, sh[0], sh[1], scale * 0.95);
-    shGrad.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
-    shGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = shGrad;
-    ctx.beginPath();
-    ctx.ellipse(sh[0], sh[1], scale * 0.85, scale * 0.42, 0, 0, Math.PI * 2);
-    ctx.fill();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
+    gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4f(fCol, 1.0, 1.0, 1.0, 0.09);
+    gl.drawArrays(gl.LINES, 0, this.gridCount);
 
-    // Transform & shade triangles
-    var baseR = this.colorRgb[0], baseG = this.colorRgb[1], baseB = this.colorRgb[2];
-    var projected = [];
-    var tris = this.mesh.tris;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.axesBuf);
+    gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4f(fCol, 0.976, 0.451, 0.086, 0.35);
+    gl.drawArrays(gl.LINES, 0, 4);
 
-    for (var i = 0; i < tris.length; i++) {
-      var pa = project(tris[i][0]);
-      var pb = project(tris[i][1]);
-      var pc = project(tris[i][2]);
+    if (!this.meshInfo) return;
 
-      // Compute world-rotated normal for crisp three-point studio lighting
-      var v0 = tris[i][0], v1 = tris[i][1], v2 = tris[i][2];
-      var r0 = [(v0[0] * cz - v0[1] * sz), (v0[0] * sz + v0[1] * cz) * cx - v0[2] * sx, (v0[0] * sz + v0[1] * cz) * sx + v0[2] * cx];
-      var r1 = [(v1[0] * cz - v1[1] * sz), (v1[0] * sz + v1[1] * cz) * cx - v1[2] * sx, (v1[0] * sz + v1[1] * cz) * sx + v1[2] * cx];
-      var r2 = [(v2[0] * cz - v2[1] * sz), (v2[0] * sz + v2[1] * cz) * cx - v2[2] * sx, (v2[0] * sz + v2[1] * cz) * sx + v2[2] * cx];
+    // 2. Draw Solid 3D STL Mesh with Hardware Z-Buffer
+    gl.useProgram(this.meshProg);
+    var mPos = gl.getAttribLocation(this.meshProg, 'aPos');
+    var mNorm = gl.getAttribLocation(this.meshProg, 'aNorm');
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
+    gl.uniform3f(gl.getUniformLocation(this.meshProg, 'uEye'), eye[0], eye[1], eye[2]);
 
-      var ux = r1[0] - r0[0], uy = r1[1] - r0[1], uz = r1[2] - r0[2];
-      var wx = r2[0] - r0[0], wy = r2[1] - r0[1], wz = r2[2] - r0[2];
-      var nx = uy * wz - uz * wy;
-      var ny = uz * wx - ux * wz;
-      var nz = ux * wy - uy * wx;
-      var nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-      nx /= nl; ny /= nl; nz /= nl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+    gl.enableVertexAttribArray(mPos);
+    gl.vertexAttribPointer(mPos, 3, gl.FLOAT, false, 0, 0);
 
-      // Key light + subtle cool rim light + specular highlight
-      var key = Math.max(0, nx * 0.42 + ny * 0.58 + nz * 0.70);
-      var fill = Math.max(0, -nx * 0.55 + ny * 0.25 + nz * 0.35) * 0.32;
-      var spec = Math.pow(Math.max(0, Math.abs(nx * 0.35 + ny * 0.45 + nz * 0.82)), 18) * 0.28;
-      var shade = 0.26 + key * 0.72 + fill;
-      var depth = (pa[2] + pb[2] + pc[2]) / 3;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.normBuf);
+    gl.enableVertexAttribArray(mNorm);
+    gl.vertexAttribPointer(mNorm, 3, gl.FLOAT, false, 0, 0);
 
-      projected.push({ depth: depth, shade: shade, spec: spec, pa: pa, pb: pb, pc: pc });
-    }
+    if (this.wireframe) {
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(1.0, 1.0);
+      gl.uniform3f(gl.getUniformLocation(this.meshProg, 'uColor'), 0.12, 0.12, 0.15);
+      gl.uniform1f(gl.getUniformLocation(this.meshProg, 'uAlpha'), 0.92);
+      gl.drawArrays(gl.TRIANGLES, 0, this.meshInfo.vertexCount);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
 
-    projected.sort(function (p, q) { return p.depth - q.depth; });
-
-    for (var j = 0; j < projected.length; j++) {
-      var f = projected[j];
-      ctx.beginPath();
-      ctx.moveTo(f.pa[0], f.pa[1]);
-      ctx.lineTo(f.pb[0], f.pb[1]);
-      ctx.lineTo(f.pc[0], f.pc[1]);
-      ctx.closePath();
-
-      if (this.wireframe) {
-        ctx.fillStyle = 'rgba(249, 115, 22, 0.08)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.55)';
-        ctx.lineWidth = 0.7;
-        ctx.stroke();
-      } else {
-        var r = Math.min(255, Math.round(baseR * f.shade + 255 * f.spec));
-        var g = Math.min(255, Math.round(baseG * f.shade + 255 * f.spec));
-        var b = Math.min(255, Math.round(baseB * f.shade + 255 * f.spec));
-        ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
-        ctx.fill();
-      }
+      gl.useProgram(this.flatProg);
+      gl.uniformMatrix4fv(fMVP, false, mvp);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.wireBuf);
+      gl.enableVertexAttribArray(fPos);
+      gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform4f(fCol, 0.976, 0.451, 0.086, 0.75);
+      gl.drawArrays(gl.LINES, 0, this.meshInfo.wireVertexCount);
+    } else {
+      gl.uniform3f(
+        gl.getUniformLocation(this.meshProg, 'uColor'),
+        this.colorRgb[0], this.colorRgb[1], this.colorRgb[2]
+      );
+      gl.uniform1f(gl.getUniformLocation(this.meshProg, 'uAlpha'), 1.0);
+      gl.drawArrays(gl.TRIANGLES, 0, this.meshInfo.vertexCount);
     }
   };
 
