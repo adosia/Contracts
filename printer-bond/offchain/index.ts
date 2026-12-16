@@ -11,9 +11,12 @@
  *   - cooldown : Enter 7-day Cooldown prior to withdrawal
  *   - withdraw : Reclaim ADA bond after cooldown while keeping CIP-68 reputation intact
  *
- * Env vars:
- *   BLOCKFROST_PROJECT_ID   Blockfrost API key (preprod or mainnet)
+ * Env vars (provider-agnostic — zero Blockfrost dependency):
+ *   CARDANO_PROVIDER        "koios" (default) | "kupmios" | "maestro"
  *   CARDANO_NETWORK         "Preprod" (default) | "Mainnet"
+ *   KOIOS_URL               Optional custom Koios URL (defaults to public Koios)
+ *   KUPO_URL / OGMIOS_URL   Required when CARDANO_PROVIDER=kupmios (self-hosted node)
+ *   MAESTRO_API_KEY         Required when CARDANO_PROVIDER=maestro
  *   OPERATOR_SEED_PHRASE    Operator 24-word mnemonic (never committed)
  */
 
@@ -21,14 +24,17 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
-  Blockfrost,
   Constr,
   Data,
+  Koios,
+  Kupmios,
   Lucid,
+  Maestro,
   credentialToAddress,
   fromText,
   getAddressDetails,
   validatorToScriptHash,
+  type Provider,
   type SpendingValidator,
 } from "@lucid-evolution/lucid";
 
@@ -81,16 +87,31 @@ function encodePrinterDatum(d: {
 
 async function initLucid() {
   const network = (process.env.CARDANO_NETWORK as "Preprod" | "Mainnet") || "Preprod";
-  const projectId = process.env.BLOCKFROST_PROJECT_ID;
+  const providerKind = (process.env.CARDANO_PROVIDER || "koios").toLowerCase();
   const seed = process.env.OPERATOR_SEED_PHRASE;
-  if (!projectId || !seed) {
-    throw new Error("Set BLOCKFROST_PROJECT_ID and OPERATOR_SEED_PHRASE environment variables.");
+  if (!seed) {
+    throw new Error("Set OPERATOR_SEED_PHRASE environment variable.");
   }
-  const url =
-    network === "Mainnet"
-      ? "https://cardano-mainnet.blockfrost.io/api/v0"
-      : "https://cardano-preprod.blockfrost.io/api/v0";
-  const lucid = await Lucid(new Blockfrost(url, projectId), network);
+
+  let provider: Provider;
+  if (providerKind === "kupmios") {
+    const kupoUrl = process.env.KUPO_URL || "http://127.0.0.1:1442";
+    const ogmiosUrl = process.env.OGMIOS_URL || "http://127.0.0.1:1337";
+    provider = new Kupmios(kupoUrl, ogmiosUrl);
+  } else if (providerKind === "maestro") {
+    const apiKey = process.env.MAESTRO_API_KEY;
+    if (!apiKey) throw new Error("Set MAESTRO_API_KEY when CARDANO_PROVIDER=maestro.");
+    provider = new Maestro({ network, apiKey });
+  } else {
+    const koiosUrl =
+      process.env.KOIOS_URL ||
+      (network === "Mainnet"
+        ? "https://api.koios.rest/api/v1"
+        : "https://preprod.koios.rest/api/v1");
+    provider = new Koios(koiosUrl, process.env.KOIOS_API_KEY);
+  }
+
+  const lucid = await Lucid(provider, network);
   lucid.selectWallet.fromSeed(seed);
   return { lucid, network };
 }

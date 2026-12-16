@@ -19,9 +19,9 @@ from .cardano_bond import (
     DEFAULT_ADA_USD,
     LOVELACE_PER_ADA,
     Ed25519ShippingOracle,
-    fetch_bond_utxos_blockfrost,
+    decode_bond_utxos,
+    fetch_bond_utxos,
     hash32,
-    parse_blockfrost_bond_utxos,
 )
 from .db import SpaceFabDB
 from .printer_bridge import dispatch_print_job, test_printer_connection
@@ -565,12 +565,20 @@ def make_handler(app: SpaceFabApp):
                         or os.environ.get("ADOSIA_BOND_POLICY_ID")
                         or ""
                     ).strip()
+                    provider = str(body.get("provider") or os.environ.get("CARDANO_PROVIDER") or "koios").lower()
                     network = str(body.get("network") or os.environ.get("CARDANO_NETWORK") or "preprod").lower()
-                    project_id = str(body.get("blockfrost_project_id") or "").strip() or None
-                    utxos = fetch_bond_utxos_blockfrost(script_addr, project_id=project_id, network=network)
-                    decoded = parse_blockfrost_bond_utxos(utxos, policy_id=policy_id)
+                    api_key = str(body.get("api_key") or "").strip() or None
+                    endpoint_url = str(body.get("endpoint_url") or "").strip() or None
+                    utxos = fetch_bond_utxos(
+                        script_addr,
+                        provider=provider,
+                        network=network,
+                        api_key=api_key,
+                        endpoint_url=endpoint_url,
+                    )
+                    decoded = decode_bond_utxos(utxos, policy_id=policy_id)
                     synced = [app.db.sync_onchain_printer_datum(d) for d in decoded]
-                    self._send_json(200, {"synced_count": len(synced), "printers": synced})
+                    self._send_json(200, {"provider": provider, "synced_count": len(synced), "printers": synced})
                     return
 
                 if path == "/api/models/upload":

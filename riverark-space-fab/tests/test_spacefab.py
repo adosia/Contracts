@@ -14,8 +14,12 @@ from urllib import request as urlrequest
 from spacefab.cardano_bond import (
     LOVELACE_PER_ADA,
     Ed25519ShippingOracle,
+    _normalize_koios_utxos,
+    _normalize_kupo_utxos,
+    _normalize_maestro_utxos,
     compute_order_cap_usd,
-    parse_blockfrost_bond_utxos,
+    decode_bond_utxos,
+    fetch_bond_utxos,
 )
 from spacefab.cardano_cbor import (
     decode_printer_datum_cbor,
@@ -427,8 +431,8 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
             self.assertIn("9400111899220001234567", track_html)
 
 
-class TestCardanoCBORAndBlockfrostSync(unittest.TestCase):
-    def test_printer_datum_cbor_roundtrip_and_blockfrost_parsing(self) -> None:
+class TestCardanoCBORAndProviderSync(unittest.TestCase):
+    def test_printer_datum_cbor_roundtrip_and_multi_provider_sync(self) -> None:
         sample = {
             "operator_pkh": "11" * 28,
             "machine_id": "BAMBU-X1C-PREPROD",
@@ -453,21 +457,83 @@ class TestCardanoCBORAndBlockfrostSync(unittest.TestCase):
         self.assertEqual(dec_cool["status"], "Cooldown")
         self.assertEqual(dec_cool["cooldown_unlock_ms"], 1_750_000_000_000)
 
-        # Blockfrost UTxO list parser extracts CIP-68 (100) Ref NFT UTxOs
         policy = "7fe515d921cb8966ed0af910bb7e2e8415500ebb8a8c5f498d4c0ecf"
-        ref_unit = policy + "000643b0" + "cd" * 28
-        fake_utxos = [
+        asset_name = "000643b0" + "cd" * 28
+        ref_unit = policy + asset_name
+
+        # 1. Koios format (default decentralized community Cardano API)
+        koios_raw = [
             {
                 "tx_hash": "99" * 32,
-                "output_index": 0,
-                "amount": [{"unit": "lovelace", "quantity": "752000000"}, {"unit": ref_unit, "quantity": "1"}],
-                "inline_datum": cbor_hex,
+                "tx_index": 0,
+                "value": "752000000",
+                "inline_datum": {"bytes": cbor_hex},
+                "asset_list": [{"policy_id": policy, "asset_name": asset_name, "quantity": "1"}],
             }
         ]
-        parsed = parse_blockfrost_bond_utxos(fake_utxos, policy_id=policy)
-        self.assertEqual(len(parsed), 1)
-        self.assertEqual(parsed[0]["machine_id"], "BAMBU-X1C-PREPROD")
-        self.assertEqual(parsed[0]["cip68_asset_id"], ref_unit)
+        k_parsed = decode_bond_utxos(_normalize_koios_utxos(koios_raw), policy_id=policy)
+        self.assertEqual(len(k_parsed), 1)
+        self.assertEqual(k_parsed[0]["machine_id"], "BAMBU-X1C-PREPROD")
+        self.assertEqual(k_parsed[0]["cip68_asset_id"], ref_unit)
+
+        # 2. Self-hosted Kupo format (zero third-party API)
+        kupo_raw = [
+            {
+                "transaction_id": "88" * 32,
+                "output_index": 1,
+                "value": {"coins": 752_000_000, "assets": {f"{policy}.{asset_name}": 1}},
+                "_resolved_inline_datum": cbor_hex,
+            }
+        ]
+        u_parsed = decode_bond_utxos(_normalize_kupo_utxos(kupo_raw), policy_id=policy)
+        self.assertEqual(len(u_parsed), 1)
+        self.assertEqual(u_parsed[0]["utxo_ref"], f"{'88' * 32}#1")
+
+        # 3. Maestro format
+        maestro_raw = [
+            {
+                "tx_hash": "77" * 32,
+                "index": 2,
+                "assets": [{"unit": "lovelace", "amount": "752000000"}, {"unit": ref_unit, "amount": "1"}],
+                "datum": {"bytes": cbor_hex},
+            }
+        ]
+        m_parsed = decode_bond_utxos(_normalize_maestro_utxos(maestro_raw), policy_id=policy)
+        self.assertEqual(len(m_parsed), 1)
+        self.assertEqual(m_parsed[0]["bond_lovelace"], 750_000_000)
+
+        # 4. Live mock Koios HTTP fetch
+        class MockKoios(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                if self.path == "/address_utxos":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    _ = self.rfile.read(length)
+                    raw = json.dumps(koios_raw).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+        srv = HTTPServer(("127.0.0.1", 0), MockKoios)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            utxos = fetch_bond_utxos(
+                "addr_test1wpl729wey89cjehdptu3pwm796zp25qwhw9gch6f34xqancdjcxf0",
+                provider="koios",
+                endpoint_url=f"http://127.0.0.1:{port}",
+            )
+            fetched = decode_bond_utxos(utxos, policy_id=policy)
+            self.assertEqual(len(fetched), 1)
+            self.assertEqual(fetched[0]["jobs_completed"], 27)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
         # BondParams CBOR encodes deterministically for `aiken blueprint apply`
         params_cbor = encode_bond_params_cbor("d0" * 32, "de" * 28)

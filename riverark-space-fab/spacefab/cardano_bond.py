@@ -230,45 +230,165 @@ from .cardano_cbor import decode_printer_datum_cbor
 
 CIP68_REF_PREFIX = "000643b0"
 
+KOIOS_URLS = {
+    "mainnet": "https://api.koios.rest/api/v1",
+    "preprod": "https://preprod.koios.rest/api/v1",
+    "preview": "https://preview.koios.rest/api/v1",
+}
 
-def fetch_bond_utxos_blockfrost(
+MAESTRO_URLS = {
+    "mainnet": "https://mainnet.gomaestro-api.org/v1",
+    "preprod": "https://preprod.gomaestro-api.org/v1",
+    "preview": "https://preview.gomaestro-api.org/v1",
+}
+
+
+def fetch_bond_utxos(
     script_address: str,
-    project_id: Optional[str] = None,
+    provider: str = "koios",
     network: str = "preprod",
+    api_key: Optional[str] = None,
+    endpoint_url: Optional[str] = None,
 ) -> list:
-    """Optional read-only Blockfrost lookup for live CIP-68 bond UTxOs."""
-    pid = project_id or os.environ.get("BLOCKFROST_PROJECT_ID", "").strip()
-    if not pid or not script_address:
+    """Provider-agnostic read-only Cardano UTxO lookup (Koios, self-hosted Kupo, or Maestro).
+
+    Defaults to Koios (decentralized community Cardano API; works without an API key)
+    and supports self-hosted Kupo (`KUPO_URL`) for zero third-party dependency.
+    """
+    prov = (provider or os.environ.get("CARDANO_PROVIDER") or "koios").strip().lower()
+    net = (network or os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+    if not script_address:
         return []
-    base = {
-        "mainnet": "https://cardano-mainnet.blockfrost.io/api/v0",
-        "preprod": "https://cardano-preprod.blockfrost.io/api/v0",
-        "preview": "https://cardano-preview.blockfrost.io/api/v0",
-    }.get(network, "https://cardano-preprod.blockfrost.io/api/v0")
-    req = urlrequest.Request(
-        f"{base}/addresses/{script_address}/utxos",
-        headers={"project_id": pid, "Accept": "application/json"},
-    )
-    with urlrequest.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+
+    if prov == "koios":
+        base = (endpoint_url or os.environ.get("KOIOS_URL") or KOIOS_URLS.get(net, KOIOS_URLS["preprod"])).rstrip("/")
+        token = api_key or os.environ.get("KOIOS_API_KEY", "").strip()
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        body = json.dumps({"_addresses": [script_address], "_extended": True}).encode("utf-8")
+        req = urlrequest.Request(f"{base}/address_utxos", data=body, headers=headers, method="POST")
+        with urlrequest.urlopen(req, timeout=12) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        return _normalize_koios_utxos(raw)
+
+    if prov == "kupo":
+        base = (endpoint_url or os.environ.get("KUPO_URL") or "http://127.0.0.1:1442").rstrip("/")
+        req = urlrequest.Request(
+            f"{base}/matches/{script_address}?unspent",
+            headers={"Accept": "application/json"},
+        )
+        with urlrequest.urlopen(req, timeout=12) as resp:
+            matches = json.loads(resp.read().decode("utf-8"))
+        # Resolve datum CBOR from Kupo /datums/{hash}
+        enriched = []
+        for m in matches or []:
+            dhash = m.get("datum_hash")
+            inline_hex = ""
+            if dhash and m.get("datum_type") == "inline":
+                dreq = urlrequest.Request(f"{base}/datums/{dhash}", headers={"Accept": "application/json"})
+                with urlrequest.urlopen(dreq, timeout=10) as dresp:
+                    inline_hex = (json.loads(dresp.read().decode("utf-8")) or {}).get("datum", "")
+            enriched.append({**m, "_resolved_inline_datum": inline_hex})
+        return _normalize_kupo_utxos(enriched)
+
+    if prov == "maestro":
+        base = (endpoint_url or os.environ.get("MAESTRO_URL") or MAESTRO_URLS.get(net, MAESTRO_URLS["preprod"])).rstrip("/")
+        key = api_key or os.environ.get("MAESTRO_API_KEY", "").strip()
+        if not key:
+            raise ValueError("Maestro provider requires MAESTRO_API_KEY.")
+        req = urlrequest.Request(
+            f"{base}/addresses/{script_address}/utxos",
+            headers={"api-key": key, "Accept": "application/json"},
+        )
+        with urlrequest.urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        return _normalize_maestro_utxos(payload.get("data", []))
+
+    raise ValueError(f"Unsupported Cardano provider '{prov}'. Use 'koios', 'kupo', or 'maestro'.")
 
 
-def parse_blockfrost_bond_utxos(utxos: list, policy_id: str = "") -> list:
-    """Decode live Blockfrost UTxOs carrying CIP-68 (100) Ref NFTs + inline PrinterDatum CBOR."""
+def _normalize_koios_utxos(rows: list) -> list:
+    out = []
+    for r in rows or []:
+        inline_obj = r.get("inline_datum") or {}
+        inline_hex = inline_obj.get("bytes", "") if isinstance(inline_obj, dict) else str(inline_obj or "")
+        assets = {}
+        for a in r.get("asset_list") or []:
+            unit = f"{a.get('policy_id', '')}{a.get('asset_name', '')}"
+            assets[unit] = int(a.get("quantity") or 0)
+        out.append(
+            {
+                "tx_hash": r.get("tx_hash", ""),
+                "output_index": int(r.get("tx_index") or 0),
+                "lovelace": int(r.get("value") or 0),
+                "assets": assets,
+                "inline_datum": inline_hex,
+            }
+        )
+    return out
+
+
+def _normalize_kupo_utxos(rows: list) -> list:
+    out = []
+    for r in rows or []:
+        val = r.get("value") or {}
+        assets = {}
+        for k, qty in (val.get("assets") or {}).items():
+            # Kupo uses "policy_id.asset_name"
+            unit = str(k).replace(".", "")
+            assets[unit] = int(qty or 0)
+        out.append(
+            {
+                "tx_hash": r.get("transaction_id", ""),
+                "output_index": int(r.get("output_index") or 0),
+                "lovelace": int(val.get("coins") or 0),
+                "assets": assets,
+                "inline_datum": r.get("_resolved_inline_datum", ""),
+            }
+        )
+    return out
+
+
+def _normalize_maestro_utxos(rows: list) -> list:
+    out = []
+    for r in rows or []:
+        datum = r.get("datum") or {}
+        inline_hex = datum.get("bytes", "") if isinstance(datum, dict) else ""
+        assets = {}
+        lovelace = 0
+        for a in r.get("assets") or []:
+            unit = str(a.get("unit") or "")
+            qty = int(a.get("amount") or 0)
+            if unit == "lovelace":
+                lovelace = qty
+            else:
+                assets[unit] = qty
+        out.append(
+            {
+                "tx_hash": r.get("tx_hash", ""),
+                "output_index": int(r.get("index") or 0),
+                "lovelace": lovelace,
+                "assets": assets,
+                "inline_datum": inline_hex,
+            }
+        )
+    return out
+
+
+def decode_bond_utxos(normalized_utxos: list, policy_id: str = "") -> list:
+    """Decode normalized Cardano UTxOs carrying CIP-68 (100) Ref NFTs + inline PrinterDatum CBOR."""
     printers = []
-    for utxo in utxos or []:
-        inline_hex = utxo.get("inline_datum")
+    for utxo in normalized_utxos or []:
+        inline_hex = utxo.get("inline_datum") or ""
         if not inline_hex:
             continue
         ref_unit = ""
-        for amt in utxo.get("amount") or []:
-            unit = str(amt.get("unit") or "")
-            if unit == "lovelace":
-                continue
+        for unit, qty in (utxo.get("assets") or {}).items():
             if policy_id and not unit.startswith(policy_id):
                 continue
             asset_name = unit[56:]
-            if asset_name.startswith(CIP68_REF_PREFIX) and str(amt.get("quantity")) == "1":
+            if asset_name.startswith(CIP68_REF_PREFIX) and int(qty) == 1:
                 ref_unit = unit
                 break
         if not ref_unit:
