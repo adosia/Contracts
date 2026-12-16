@@ -1,0 +1,38 @@
+name: Adosia Printer Bond & Space Fab CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  aiken-printer-bond:
+    name: Aiken Plutus V3 Contract (printer-bond)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aiken-lang/setup-aiken@v1
+        with:
+          version: v1.1.24
+      - name: Run Aiken unit tests
+        working-directory: printer-bond
+        run: aiken check
+      - name: Build Plutus V3 blueprint
+        working-directory: printer-bond
+        run: aiken build
+
+  python-space-fab:
+    name: Space Fab riverArk + Cardano Oracle Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        working-directory: riverark-space-fab
+        run: pip install -r requirements.txt
+      - name: Run unit & end-to-end tests
+        working-directory: riverark-space-fab
+        run: python -m unittest discover -s tests -v

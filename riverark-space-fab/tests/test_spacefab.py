@@ -1,0 +1,411 @@
+"""End-to-end & unit tests for Adosia Space Fab (riverArk USD + Cardano ADA Bond)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib import error as urlerror
+from urllib import request as urlrequest
+
+from spacefab.cardano_bond import (
+    LOVELACE_PER_ADA,
+    Ed25519ShippingOracle,
+    compute_order_cap_usd,
+)
+from spacefab.riverark_client import RiverArkAPIError, RiverArkClient
+from spacefab.server import run_server
+from spacefab.stl_catalog import ModelCatalog, parse_stl_bytes
+
+ASCII_CUBE_STL = b"""solid cube
+  facet normal 0 0 -1
+    outer loop
+      vertex 0 0 0
+      vertex 20 20 0
+      vertex 20 0 0
+    endloop
+  endfacet
+  facet normal 0 0 -1
+    outer loop
+      vertex 0 0 0
+      vertex 0 20 0
+      vertex 20 20 0
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 20
+      vertex 20 0 20
+      vertex 20 20 20
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 20
+      vertex 20 20 20
+      vertex 0 20 20
+    endloop
+  endfacet
+  facet normal 0 -1 0
+    outer loop
+      vertex 0 0 0
+      vertex 20 0 0
+      vertex 20 0 20
+    endloop
+  endfacet
+  facet normal 0 -1 0
+    outer loop
+      vertex 0 0 0
+      vertex 20 0 20
+      vertex 0 0 20
+    endloop
+  endfacet
+  facet normal 0 1 0
+    outer loop
+      vertex 0 20 0
+      vertex 20 20 20
+      vertex 20 20 0
+    endloop
+  endfacet
+  facet normal 0 1 0
+    outer loop
+      vertex 0 20 0
+      vertex 0 20 20
+      vertex 20 20 20
+    endloop
+  endfacet
+  facet normal -1 0 0
+    outer loop
+      vertex 0 0 0
+      vertex 0 0 20
+      vertex 0 20 20
+    endloop
+  endfacet
+  facet normal -1 0 0
+    outer loop
+      vertex 0 0 0
+      vertex 0 20 20
+      vertex 0 20 0
+    endloop
+  endfacet
+  facet normal 1 0 0
+    outer loop
+      vertex 20 0 0
+      vertex 20 20 0
+      vertex 20 20 20
+    endloop
+  endfacet
+  facet normal 1 0 0
+    outer loop
+      vertex 20 0 0
+      vertex 20 20 20
+      vertex 20 0 20
+    endloop
+  endfacet
+endsolid cube
+"""
+
+
+class TestAikenCrossLanguageVectors(unittest.TestCase):
+    """Guarantees byte-for-byte parity with `printer-bond/validators/printer_bond.ak`."""
+
+    def test_ed25519_matches_aiken_validator_tests(self) -> None:
+        oracle = Ed25519ShippingOracle.from_hex_seed("11" * 32)
+        self.assertEqual(
+            oracle.vkey_hex,
+            "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        )
+
+        ship = oracle.sign_shipment(
+            machine_id="ADOSIA-PRINTER-01",
+            nonce=1,
+            count=3,
+            batch_hash=bytes.fromhex("aa" * 32),
+        )
+        self.assertEqual(
+            ship["signature_hex"],
+            "6516eebb25da6ba30bb43fe1db678dcad9597fbac0feb113a76e303b19a60d5fccea6bb71626ff020a028445c772915357a9bb9995f47429dbe34ad07215f809",
+        )
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(
+                ship["oracle_vkey"], ship["message_hex"], ship["signature_hex"]
+            )
+        )
+
+        slash = oracle.sign_slash(
+            machine_id="ADOSIA-PRINTER-01",
+            nonce=1,
+            slash_lovelace=50_000_000,
+            order_hash=bytes.fromhex("bb" * 32),
+        )
+        self.assertEqual(
+            slash["signature_hex"],
+            "c43af230d32e7e2729eb4c4068cd9da650ffbd58db086ae37457d6e4a04601dbeddf9a49f63ab18f3825b94ef8f65f7104ed748a2d9332a07248350fed9c2b07",
+        )
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(
+                slash["oracle_vkey"], slash["message_hex"], slash["signature_hex"]
+            )
+        )
+
+
+class TestSTLCatalog(unittest.TestCase):
+    def test_ascii_cube_volume_and_quote(self) -> None:
+        tris, dims, vol_cm3 = parse_stl_bytes(ASCII_CUBE_STL)
+        self.assertEqual(tris, 12)
+        self.assertEqual(dims, (20.0, 20.0, 20.0))
+        self.assertAlmostEqual(vol_cm3, 8.0, places=2)
+
+    def test_sample_models_bootstrap_and_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = ModelCatalog(Path(tmp))
+            models = cat.list_models()
+            self.assertEqual(len(models), 3)
+            uploaded = cat.save_uploaded_stl("claude-cube.stl", ASCII_CUBE_STL)
+            self.assertEqual(uploaded.triangles, 12)
+            self.assertAlmostEqual(uploaded.volume_cm3, 8.0, places=2)
+            q = uploaded.quote("PETG", quantity=2)
+            self.assertGreater(q["total_usd"], 10.0)
+
+
+class TestBondCapLogic(unittest.TestCase):
+    def test_order_cap_scales_with_reputation_and_penalizes_misses(self) -> None:
+        base = compute_order_cap_usd(500 * LOVELACE_PER_ADA, 0.65, 0, 0, "Active")
+        verified = compute_order_cap_usd(500 * LOVELACE_PER_ADA, 0.65, 15, 0, "Active")
+        probation = compute_order_cap_usd(500 * LOVELACE_PER_ADA, 0.65, 15, 2, "Active")
+        inactive = compute_order_cap_usd(500 * LOVELACE_PER_ADA, 0.65, 15, 0, "Cooldown")
+
+        self.assertGreater(verified["max_active_usd"], base["max_active_usd"])
+        self.assertLess(probation["max_active_usd"], base["max_active_usd"])
+        self.assertEqual(inactive["max_active_usd"], 0.0)
+
+
+class TestRiverArkHTTPClient(unittest.TestCase):
+    def test_ping_create_retry_503_and_cancel_409(self) -> None:
+        attempts = {"create": 0}
+
+        class MockRiverArk(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def _json(self, code, obj, headers=None):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                if self.path == "/api/v1/ping":
+                    self._json(
+                        200,
+                        {
+                            "message": "pong",
+                            "abilities": ["Create Invoice", "View Invoice", "Cancel Invoice"],
+                        },
+                    )
+                elif self.path == "/api/v1/invoices/ref-1/status":
+                    self._json(200, {"data": {"reference": "ref-1", "trade_no": "T-1", "status": "paid"}})
+                else:
+                    self._json(404, {"message": "not found"})
+
+            def do_POST(self):
+                if self.path == "/api/v1/invoices":
+                    attempts["create"] += 1
+                    if attempts["create"] == 1:
+                        self._json(503, {"message": "busy", "retry_after_seconds": 0})
+                        return
+                    self._json(
+                        201,
+                        {
+                            "data": {
+                                "reference": "ref-1",
+                                "trade_no": "T-1",
+                                "metadata": {
+                                    "bolt11_invoice": "lnbc100n1ptest",
+                                    "quote_expiration_in_sec": 60,
+                                },
+                            }
+                        },
+                    )
+
+            def do_DELETE(self):
+                if self.path == "/api/v1/invoices/ref-1":
+                    self._json(409, {"message": "already paid"})
+
+        srv = HTTPServer(("127.0.0.1", 0), MockRiverArk)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            client = RiverArkClient("Bearer abcdefghijklmnop", base_url=f"http://127.0.0.1:{port}")
+            self.assertEqual(client.token, "abcdefghijklmnop")
+            abilities = client.verify_abilities()
+            self.assertTrue(abilities["ok"])
+
+            inv = client.create_invoice("ADOSIA-PRINTER-01", "T-1", [{"description": "Part", "amount": 15.0}])
+            self.assertEqual(inv["data"]["reference"], "ref-1")
+            self.assertEqual(attempts["create"], 2)  # retried once after 503
+
+            st = client.get_invoice_status("ref-1")
+            self.assertEqual(st["data"]["status"], "paid")
+
+            with self.assertRaises(RiverArkAPIError) as ctx:
+                client.cancel_invoice("ref-1")
+            self.assertEqual(ctx.exception.status, 409)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestEndToEndSpaceFabServer(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        base = Path(self._tmp.name)
+        self.srv = run_server(
+            host="127.0.0.1",
+            port=0,
+            data_dir=base / "data",
+            models_dir=base / "models",
+            ada_usd=0.65,
+        )
+        self.port = self.srv.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        self._tmp.cleanup()
+
+    def _req(self, method: str, path: str, body=None, raw_bytes=None, headers=None):
+        hdrs = dict(headers or {})
+        data = raw_bytes
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        req = urlrequest.Request(f"{self.base_url}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urlrequest.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urlerror.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_full_checkout_dispatch_ship_slash_and_cooldown_flow(self) -> None:
+        # 1. Upload a Claude-generated STL
+        code, uploaded = self._req(
+            "POST",
+            "/api/models/upload?filename=claude-bracket.stl",
+            raw_bytes=ASCII_CUBE_STL,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code, 201)
+        model_id = uploaded["model"]["model_id"]
+
+        # 2. Register a minimum-bonded printer (200 ADA @ $0.65 = $130 bond -> 40% cap = $52 USD)
+        code, reg = self._req(
+            "POST",
+            "/api/printers",
+            body={
+                "machine_id": "ADOSIA-TEST-09",
+                "display_name": "Test Lab Printer",
+                "region_code": "US-EAST",
+                "bond_ada": 200,
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertAlmostEqual(reg["printer"]["max_active_usd"], 52.0, places=2)
+
+        # 3. Order exceeding available ADA bond cap is rejected
+        code, rejected = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "model_id": model_id,
+                "material": "ABS",
+                "quantity": 100,
+                "machine_id": "ADOSIA-TEST-09",
+            },
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("exceeds", rejected["error"])
+
+        # 4. Normal USD order creates a riverArk invoice
+        code, created = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "model_id": model_id,
+                "material": "PLA",
+                "quantity": 1,
+                "machine_id": "ADOSIA-TEST-09",
+                "buyer_name": "Kyle",
+                "shipping_zip": "33101",
+            },
+        )
+        self.assertEqual(code, 201)
+        order_id = created["order"]["order_id"]
+        self.assertTrue(created["payment"]["bolt11"].startswith("lnbc"))
+        self.assertIn("cash.app/launch/lightning/", created["payment"]["cash_app_url"])
+
+        # 5. Renew invoice cleanly bumps trade_no to -R1
+        code, renewed = self._req("POST", f"/api/orders/{order_id}/renew")
+        self.assertEqual(code, 200)
+        self.assertTrue(renewed["order"]["trade_no"].endswith("-R1"))
+
+        # 6. Simulate Lightning settlement -> auto-dispatches to simulator queue
+        code, paid = self._req("POST", f"/api/orders/{order_id}/simulate-pay")
+        self.assertEqual(code, 200)
+        self.assertEqual(paid["order"]["payment_status"], "paid")
+        self.assertEqual(paid["order"]["fulfillment_status"], "printing")
+        self.assertTrue(paid["order"]["print_job_id"].startswith("sim:"))
+
+        # 7. Submit carrier tracking -> signs real Ed25519 Plutus V3 attestation & bumps CIP-68 rep
+        code, shipped = self._req(
+            "POST",
+            f"/api/orders/{order_id}/ship",
+            body={"carrier": "USPS", "tracking_number": "9400111899220001234567"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(shipped["printer"]["jobs_completed"], 1)
+        att = shipped["attestation"]
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(att["oracle_vkey"], att["message_hex"], att["signature_hex"])
+        )
+
+        # 8. Second order -> simulate missed shipping deadline -> non-custodial Cardano Treasury slash
+        code, ord2 = self._req(
+            "POST",
+            "/api/orders",
+            body={"model_id": model_id, "material": "PLA", "quantity": 1, "machine_id": "ADOSIA-TEST-09"},
+        )
+        oid2 = ord2["order"]["order_id"]
+        self._req("POST", f"/api/orders/{oid2}/simulate-pay")
+        code, slashed = self._req("POST", f"/api/orders/{oid2}/slash")
+        self.assertEqual(code, 200)
+        self.assertEqual(slashed["printer"]["jobs_missed"], 1)
+        self.assertLess(slashed["printer"]["bond_ada"], 200.0)
+        # Bond fell below 200 ADA minimum -> automatically marked Inactive
+        self.assertEqual(slashed["printer"]["status"], "Inactive")
+
+        # 9. TopUp reactivates printer, then Cooldown pauses routing
+        code, topped = self._req(
+            "POST", "/api/printers/ADOSIA-TEST-09/topup", body={"added_ada": 250}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(topped["printer"]["status"], "Active")
+
+        code, cooled = self._req("POST", "/api/printers/ADOSIA-TEST-09/cooldown")
+        self.assertEqual(code, 200)
+        self.assertEqual(cooled["printer"]["status"], "Cooldown")
+
+
+if __name__ == "__main__":
+    unittest.main()

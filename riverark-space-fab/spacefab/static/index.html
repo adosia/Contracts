@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Adosia Space Fab — riverArk USD + Cardano ADA Bond</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>Adosia Space Fab</h1>
+        <div class="sub">USD Checkout via <strong>riverArk + Strike</strong> &middot; Operator Trust via <strong>Cardano ADA Bond + CIP-68</strong></div>
+      </div>
+      <span class="pill green">Zero-MTL Non-Custodial</span>
+    </div>
+    <nav>
+      <button class="tab-btn active" data-tab="storefront">Storefront &amp; 3D Models</button>
+      <button class="tab-btn" data-tab="orders">Orders &amp; Shipping Proofs</button>
+      <button class="tab-btn" data-tab="operators">Printer Operators &amp; ADA Bonds</button>
+    </nav>
+  </header>
+
+  <main>
+    <div id="globalMsg" class="msg"></div>
+
+    <!-- TAB 1: STOREFRONT -->
+    <section id="tab-storefront" class="tab-panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>1. Choose or Drop a 3D Model (.stl)</h2>
+          <div id="modelList" class="model-list"></div>
+          <div class="viewer-wrap">
+            <canvas id="stlCanvas"></canvas>
+            <div class="viewer-hint">Drag to rotate &middot; Scroll to zoom</div>
+          </div>
+          <div id="dropzone" class="dropzone">
+            <strong>Drop Claude-generated .stl here</strong> (or click to upload) &mdash; instant volume, grams &amp; USD quote
+            <input id="stlFileInput" type="file" accept=".stl" hidden />
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>2. Quote &amp; Pick an ADA-Bonded Printer</h2>
+          <div class="row-inline">
+            <div style="flex:1">
+              <label for="materialSelect">Filament</label>
+              <select id="materialSelect">
+                <option value="PLA">PLA ($0.045/g)</option>
+                <option value="PETG">PETG ($0.055/g)</option>
+                <option value="ABS">ABS ($0.060/g)</option>
+              </select>
+            </div>
+            <div style="width:96px">
+              <label for="qtyInput">Qty</label>
+              <input id="qtyInput" type="number" min="1" max="20" value="1" />
+            </div>
+          </div>
+
+          <div id="quoteBox" class="quote-box"></div>
+
+          <label>Select Verified ADA-Bonded 3D Printer</label>
+          <div id="printerSelector"></div>
+
+          <div class="row-inline">
+            <div style="flex:1">
+              <label for="buyerName">Your Name</label>
+              <input id="buyerName" placeholder="Alex Rivera" />
+            </div>
+            <div style="width:130px">
+              <label for="shippingZip">Shipping ZIP</label>
+              <input id="shippingZip" placeholder="33101" />
+            </div>
+          </div>
+
+          <button id="checkoutBtn" class="btn btn-primary" style="margin-top:14px">
+            Pay Non-Refundable USD via riverArk
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: ORDERS & SHIPPING PROOFS -->
+    <section id="tab-orders" class="tab-panel">
+      <div class="card" style="margin-bottom:20px">
+        <h2>Active &amp; Historical Print Orders</h2>
+        <p style="margin:0 0 12px;font-size:0.83rem;color:var(--muted)">
+          Paid orders settle directly in <strong>USD</strong> to the operator's Strike account.
+          Uploading a carrier tracking number signs an <strong>Ed25519 Plutus V3 attestation</strong> to increment the operator's Cardano CIP-68 reputation; missing the shipping deadline triggers a non-custodial <strong>Cardano Treasury slash</strong>.
+        </p>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Model &amp; Total</th>
+                <th>Printer</th>
+                <th>Payment</th>
+                <th>Fulfillment &amp; Tracking</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="ordersBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Signed Cardano Plutus V3 Attestations</h2>
+        <div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px">
+          Oracle Ed25519 Verification Key: <span id="oracleVkey" class="mono"></span>
+        </div>
+        <div id="attestationsList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: OPERATORS & ADA BONDS -->
+    <section id="tab-operators" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Registered ADA-Bonded Printers</h2>
+          <p style="margin:0 0 12px;font-size:0.83rem;color:var(--muted)">
+            Operators lock ADA in <code>printer-bond/validators/printer_bond.ak</code> while keeping their own staking credential (earning staking yield) and receive instant USD via their own riverArk + Strike account.
+          </p>
+          <div id="operatorList"></div>
+        </div>
+
+        <div class="card">
+          <h2>Register / Update Printer Operator</h2>
+          <form id="printerForm">
+            <label>riverArk machine_id</label>
+            <input name="machine_id" placeholder="ADOSIA-PRINTER-03" required />
+
+            <label>Display Name</label>
+            <input name="display_name" placeholder="Denver Voron 2.4 Node" required />
+
+            <div class="row-inline">
+              <div style="flex:1">
+                <label>Region</label>
+                <input name="region_code" value="US-WEST" required />
+              </div>
+              <div style="flex:1">
+                <label>ADA Bond (min 200 ADA)</label>
+                <input name="bond_ada" type="number" min="200" step="50" value="500" required />
+              </div>
+            </div>
+
+            <label>riverArk API Key (optional &mdash; leave blank for Sandbox mode)</label>
+            <input name="riverark_api_key" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
+
+            <div class="row-inline">
+              <div style="flex:1">
+                <label>Printer Bridge Driver</label>
+                <select name="printer_driver">
+                  <option value="sim">Local Simulator Queue</option>
+                  <option value="octoprint">OctoPrint REST API</option>
+                  <option value="moonraker">Klipper / Moonraker</option>
+                </select>
+              </div>
+              <div style="flex:1">
+                <label>Printer Endpoint URL (optional)</label>
+                <input name="printer_endpoint" placeholder="http://octopi.local" />
+              </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary" style="margin-top:14px">
+              Register ADA-Bonded Printer
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- RIVERARK CHECKOUT MODAL -->
+  <div id="checkoutModal" class="modal-backdrop">
+    <div class="modal">
+      <h2 style="margin:0 0 4px">Pay with riverArk</h2>
+      <div id="modalOrderMeta" style="font-size:0.84rem;color:var(--muted)"></div>
+      <div id="modalCountdown" style="margin-top:8px;font-weight:700;color:var(--accent)"></div>
+      <div class="qr-box"><canvas id="qrCanvas"></canvas></div>
+      <div class="wallet-btns">
+        <a id="btnCashApp" class="btn btn-green" target="_blank" rel="noopener">Pay with Cash App</a>
+        <a id="btnStrike" class="btn btn-secondary" target="_blank" rel="noopener">Pay with Strike</a>
+        <a id="btnLightning" class="btn btn-secondary">Pay with Bitcoin Lightning</a>
+        <button id="btnCopyInv" class="btn btn-secondary" type="button">Copy Invoice</button>
+        <button id="btnSimPay" class="btn btn-primary" type="button" style="display:none">
+          Sandbox: Simulate Instant Lightning Payment
+        </button>
+        <button id="btnRenewInv" class="btn btn-secondary" type="button" style="display:none">
+          Invoice Expired &mdash; Generate Fresh Code
+        </button>
+      </div>
+      <button id="btnCloseModal" class="btn btn-secondary btn-sm" type="button">Close</button>
+    </div>
+  </div>
+
+  <script src="/riverark-qr.js"></script>
+  <script src="/stl-viewer.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

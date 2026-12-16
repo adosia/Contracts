@@ -1,0 +1,525 @@
+"""SQLite persistence for ADA-bonded printers, riverArk USD orders, and Cardano attestations."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .cardano_bond import (
+    COOLDOWN_SECONDS,
+    DEFAULT_ADA_USD,
+    LOVELACE_PER_ADA,
+    MIN_BOND_ADA,
+    compute_order_cap_usd,
+)
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS printers (
+    machine_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    region_code TEXT NOT NULL,
+    operator_pkh TEXT NOT NULL,
+    stake_key_hash TEXT NOT NULL DEFAULT '',
+    cip68_asset_id TEXT NOT NULL DEFAULT '',
+    bond_lovelace INTEGER NOT NULL,
+    jobs_completed INTEGER NOT NULL DEFAULT 0,
+    jobs_missed INTEGER NOT NULL DEFAULT 0,
+    attestation_nonce INTEGER NOT NULL DEFAULT 0,
+    last_attestation_hash TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Active',
+    cooldown_unlock_at INTEGER,
+    riverark_api_key TEXT NOT NULL DEFAULT '',
+    riverark_base_url TEXT NOT NULL DEFAULT 'https://ark.riverark.io',
+    printer_driver TEXT NOT NULL DEFAULT 'sim',
+    printer_endpoint TEXT NOT NULL DEFAULT '',
+    printer_api_key TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    order_id TEXT PRIMARY KEY,
+    model_id TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    material TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    total_usd REAL NOT NULL,
+    filament_grams REAL NOT NULL,
+    print_hours REAL NOT NULL,
+    machine_id TEXT NOT NULL,
+    buyer_name TEXT NOT NULL DEFAULT '',
+    shipping_zip TEXT NOT NULL DEFAULT '',
+    trade_no TEXT NOT NULL,
+    invoice_ref TEXT NOT NULL DEFAULT '',
+    bolt11 TEXT NOT NULL DEFAULT '',
+    provider_invoice_id TEXT NOT NULL DEFAULT '',
+    quote_expiration TEXT NOT NULL DEFAULT '',
+    quote_expires_at INTEGER NOT NULL DEFAULT 0,
+    sandbox INTEGER NOT NULL DEFAULT 1,
+    payment_status TEXT NOT NULL DEFAULT 'pending',
+    fulfillment_status TEXT NOT NULL DEFAULT 'awaiting_payment',
+    carrier TEXT NOT NULL DEFAULT '',
+    tracking_number TEXT NOT NULL DEFAULT '',
+    print_job_id TEXT NOT NULL DEFAULT '',
+    ship_deadline_at INTEGER NOT NULL DEFAULT 0,
+    paid_at INTEGER,
+    shipped_at INTEGER,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(machine_id) REFERENCES printers(machine_id)
+);
+
+CREATE TABLE IF NOT EXISTS attestations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    machine_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    nonce INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+"""
+
+
+class SpaceFabDB:
+    def __init__(self, db_path: Path, ada_usd: float = DEFAULT_ADA_USD):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.ada_usd = ada_usd
+        self._lock = threading.Lock()
+        self._init_schema()
+        self._seed_demo_printers()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+
+    def _seed_demo_printers(self) -> None:
+        with self._lock, self._connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM printers").fetchone()[0]
+            if count > 0:
+                return
+            now = int(time.time())
+            seeds = [
+                (
+                    "ADOSIA-PRINTER-01",
+                    "Miami Bambu Lab X1C Node",
+                    "US-EAST",
+                    "11111111111111111111111111111111111111111111111111111111",
+                    "22222222222222222222222222222222222222222222222222222222",
+                    "000643b0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+                    500 * LOVELACE_PER_ADA,
+                    14,
+                    0,
+                    14,
+                    "Active",
+                    now,
+                ),
+                (
+                    "ADOSIA-PRINTER-02",
+                    "Austin Prusa MK4S Farm",
+                    "US-CENTRAL",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "000643b0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788",
+                    1200 * LOVELACE_PER_ADA,
+                    52,
+                    0,
+                    52,
+                    "Active",
+                    now,
+                ),
+            ]
+            conn.executemany(
+                """
+                INSERT INTO printers (
+                    machine_id, display_name, region_code, operator_pkh,
+                    stake_key_hash, cip68_asset_id, bond_lovelace,
+                    jobs_completed, jobs_missed, attestation_nonce,
+                    status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                seeds,
+            )
+
+    def _enrich_printer(self, row: sqlite3.Row, active_unshipped_usd: float) -> Dict[str, Any]:
+        d = dict(row)
+        cap = compute_order_cap_usd(
+            bond_lovelace=d["bond_lovelace"],
+            ada_usd=self.ada_usd,
+            jobs_completed=d["jobs_completed"],
+            jobs_missed=d["jobs_missed"],
+            status=d["status"],
+        )
+        available_usd = round(max(0.0, cap["max_active_usd"] - active_unshipped_usd), 2)
+        has_live_key = bool(d.get("riverark_api_key"))
+        # Never expose raw API secrets in public payloads
+        d.pop("riverark_api_key", None)
+        d.pop("printer_api_key", None)
+        d.update(cap)
+        d["active_unshipped_usd"] = round(active_unshipped_usd, 2)
+        d["available_cap_usd"] = available_usd
+        d["has_live_riverark_key"] = has_live_key
+        d["staking_yield_enabled"] = bool(d.get("stake_key_hash"))
+        d["settlement_rail"] = "Strike USD (Live)" if has_live_key else "Strike USD (Sandbox)"
+        return d
+
+    def _active_unshipped_usd(self, conn: sqlite3.Connection, machine_id: str) -> float:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(total_usd), 0.0)
+            FROM orders
+            WHERE machine_id = ?
+              AND payment_status = 'paid'
+              AND fulfillment_status IN ('queued', 'printing')
+            """,
+            (machine_id,),
+        ).fetchone()
+        return float(row[0] or 0.0)
+
+    def list_printers(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM printers ORDER BY jobs_completed DESC, bond_lovelace DESC"
+            ).fetchall()
+            return [
+                self._enrich_printer(r, self._active_unshipped_usd(conn, r["machine_id"]))
+                for r in rows
+            ]
+
+    def get_printer(self, machine_id: str, include_secrets: bool = False) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if not row:
+                return None
+            unshipped = self._active_unshipped_usd(conn, machine_id)
+            enriched = self._enrich_printer(row, unshipped)
+            if include_secrets:
+                enriched["riverark_api_key"] = row["riverark_api_key"]
+                enriched["printer_api_key"] = row["printer_api_key"]
+            return enriched
+
+    def upsert_printer(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        machine_id = str(data.get("machine_id") or "").strip().upper()
+        if not machine_id:
+            raise ValueError("machine_id is required.")
+        bond_ada = float(data.get("bond_ada", 0))
+        if bond_ada < MIN_BOND_ADA:
+            raise ValueError(f"Initial ADA bond must be at least {int(MIN_BOND_ADA)} ADA.")
+
+        now = int(time.time())
+        bond_lovelace = int(round(bond_ada * LOVELACE_PER_ADA))
+        display_name = str(data.get("display_name") or machine_id).strip()
+        region_code = str(data.get("region_code") or "US-EAST").strip().upper()
+        operator_pkh = str(data.get("operator_pkh") or ("0" * 56)).strip()
+        stake_key_hash = str(data.get("stake_key_hash") or ("f" * 56)).strip()
+        riverark_api_key = str(data.get("riverark_api_key") or "").strip()
+        riverark_base_url = str(
+            data.get("riverark_base_url") or "https://ark.riverark.io"
+        ).strip()
+        printer_driver = str(data.get("printer_driver") or "sim").strip().lower()
+        printer_endpoint = str(data.get("printer_endpoint") or "").strip()
+        printer_api_key = str(data.get("printer_api_key") or "").strip()
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT machine_id FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE printers
+                    SET display_name = ?, region_code = ?, operator_pkh = ?,
+                        stake_key_hash = ?, bond_lovelace = ?, status = 'Active',
+                        riverark_api_key = CASE WHEN ? != '' THEN ? ELSE riverark_api_key END,
+                        riverark_base_url = ?, printer_driver = ?,
+                        printer_endpoint = ?,
+                        printer_api_key = CASE WHEN ? != '' THEN ? ELSE printer_api_key END
+                    WHERE machine_id = ?
+                    """,
+                    (
+                        display_name,
+                        region_code,
+                        operator_pkh,
+                        stake_key_hash,
+                        bond_lovelace,
+                        riverark_api_key,
+                        riverark_api_key,
+                        riverark_base_url,
+                        printer_driver,
+                        printer_endpoint,
+                        printer_api_key,
+                        printer_api_key,
+                        machine_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO printers (
+                        machine_id, display_name, region_code, operator_pkh,
+                        stake_key_hash, cip68_asset_id, bond_lovelace,
+                        riverark_api_key, riverark_base_url, printer_driver,
+                        printer_endpoint, printer_api_key, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        machine_id,
+                        display_name,
+                        region_code,
+                        operator_pkh,
+                        stake_key_hash,
+                        f"000643b0{machine_id.encode().hex()[:48]}",
+                        bond_lovelace,
+                        riverark_api_key,
+                        riverark_base_url,
+                        printer_driver,
+                        printer_endpoint,
+                        printer_api_key,
+                        now,
+                    ),
+                )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def topup_printer_bond(self, machine_id: str, added_ada: float) -> Dict[str, Any]:
+        if added_ada <= 0:
+            raise ValueError("added_ada must be positive.")
+        added_lovelace = int(round(added_ada * LOVELACE_PER_ADA))
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT bond_lovelace, status FROM printers WHERE machine_id = ?",
+                (machine_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            new_bond = int(row["bond_lovelace"]) + added_lovelace
+            new_status = (
+                "Active"
+                if new_bond >= int(MIN_BOND_ADA * LOVELACE_PER_ADA)
+                else row["status"]
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET bond_lovelace = ?, status = ?, cooldown_unlock_at = NULL
+                WHERE machine_id = ?
+                """,
+                (new_bond, new_status, machine_id),
+            )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def request_cooldown(self, machine_id: str) -> Dict[str, Any]:
+        unlock_at = int(time.time()) + COOLDOWN_SECONDS
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT status FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            if row["status"] != "Active":
+                raise ValueError("Only Active printers can enter Cooldown.")
+            conn.execute(
+                "UPDATE printers SET status = 'Cooldown', cooldown_unlock_at = ? WHERE machine_id = ?",
+                (unlock_at, machine_id),
+            )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def create_order(self, order: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO orders (
+                    order_id, model_id, model_name, material, quantity,
+                    total_usd, filament_grams, print_hours, machine_id,
+                    buyer_name, shipping_zip, trade_no, invoice_ref, bolt11,
+                    provider_invoice_id, quote_expiration, quote_expires_at,
+                    sandbox, payment_status, fulfillment_status,
+                    ship_deadline_at, created_at
+                ) VALUES (
+                    :order_id, :model_id, :model_name, :material, :quantity,
+                    :total_usd, :filament_grams, :print_hours, :machine_id,
+                    :buyer_name, :shipping_zip, :trade_no, :invoice_ref, :bolt11,
+                    :provider_invoice_id, :quote_expiration, :quote_expires_at,
+                    :sandbox, :payment_status, :fulfillment_status,
+                    :ship_deadline_at, :created_at
+                )
+                """,
+                order,
+            )
+        return self.get_order(order["order_id"])  # type: ignore[return-value]
+
+    def update_order(self, order_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+        if not fields:
+            return self.get_order(order_id)  # type: ignore[return-value]
+        cols = ", ".join(f"{k} = :{k}" for k in fields)
+        params = dict(fields)
+        params["order_id"] = order_id
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE orders SET {cols} WHERE order_id = :order_id", params)
+        return self.get_order(order_id)  # type: ignore[return-value]
+
+    def get_order(self, order_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM orders WHERE order_id = ?", (order_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_orders(self, machine_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if machine_id:
+                rows = conn.execute(
+                    "SELECT * FROM orders WHERE machine_id = ? ORDER BY created_at DESC",
+                    (machine_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM orders ORDER BY created_at DESC"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def apply_shipment_attestation(
+        self,
+        machine_id: str,
+        order_id: str,
+        carrier: str,
+        tracking_number: str,
+        attestation: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE orders
+                SET fulfillment_status = 'shipped', carrier = ?,
+                    tracking_number = ?, shipped_at = ?
+                WHERE order_id = ?
+                """,
+                (carrier, tracking_number, now, order_id),
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET jobs_completed = jobs_completed + ?,
+                    attestation_nonce = ?,
+                    last_attestation_hash = ?
+                WHERE machine_id = ?
+                """,
+                (
+                    int(attestation["count"]),
+                    int(attestation["nonce"]),
+                    str(attestation["batch_hash"]),
+                    machine_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO attestations (machine_id, order_id, kind, nonce, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    machine_id,
+                    order_id,
+                    attestation["kind"],
+                    int(attestation["nonce"]),
+                    json.dumps(attestation),
+                    now,
+                ),
+            )
+        return {
+            "order": self.get_order(order_id),
+            "printer": self.get_printer(machine_id),
+            "attestation": attestation,
+        }
+
+    def apply_slash_attestation(
+        self,
+        machine_id: str,
+        order_id: str,
+        attestation: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        now = int(time.time())
+        requested_slash = int(attestation["slash_lovelace"])
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT bond_lovelace, status FROM printers WHERE machine_id = ?",
+                (machine_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            actual_slash = min(requested_slash, int(row["bond_lovelace"]))
+            remaining = int(row["bond_lovelace"]) - actual_slash
+            new_status = (
+                "Inactive"
+                if remaining < int(MIN_BOND_ADA * LOVELACE_PER_ADA)
+                else row["status"]
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET bond_lovelace = ?,
+                    jobs_missed = jobs_missed + 1,
+                    attestation_nonce = ?,
+                    last_attestation_hash = ?,
+                    status = ?
+                WHERE machine_id = ?
+                """,
+                (
+                    remaining,
+                    int(attestation["nonce"]),
+                    str(attestation["order_hash"]),
+                    new_status,
+                    machine_id,
+                ),
+            )
+            conn.execute(
+                "UPDATE orders SET fulfillment_status = 'slashed_missed_deadline' WHERE order_id = ?",
+                (order_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO attestations (machine_id, order_id, kind, nonce, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    machine_id,
+                    order_id,
+                    attestation["kind"],
+                    int(attestation["nonce"]),
+                    json.dumps(attestation),
+                    now,
+                ),
+            )
+        return {
+            "order": self.get_order(order_id),
+            "printer": self.get_printer(machine_id),
+            "attestation": attestation,
+            "slashed_ada": round(actual_slash / LOVELACE_PER_ADA, 2),
+        }
+
+    def list_attestations(self, machine_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if machine_id:
+                rows = conn.execute(
+                    "SELECT * FROM attestations WHERE machine_id = ? ORDER BY id DESC LIMIT 50",
+                    (machine_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM attestations ORDER BY id DESC LIMIT 50"
+                ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["payload"] = json.loads(d.pop("payload_json"))
+                out.append(d)
+            return out

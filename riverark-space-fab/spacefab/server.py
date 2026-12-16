@@ -1,0 +1,571 @@
+"""HTTP server & REST API for Adosia Space Fab (riverArk USD + Cardano ADA Bond)."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import time
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, Optional
+from urllib.parse import parse_qs, urlparse
+
+from .cardano_bond import (
+    DEFAULT_ADA_USD,
+    LOVELACE_PER_ADA,
+    Ed25519ShippingOracle,
+    hash32,
+)
+from .db import SpaceFabDB
+from .printer_bridge import dispatch_print_job
+from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
+from .stl_catalog import ModelCatalog
+
+STATIC_DIR = Path(__file__).parent / "static"
+SHIP_DEADLINE_SECONDS = 72 * 3600  # 72 hours to hand off to carrier
+
+
+class SpaceFabApp:
+    """Application container tying together catalog, DB, riverArk clients, and Cardano oracle."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        models_dir: Optional[Path] = None,
+        ada_usd: float = DEFAULT_ADA_USD,
+    ):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.models_dir = Path(models_dir or (self.data_dir / "models"))
+        self.queue_dir = self.data_dir / "print-queue"
+        self.ada_usd = ada_usd
+
+        self.catalog = ModelCatalog(self.models_dir)
+        self.db = SpaceFabDB(self.data_dir / "spacefab.sqlite3", ada_usd=ada_usd)
+        self.oracle = Ed25519ShippingOracle.load_or_create(self.data_dir / "oracle.ed25519.hex")
+        self.sandbox_riverark = SandboxRiverArkClient(expiry_seconds=90)
+
+    def _riverark_for_printer(self, printer_with_secrets: Dict[str, Any]):
+        api_key = (printer_with_secrets.get("riverark_api_key") or "").strip()
+        if api_key:
+            base_url = printer_with_secrets.get("riverark_base_url") or "https://ark.riverark.io"
+            return RiverArkClient(api_key=api_key, base_url=base_url), False
+        return self.sandbox_riverark, True
+
+    def create_order_and_invoice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        model_id = str(payload.get("model_id") or "").strip()
+        material = str(payload.get("material") or "PLA").strip().upper()
+        quantity = max(1, int(payload.get("quantity") or 1))
+        machine_id = str(payload.get("machine_id") or "").strip().upper()
+        buyer_name = str(payload.get("buyer_name") or "Community Buyer").strip()
+        shipping_zip = str(payload.get("shipping_zip") or "").strip()
+
+        model = self.catalog.get_model(model_id)
+        quote = model.quote(material=material, quantity=quantity)
+        total_usd = float(quote["total_usd"])
+
+        printer = self.db.get_printer(machine_id, include_secrets=True)
+        if not printer:
+            raise ValueError(f"Unknown printer machine_id: {machine_id}")
+        if printer["status"] != "Active":
+            raise ValueError(f"Printer {machine_id} is currently {printer['status']} and not accepting orders.")
+        if total_usd > printer["available_cap_usd"]:
+            raise ValueError(
+                f"Order total (${total_usd:.2f}) exceeds {machine_id}'s available ADA-bonded cap "
+                f"(${printer['available_cap_usd']:.2f}). Choose a higher-bonded printer or top up bond."
+            )
+
+        order_id = f"ADO-{uuid.uuid4().hex[:8].upper()}"
+        trade_no = f"FAB-{order_id}"
+        client, is_sandbox = self._riverark_for_printer(printer)
+
+        inv_resp = client.create_invoice(
+            machine_id=machine_id,
+            trade_no=trade_no,
+            items=[
+                {
+                    "description": f"Adosia 3D Print: {model.name} ({material} x{quantity})",
+                    "amount": total_usd,
+                }
+            ],
+            currency="USD",
+        )
+        inv_data = inv_resp.get("data", inv_resp)
+        meta = inv_data.get("metadata") or {}
+        exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
+        now = int(time.time())
+
+        order_record = {
+            "order_id": order_id,
+            "model_id": model.model_id,
+            "model_name": model.name,
+            "material": material,
+            "quantity": quantity,
+            "total_usd": total_usd,
+            "filament_grams": quote["filament_grams"],
+            "print_hours": quote["print_hours"],
+            "machine_id": machine_id,
+            "buyer_name": buyer_name,
+            "shipping_zip": shipping_zip,
+            "trade_no": trade_no,
+            "invoice_ref": str(inv_data.get("reference") or ""),
+            "bolt11": str(meta.get("bolt11_invoice") or ""),
+            "provider_invoice_id": str(inv_data.get("provider_invoice_id") or ""),
+            "quote_expiration": str(meta.get("quote_expiration") or ""),
+            "quote_expires_at": now + exp_sec,
+            "sandbox": 1 if is_sandbox else 0,
+            "payment_status": "pending",
+            "fulfillment_status": "awaiting_payment",
+            "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
+            "created_at": now,
+        }
+        created = self.db.create_order(order_record)
+        return self._format_order_response(created)
+
+    def poll_order_status(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] == "paid":
+            return self._format_order_response(order)
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError(f"Printer missing for order {order_id}")
+        client, _ = self._riverark_for_printer(printer)
+
+        resp = client.get_invoice_status(order["invoice_ref"])
+        data = resp.get("data", resp)
+        status = str(data.get("status") or "pending")
+
+        # Authoritative check: both reference and trade_no must match our order
+        if (
+            status == "paid"
+            and data.get("reference") == order["invoice_ref"]
+            and data.get("trade_no") == order["trade_no"]
+        ):
+            now = int(time.time())
+            order = self.db.update_order(
+                order_id,
+                {
+                    "payment_status": "paid",
+                    "fulfillment_status": "queued",
+                    "paid_at": now,
+                    "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
+                },
+            )
+            # Auto-dispatch immediately for local simulator printers
+            if printer.get("printer_driver") == "sim":
+                order = self.dispatch_order(order_id)["order"]
+        elif status in ("timed_out", "cancelled", "error"):
+            order = self.db.update_order(order_id, {"payment_status": status})
+
+        return self._format_order_response(order)
+
+    def renew_order_invoice(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] == "paid":
+            return self._format_order_response(order)
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError("Printer not found.")
+        client, is_sandbox = self._riverark_for_printer(printer)
+
+        # Try to cancel previous invoice; 409 means it was paid at the last second!
+        if order["invoice_ref"]:
+            try:
+                client.cancel_invoice(order["invoice_ref"])
+            except RiverArkAPIError as exc:
+                if exc.status == 409:
+                    return self.poll_order_status(order_id)
+
+        # Bump attempt suffix on trade_no (-R1, -R2, ...)
+        m = re.search(r"-R(\d+)$", order["trade_no"])
+        next_n = int(m.group(1)) + 1 if m else 1
+        base_trade = re.sub(r"-R\d+$", "", order["trade_no"])
+        new_trade_no = f"{base_trade}-R{next_n}"
+
+        inv_resp = client.create_invoice(
+            machine_id=order["machine_id"],
+            trade_no=new_trade_no,
+            items=[
+                {
+                    "description": f"Adosia 3D Print: {order['model_name']} ({order['material']} x{order['quantity']})",
+                    "amount": order["total_usd"],
+                }
+            ],
+            currency="USD",
+        )
+        inv_data = inv_resp.get("data", inv_resp)
+        meta = inv_data.get("metadata") or {}
+        exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
+        now = int(time.time())
+
+        updated = self.db.update_order(
+            order_id,
+            {
+                "trade_no": new_trade_no,
+                "invoice_ref": str(inv_data.get("reference") or ""),
+                "bolt11": str(meta.get("bolt11_invoice") or ""),
+                "provider_invoice_id": str(inv_data.get("provider_invoice_id") or ""),
+                "quote_expiration": str(meta.get("quote_expiration") or ""),
+                "quote_expires_at": now + exp_sec,
+                "sandbox": 1 if is_sandbox else 0,
+                "payment_status": "pending",
+            },
+        )
+        return self._format_order_response(updated)
+
+    def simulate_sandbox_payment(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if not order["sandbox"]:
+            raise ValueError("Cannot simulate payment on a live riverArk order.")
+        self.sandbox_riverark.simulate_payment(order["invoice_ref"])
+        return self.poll_order_status(order_id)
+
+    def dispatch_order(self, order_id: str, external_job_id: str = "") -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Cannot dispatch an unpaid order.")
+
+        if external_job_id:
+            updated = self.db.update_order(
+                order_id,
+                {"fulfillment_status": "printing", "print_job_id": external_job_id},
+            )
+            return {"order": updated, "dispatch": {"print_job_id": external_job_id}}
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError("Printer not found.")
+        stl_path = self.catalog.get_model_path(order["model_id"])
+        dispatch = dispatch_print_job(
+            order=order,
+            stl_path=stl_path,
+            driver=printer.get("printer_driver", "sim"),
+            endpoint=printer.get("printer_endpoint", ""),
+            api_key=printer.get("printer_api_key", ""),
+            queue_dir=self.queue_dir,
+        )
+        updated = self.db.update_order(
+            order_id,
+            {
+                "fulfillment_status": "printing",
+                "print_job_id": dispatch["print_job_id"],
+            },
+        )
+        return {"order": updated, "dispatch": dispatch}
+
+    def ship_order_and_attest(
+        self, order_id: str, carrier: str, tracking_number: str
+    ) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Order is not paid.")
+        if order["fulfillment_status"] == "shipped":
+            raise ValueError("Order is already marked shipped.")
+        if not tracking_number.strip():
+            raise ValueError("Carrier tracking_number is required.")
+
+        printer = self.db.get_printer(order["machine_id"])
+        if not printer:
+            raise KeyError("Printer not found.")
+
+        next_nonce = int(printer["attestation_nonce"]) + 1
+        batch_hash = hash32(f"{order_id}|{carrier.upper()}|{tracking_number.strip()}")
+        attestation = self.oracle.sign_shipment(
+            machine_id=order["machine_id"],
+            nonce=next_nonce,
+            count=1,
+            batch_hash=batch_hash,
+        )
+        return self.db.apply_shipment_attestation(
+            machine_id=order["machine_id"],
+            order_id=order_id,
+            carrier=carrier.upper(),
+            tracking_number=tracking_number.strip(),
+            attestation=attestation,
+        )
+
+    def slash_missed_order(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Only paid orders can trigger a missed-shipment slash.")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline"):
+            raise ValueError(f"Order is already {order['fulfillment_status']}.")
+
+        printer = self.db.get_printer(order["machine_id"])
+        if not printer:
+            raise KeyError("Printer not found.")
+
+        # Slash penalty = 2x order value in ADA (sent to Cardano Treasury / burn, zero MTLs)
+        slash_ada = max(25.0, round((order["total_usd"] * 2.0) / self.ada_usd, 2))
+        slash_lovelace = int(round(slash_ada * LOVELACE_PER_ADA))
+        next_nonce = int(printer["attestation_nonce"]) + 1
+        order_hash = hash32(f"{order_id}|MISSED_DEADLINE|{order['invoice_ref']}")
+        attestation = self.oracle.sign_slash(
+            machine_id=order["machine_id"],
+            nonce=next_nonce,
+            slash_lovelace=slash_lovelace,
+            order_hash=order_hash,
+        )
+        return self.db.apply_slash_attestation(
+            machine_id=order["machine_id"],
+            order_id=order_id,
+            attestation=attestation,
+        )
+
+    def _format_order_response(self, order: Dict[str, Any]) -> Dict[str, Any]:
+        now = int(time.time())
+        remaining = max(0, int(order.get("quote_expires_at", 0)) - now)
+        bolt11 = order.get("bolt11") or ""
+        provider_id = order.get("provider_invoice_id") or ""
+        return {
+            "order": order,
+            "payment": {
+                "bolt11": bolt11,
+                "bolt11_qr": bolt11.upper(),
+                "remaining_seconds": remaining,
+                "sandbox": bool(order.get("sandbox")),
+                "cash_app_url": f"https://cash.app/launch/lightning/{bolt11}" if bolt11 else "",
+                "strike_url": f"https://strike.me/pay/{provider_id}" if provider_id else "",
+                "lightning_url": f"lightning:{bolt11}" if bolt11 else "",
+            },
+        }
+
+
+def make_handler(app: SpaceFabApp):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, data: Dict[str, Any]) -> None:
+            raw = json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> Dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def _serve_static(self, rel_path: str) -> None:
+            clean = rel_path.lstrip("/") or "index.html"
+            target = (STATIC_DIR / clean).resolve()
+            if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            data = target.read_bytes()
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if path == "/api/health":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "oracle_vkey": app.oracle.vkey_hex,
+                            "ada_usd": app.ada_usd,
+                            "models_dir": str(app.models_dir),
+                        },
+                    )
+                    return
+
+                if path == "/api/models":
+                    material = (qs.get("material") or ["PLA"])[0]
+                    self._send_json(200, {"models": app.catalog.list_models(material=material)})
+                    return
+
+                m_stl = re.match(r"^/api/models/([^/]+)/stl$", path)
+                if m_stl:
+                    stl_path = app.catalog.get_model_path(m_stl.group(1))
+                    data = stl_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "model/stl")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path == "/api/printers":
+                    self._send_json(
+                        200,
+                        {
+                            "printers": app.db.list_printers(),
+                            "ada_usd": app.ada_usd,
+                            "oracle_vkey": app.oracle.vkey_hex,
+                        },
+                    )
+                    return
+
+                if path == "/api/orders":
+                    mid = (qs.get("machine_id") or [None])[0]
+                    self._send_json(200, {"orders": app.db.list_orders(machine_id=mid)})
+                    return
+
+                m_status = re.match(r"^/api/orders/([^/]+)/status$", path)
+                if m_status:
+                    self._send_json(200, app.poll_order_status(m_status.group(1)))
+                    return
+
+                if path == "/api/attestations":
+                    mid = (qs.get("machine_id") or [None])[0]
+                    self._send_json(
+                        200,
+                        {
+                            "oracle_vkey": app.oracle.vkey_hex,
+                            "attestations": app.db.list_attestations(machine_id=mid),
+                        },
+                    )
+                    return
+
+                self._serve_static(path)
+            except (FileNotFoundError, KeyError) as exc:
+                self._send_json(404, {"error": str(exc)})
+            except RiverArkAPIError as exc:
+                self._send_json(502, {"error": str(exc), "riverark_status": exc.status})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if path == "/api/models/upload":
+                    filename = (qs.get("filename") or [self.headers.get("X-Filename") or "claude-model.stl"])[0]
+                    length = int(self.headers.get("Content-Length") or 0)
+                    raw = self.rfile.read(length)
+                    stats = app.catalog.save_uploaded_stl(filename, raw)
+                    self._send_json(201, {"model": stats.to_dict()})
+                    return
+
+                if path == "/api/printers":
+                    body = self._read_json()
+                    ping_result = None
+                    if body.get("riverark_api_key"):
+                        client = RiverArkClient(
+                            api_key=body["riverark_api_key"],
+                            base_url=body.get("riverark_base_url") or "https://ark.riverark.io",
+                        )
+                        ping_result = client.verify_abilities()
+                        if not ping_result["ok"]:
+                            self._send_json(
+                                400,
+                                {
+                                    "error": "riverArk API key is missing required abilities.",
+                                    "missing_abilities": ping_result["missing_abilities"],
+                                },
+                            )
+                            return
+                    printer = app.db.upsert_printer(body)
+                    self._send_json(201, {"printer": printer, "ping": ping_result})
+                    return
+
+                m_topup = re.match(r"^/api/printers/([^/]+)/topup$", path)
+                if m_topup:
+                    body = self._read_json()
+                    printer = app.db.topup_printer_bond(m_topup.group(1), float(body.get("added_ada") or 0))
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_cd = re.match(r"^/api/printers/([^/]+)/cooldown$", path)
+                if m_cd:
+                    printer = app.db.request_cooldown(m_cd.group(1))
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                if path == "/api/orders":
+                    body = self._read_json()
+                    self._send_json(201, app.create_order_and_invoice(body))
+                    return
+
+                m_renew = re.match(r"^/api/orders/([^/]+)/renew$", path)
+                if m_renew:
+                    self._send_json(200, app.renew_order_invoice(m_renew.group(1)))
+                    return
+
+                m_sim = re.match(r"^/api/orders/([^/]+)/simulate-pay$", path)
+                if m_sim:
+                    self._send_json(200, app.simulate_sandbox_payment(m_sim.group(1)))
+                    return
+
+                m_disp = re.match(r"^/api/orders/([^/]+)/dispatch$", path)
+                if m_disp:
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.dispatch_order(m_disp.group(1), external_job_id=str(body.get("print_job_id") or "")),
+                    )
+                    return
+
+                m_ship = re.match(r"^/api/orders/([^/]+)/ship$", path)
+                if m_ship:
+                    body = self._read_json()
+                    res = app.ship_order_and_attest(
+                        m_ship.group(1),
+                        carrier=str(body.get("carrier") or "USPS"),
+                        tracking_number=str(body.get("tracking_number") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                m_slash = re.match(r"^/api/orders/([^/]+)/slash$", path)
+                if m_slash:
+                    res = app.slash_missed_order(m_slash.group(1))
+                    self._send_json(200, res)
+                    return
+
+                self._send_json(404, {"error": f"Unknown endpoint: {path}"})
+            except (ValueError,) as exc:
+                self._send_json(400, {"error": str(exc)})
+            except (FileNotFoundError, KeyError) as exc:
+                self._send_json(404, {"error": str(exc)})
+            except RiverArkAPIError as exc:
+                self._send_json(502, {"error": str(exc), "riverark_status": exc.status})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+    return Handler
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8787,
+    data_dir: Path = Path("data"),
+    models_dir: Optional[Path] = None,
+    ada_usd: float = DEFAULT_ADA_USD,
+) -> ThreadingHTTPServer:
+    app = SpaceFabApp(data_dir=data_dir, models_dir=models_dir, ada_usd=ada_usd)
+    server = ThreadingHTTPServer((host, port), make_handler(app))
+    server.app = app  # type: ignore[attr-defined]
+    return server
