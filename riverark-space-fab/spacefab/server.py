@@ -436,6 +436,81 @@ class SpaceFabApp:
             attestation=attestation,
         )
 
+    def rescue_order_to_backup(
+        self, order_id: str, backup_machine_id: str = ""
+    ) -> Dict[str, Any]:
+        """Self-healing buyer protection: slash Operator A (1.2x ADA bounty to Backup
+        Operator B + 0.8x ADA to Cardano Protocol Treasury via Conway tx.treasury_donation)
+        and automatically reassign + dispatch the buyer's kit to Backup Operator B."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Only paid orders can be rescued.")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline", "refunded_by_operator"):
+            raise ValueError(f"Order is already {order['fulfillment_status']}.")
+
+        orig = self.db.get_printer(order["machine_id"])
+        if not orig:
+            raise KeyError("Original printer not found.")
+
+        candidates = [
+            p
+            for p in self.db.list_printers()
+            if p["status"] == "Active"
+            and p["machine_id"] != orig["machine_id"]
+            and p["operator_pkh"] != orig["operator_pkh"]
+        ]
+        if backup_machine_id:
+            backup = next((p for p in candidates if p["machine_id"] == backup_machine_id.upper()), None)
+        else:
+            backup = candidates[0] if candidates else None
+
+        if not backup:
+            raise ValueError("No distinct Active backup ADA-bonded printer available for rescue.")
+
+        bounty_ada = max(15.0, round((order["total_usd"] * 1.2) / self.ada_usd, 2))
+        treasury_ada = max(10.0, round((order["total_usd"] * 0.8) / self.ada_usd, 2))
+        bounty_lovelace = int(round(bounty_ada * LOVELACE_PER_ADA))
+        treasury_lovelace = int(round(treasury_ada * LOVELACE_PER_ADA))
+
+        next_nonce = int(orig["attestation_nonce"]) + 1
+        order_hash = hash32(f"{order_id}|REPRINT_BOUNTY|{orig['machine_id']}|{backup['machine_id']}")
+        attestation = self.oracle.sign_reprint_bounty(
+            machine_id=orig["machine_id"],
+            nonce=next_nonce,
+            bounty_lovelace=bounty_lovelace,
+            treasury_lovelace=treasury_lovelace,
+            backup_operator_pkh_hex=backup["operator_pkh"],
+            order_hash=order_hash,
+        )
+        res = self.db.apply_reprint_bounty_rescue(
+            original_machine_id=orig["machine_id"],
+            backup_machine_id=backup["machine_id"],
+            order_id=order_id,
+            attestation=attestation,
+        )
+        # Immediately dispatch rescued kit/model to the backup printer if simulator
+        if backup.get("printer_driver") == "sim":
+            dispatched = self.dispatch_order(order_id)
+            res["order"] = dispatched["order"]
+            res["dispatch"] = dispatched["dispatch"]
+        return res
+
+    def self_refund_order(self, order_id: str, refund_reference: str) -> Dict[str, Any]:
+        """Honest escape hatch: operator refunds buyer directly from their own Strike account
+        before the deadline to avoid a 2x ADA bond slash."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Order is not paid.")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline", "refunded_by_operator"):
+            raise ValueError(f"Order is already {order['fulfillment_status']}.")
+        if not (refund_reference or "").strip():
+            raise ValueError("Strike / Lightning refund receipt reference is required.")
+        return self.db.apply_operator_self_refund(order_id, refund_reference)
+
     def _format_order_response(self, order: Dict[str, Any]) -> Dict[str, Any]:
         now = int(time.time())
         remaining = max(0, int(order.get("quote_expires_at", 0)) - now)
@@ -845,6 +920,30 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, res)
                     return
 
+                m_rescue = re.match(r"^/api/orders/([^/]+)/rescue$", path)
+                if m_rescue:
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    res = app.rescue_order_to_backup(
+                        m_rescue.group(1),
+                        backup_machine_id=str(body.get("backup_machine_id") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                m_refund = re.match(r"^/api/orders/([^/]+)/self-refund$", path)
+                if m_refund:
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    res = app.self_refund_order(
+                        m_refund.group(1),
+                        refund_reference=str(body.get("refund_reference") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
                 self._send_json(404, {"error": f"Unknown endpoint: {path}"})
             except (ValueError,) as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -870,6 +969,20 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
         if shipped and t_url
         else (e(order.get("tracking_number", "")) if shipped else "Pending carrier scan")
     )
+    protection_banner = ""
+    if order.get("rescued_from"):
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);font-size:0.82rem;color:#6ee7b7">'
+            f'<strong>Protected by Adosia ADA Bond:</strong> Original node <code>{e(order["rescued_from"])}</code> missed its deadline and was slashed on Cardano. '
+            f'Your order was automatically reassigned to backup printer <strong>{e(printer.get("display_name", order["machine_id"]))}</strong> at zero cost to you.'
+            f'</div>'
+        )
+    elif order.get("fulfillment_status") == "refunded_by_operator":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);font-size:0.82rem;color:#93c5fd">'
+            f'<strong>Refunded Directly by Operator (Strike):</strong> Receipt <code>{e(order.get("refund_reference", ""))}</code>'
+            f'</div>'
+        )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Order {e(order['order_id'])} — Adosia Space Fab</title>
@@ -883,6 +996,7 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
       </div></div>
       <span class="badge green">${order['total_usd']:.2f} USD</span>
     </div>
+    {protection_banner}
     <div class="stepper">
       <div class="step {'done' if paid else 'active'}">1. USD Paid</div>
       <div class="step {'done' if shipped else ('active' if printing else '')}">2. 3D Printing</div>

@@ -1,19 +1,20 @@
 use aiken/collection/dict
 use aiken/collection/list
-use aiken/crypto.{verify_ed25519_signature}
+use aiken/crypto.{VerificationKeyHash, verify_ed25519_signature}
 use aiken/interval.{Finite}
 use aiken/math
 use aiken/primitive/bytearray
-use cardano/address.{Address, Script}
+use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets.{PolicyId, Value, lovelace_of, quantity_of, tokens}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction, find_input,
 }
 use printer_bond/types.{
   Active, BondParams, BondRedeemer, Cooldown, Inactive, MintRedeemer,
-  PrinterDatum, RecordShipments, RegisterPrinter, RequestCooldown, Slash, TopUp,
-  Withdraw, cip68_reference_prefix, derive_asset_suffix, min_ref_utxo_lovelace,
-  reference_token_name, shipment_message, slash_message, user_token_name,
+  PrinterDatum, RecordShipments, RegisterPrinter, RequestCooldown, Slash,
+  SlashToReprintBounty, TopUp, Withdraw, cip68_reference_prefix,
+  derive_asset_suffix, min_ref_utxo_lovelace, reference_token_name,
+  reprint_bounty_message, shipment_message, slash_message, user_token_name,
 }
 
 /// Find the single continuing output back to the exact same script address
@@ -59,6 +60,21 @@ fn expect_printer_datum(output: Output) -> PrinterDatum {
   expect InlineDatum(raw) = output.datum
   expect d: PrinterDatum = raw
   d
+}
+
+/// Sum total lovelace paid to any address with payment credential `VerificationKey(pkh)`.
+fn lovelace_paid_to_pkh(outputs: List<Output>, pkh: VerificationKeyHash) -> Int {
+  list.foldl(
+    outputs,
+    0,
+    fn(out, acc) {
+      if out.address.payment_credential == VerificationKey(pkh) {
+        acc + lovelace_of(out.value)
+      } else {
+        acc
+      }
+    },
+  )
 }
 
 /// Extract the finite upper bound (ms) of the transaction validity interval.
@@ -270,6 +286,75 @@ validator printer_bond(params: BondParams) {
         }
       }
 
+      SlashToReprintBounty {
+        order_hash,
+        bounty_lovelace,
+        treasury_lovelace,
+        backup_operator_pkh,
+        signature,
+      } -> {
+        let next_nonce = datum.attestation_nonce + 1
+        let msg =
+          reprint_bounty_message(
+            datum.machine_id,
+            next_nonce,
+            bounty_lovelace,
+            treasury_lovelace,
+            backup_operator_pkh,
+            order_hash,
+          )
+        let sig_valid =
+          verify_ed25519_signature(params.oracle_vkey, msg, signature)
+
+        // Anti-collusion: Operator A can NEVER collect their own reprint bounty.
+        let distinct_backup = backup_operator_pkh != datum.operator_pkh
+
+        // Never slash below the 2 ADA min-UTxO holding the CIP-68 Ref NFT.
+        let actual_bounty = math.min(bounty_lovelace, datum.bond_lovelace)
+        let actual_treasury =
+          math.min(treasury_lovelace, datum.bond_lovelace - actual_bounty)
+        let actual_total_slash = actual_bounty + actual_treasury
+        let remaining_bond = datum.bond_lovelace - actual_total_slash
+
+        let backup_paid =
+          lovelace_paid_to_pkh(self.outputs, backup_operator_pkh)
+        let treasury_ok =
+          if actual_treasury > 0 {
+            when self.treasury_donation is {
+              Some(amt) -> amt >= actual_treasury
+              None -> False
+            }
+          } else {
+            True
+          }
+
+        let expected_status =
+          if remaining_bond < params.min_bond_lovelace {
+            Inactive
+          } else {
+            datum.status
+          }
+
+        and {
+          (bounty_lovelace > 0)?,
+          (treasury_lovelace > 0)?,
+          (datum.bond_lovelace > 0)?,
+          (bytearray.length(order_hash) == 32)?,
+          distinct_backup?,
+          sig_valid?,
+          (backup_paid >= actual_bounty)?,
+          treasury_ok?,
+          (out_lovelace >= in_lovelace - actual_total_slash)?,
+          (out_lovelace >= remaining_bond + min_ref_utxo_lovelace)?,
+          (next.bond_lovelace == remaining_bond)?,
+          (next.jobs_completed == datum.jobs_completed)?,
+          (next.jobs_missed == datum.jobs_missed + 1)?,
+          (next.attestation_nonce == next_nonce)?,
+          (next.last_attestation_hash == order_hash)?,
+          (next.status == expected_status)?,
+        }
+      }
+
       RequestCooldown { unlock_time } -> {
         let signed_by_operator =
           list.has(self.extra_signatories, datum.operator_pkh)
@@ -349,6 +434,15 @@ const test_order_hash: ByteArray =
 
 const test_slash_sig: ByteArray =
   #"c43af230d32e7e2729eb4c4068cd9da650ffbd58db086ae37457d6e4a04601dbeddf9a49f63ab18f3825b94ef8f65f7104ed748a2d9332a07248350fed9c2b07"
+
+const test_backup_pkh: ByteArray =
+  #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const test_reprint_order_hash: ByteArray =
+  #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+const test_reprint_sig: ByteArray =
+  #"9a25ae37468a5a047485208cf37949fa5ebec8e20f18eadee935f266937c9e63382ffb439194728bf3f2fe0eda0307ad1c046140f599b87fd133941c58c12c08"
 
 fn test_params() -> BondParams {
   BondParams {
@@ -765,5 +859,128 @@ test withdraw_rejects_before_cooldown_expires() fail {
     Withdraw,
     test_seed_ref(),
     early_tx,
+  )
+}
+
+test slash_to_reprint_bounty_pays_backup_and_donates_treasury() {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      bond_lovelace: 400_000_000,
+      jobs_missed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_reprint_order_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 402_000_000),
+        Output {
+          address: address.from_verification_key(test_backup_pkh),
+          value: assets.from_lovelace(60_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+      treasury_donation: Some(40_000_000),
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    SlashToReprintBounty {
+      order_hash: test_reprint_order_hash,
+      bounty_lovelace: 60_000_000,
+      treasury_lovelace: 40_000_000,
+      backup_operator_pkh: test_backup_pkh,
+      signature: test_reprint_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test slash_to_reprint_bounty_rejects_self_rescue() fail {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      bond_lovelace: 400_000_000,
+      jobs_missed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_reprint_order_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 402_000_000),
+        Output {
+          address: address.from_verification_key(test_operator_pkh),
+          value: assets.from_lovelace(60_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+      treasury_donation: Some(40_000_000),
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    SlashToReprintBounty {
+      order_hash: test_reprint_order_hash,
+      bounty_lovelace: 60_000_000,
+      treasury_lovelace: 40_000_000,
+      backup_operator_pkh: test_operator_pkh,
+      signature: test_reprint_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test slash_to_reprint_bounty_rejects_missing_treasury_donation() fail {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      bond_lovelace: 400_000_000,
+      jobs_missed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_reprint_order_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 402_000_000),
+        Output {
+          address: address.from_verification_key(test_backup_pkh),
+          value: assets.from_lovelace(60_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+      treasury_donation: None,
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    SlashToReprintBounty {
+      order_hash: test_reprint_order_hash,
+      bounty_lovelace: 60_000_000,
+      treasury_lovelace: 40_000_000,
+      backup_operator_pkh: test_backup_pkh,
+      signature: test_reprint_sig,
+    },
+    test_seed_ref(),
+    tx,
   )
 }

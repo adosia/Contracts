@@ -67,8 +67,18 @@ pub type BondRedeemer {
   TopUp { added_lovelace: Int }
   /// Records one or more carrier-verified shipments using a signed oracle attestation.
   RecordShipments { count: Int, batch_hash: ByteArray, signature: ByteArray }
-  /// Slashes bond to `treasury_address` on a missed shipping deadline.
+  /// Slashes bond natively to the Cardano Protocol Treasury on a missed deadline.
   Slash { order_hash: ByteArray, slash_lovelace: Int, signature: ByteArray }
+  /// Self-healing rescue: splits a missed-deadline slash between a Backup Operator B
+  /// (paid directly in ADA to reprint & ship the buyer's kit) and the Cardano Protocol
+  /// Treasury (via Conway `tx.treasury_donation`) so collusion is strictly unprofitable.
+  SlashToReprintBounty {
+    order_hash: ByteArray,
+    bounty_lovelace: Int,
+    treasury_lovelace: Int,
+    backup_operator_pkh: VerificationKeyHash,
+    signature: ByteArray,
+  }
   /// Operator requests exit, entering `Cooldown` so in-flight orders can clear.
   RequestCooldown { unlock_time: Int }
   /// Operator reclaims `bond_lovelace` after `Cooldown.unlock_time` while keeping CIP-68 rep.
@@ -132,6 +142,33 @@ pub fn slash_message(
     |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(slash_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(order_hash)
+}
+
+/// Deterministic Ed25519 payload verified for `SlashToReprintBounty`.
+///
+/// Format:
+///   `"ADOSIA:REPRINT:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(bounty_lovelace) || "|" || be64(treasury_lovelace) || "|" || backup_operator_pkh || "|" || order_hash`
+pub fn reprint_bounty_message(
+  machine_id: ByteArray,
+  nonce: Int,
+  bounty_lovelace: Int,
+  treasury_lovelace: Int,
+  backup_operator_pkh: VerificationKeyHash,
+  order_hash: ByteArray,
+) -> ByteArray {
+  let sep = #"7c"
+  #"41444f5349413a52455052494e543a76317c"
+    |> bytearray.concat(machine_id)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(bounty_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(treasury_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(backup_operator_pkh)
     |> bytearray.concat(sep)
     |> bytearray.concat(order_hash)
 }

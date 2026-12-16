@@ -266,6 +266,84 @@ async function main() {
     return;
   }
 
+  if (cmd === "reprint-bounty") {
+    // arg1 = path to SlashToReprintBounty attestation JSON exported from Space Fab `/api/attestations`
+    if (!arg1) throw new Error("Pass path to SlashToReprintBounty attestation JSON.");
+    const att = JSON.parse(fs.readFileSync(arg1, "utf8"));
+    const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
+    const target = scriptUtxos.find((u) => u.datum);
+    if (!target || !target.datum) throw new Error(`No bond UTxO found at ${operatorBondAddr}`);
+
+    const d = Data.from(target.datum) as Constr<Data>;
+    const fields = [...d.fields];
+    const oldBond = fields[3] as bigint;
+    const reqBounty = BigInt(att.bounty_lovelace);
+    const reqTreasury = BigInt(att.treasury_lovelace);
+    const actualBounty = reqBounty < oldBond ? reqBounty : oldBond;
+    const remAfterBounty = oldBond - actualBounty;
+    const actualTreasury = reqTreasury < remAfterBounty ? reqTreasury : remAfterBounty;
+    const remainingBond = oldBond - actualBounty - actualTreasury;
+    const minBond = BigInt(manifest.params.min_bond_lovelace);
+    const nextStatus = remainingBond < minBond ? new Constr(2, []) : (fields[8] as Constr<Data>);
+
+    const nextDatum = Data.to(
+      new Constr(0, [
+        fields[0],
+        fields[1],
+        fields[2],
+        remainingBond,
+        fields[4],
+        (fields[5] as bigint) + 1n,
+        BigInt(att.nonce),
+        att.order_hash,
+        nextStatus,
+      ])
+    );
+    const redeemer = Data.to(
+      new Constr(3, [
+        att.order_hash,
+        reqBounty,
+        reqTreasury,
+        att.backup_operator_pkh,
+        att.signature_hex,
+      ])
+    );
+    const backupAddr = credentialToAddress(network, {
+      type: "Key",
+      hash: att.backup_operator_pkh,
+    });
+    const nextAssets = {
+      ...target.assets,
+      lovelace: target.assets.lovelace - actualBounty - actualTreasury,
+    };
+
+    let txBuilder = lucid
+      .newTx()
+      .collectFrom([target], redeemer)
+      .attach.SpendingValidator(validator)
+      .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, nextAssets)
+      .pay.ToAddress(backupAddr, { lovelace: actualBounty });
+    if (actualTreasury > 0n) {
+      txBuilder = txBuilder.addTreasuryDonation(actualTreasury);
+    }
+    const tx = await txBuilder.complete();
+    const txHash = await (await tx.sign.withWallet().complete()).submit();
+    console.log(
+      JSON.stringify(
+        {
+          action: "reprint-bounty",
+          txHash,
+          backupAddr,
+          bountyLovelace: actualBounty.toString(),
+          treasuryDonationLovelace: actualTreasury.toString(),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   throw new Error(`Command '${cmd}' not yet wired; see printer_bond.ak for TopUp/Cooldown/Withdraw redeemers.`);
 }
 

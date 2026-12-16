@@ -163,6 +163,24 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             )
         )
 
+        reprint = oracle.sign_reprint_bounty(
+            machine_id="ADOSIA-PRINTER-01",
+            nonce=1,
+            bounty_lovelace=60_000_000,
+            treasury_lovelace=40_000_000,
+            backup_operator_pkh_hex="aa" * 28,
+            order_hash=bytes.fromhex("cc" * 32),
+        )
+        self.assertEqual(
+            reprint["signature_hex"],
+            "9a25ae37468a5a047485208cf37949fa5ebec8e20f18eadee935f266937c9e63382ffb439194728bf3f2fe0eda0307ad1c046140f599b87fd133941c58c12c08",
+        )
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(
+                reprint["oracle_vkey"], reprint["message_hex"], reprint["signature_hex"]
+            )
+        )
+
 
 class TestSTLCatalog(unittest.TestCase):
     def test_ascii_cube_volume_and_quote(self) -> None:
@@ -499,6 +517,41 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
             self.assertIn("QC Parts Checklist", slip)
             self.assertIn("Ribbed Capsule Body", slip)
             self.assertIn("MOLLE Belt Holster", slip)
+
+        # 13. Self-healing Reprint Bounty Rescue: Operator A ghosts -> 1.2x ADA bounty to Backup B + 0.8x to Cardano Treasury
+        code, rescued = self._req("POST", f"/api/orders/{k_oid}/rescue", body={})
+        self.assertEqual(code, 200)
+        self.assertEqual(rescued["order"]["rescued_from"], "ADOSIA-PRINTER-02")
+        self.assertNotEqual(rescued["order"]["machine_id"], "ADOSIA-PRINTER-02")
+        self.assertGreater(rescued["bounty_ada"], 0)
+        self.assertGreater(rescued["treasury_ada"], 0)
+        self.assertEqual(rescued["attestation"]["kind"], "SlashToReprintBounty")
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(
+                rescued["attestation"]["oracle_vkey"],
+                rescued["attestation"]["message_hex"],
+                rescued["attestation"]["signature_hex"],
+            )
+        )
+        with urlrequest.urlopen(f"{self.base_url}/track/{k_oid}", timeout=5) as resp:
+            t_html = resp.read().decode("utf-8")
+            self.assertIn("Protected by Adosia ADA Bond", t_html)
+
+        # 14. Honest escape hatch: Operator self-refunds via Strike (zero ADA bond slash)
+        code, ord_ref = self._req(
+            "POST",
+            "/api/orders",
+            body={"model_id": model_id, "material": "PLA", "quantity": 1, "machine_id": "ADOSIA-PRINTER-01"},
+        )
+        r_oid = ord_ref["order"]["order_id"]
+        self._req("POST", f"/api/orders/{r_oid}/simulate-pay")
+        code, refunded = self._req(
+            "POST",
+            f"/api/orders/{r_oid}/self-refund",
+            body={"refund_reference": "strike-refund-test-001"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(refunded["order"]["fulfillment_status"], "refunded_by_operator")
 
 
 class TestCardanoCBORAndProviderSync(unittest.TestCase):

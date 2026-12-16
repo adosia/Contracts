@@ -78,6 +78,34 @@ def slash_message(
     )
 
 
+def reprint_bounty_message(
+    machine_id: str,
+    nonce: int,
+    bounty_lovelace: int,
+    treasury_lovelace: int,
+    backup_operator_pkh: bytes,
+    order_hash: bytes,
+) -> bytes:
+    if len(backup_operator_pkh) != 28:
+        raise ValueError("backup_operator_pkh must be 28 bytes")
+    if len(order_hash) != 32:
+        raise ValueError("order_hash must be 32 bytes")
+    return (
+        b"ADOSIA:REPRINT:v1|"
+        + machine_id.encode("utf-8")
+        + b"|"
+        + struct.pack(">Q", nonce)
+        + b"|"
+        + struct.pack(">Q", bounty_lovelace)
+        + b"|"
+        + struct.pack(">Q", treasury_lovelace)
+        + b"|"
+        + backup_operator_pkh
+        + b"|"
+        + order_hash
+    )
+
+
 def hash32(text: str) -> bytes:
     return hashlib.blake2b(text.encode("utf-8"), digest_size=32).digest()
 
@@ -211,6 +239,48 @@ class Ed25519ShippingOracle:
                 "fields": [
                     {"bytes": order_hash.hex()},
                     {"int": slash_lovelace},
+                    {"bytes": sig.hex()},
+                ],
+            },
+        }
+
+    def sign_reprint_bounty(
+        self,
+        machine_id: str,
+        nonce: int,
+        bounty_lovelace: int,
+        treasury_lovelace: int,
+        backup_operator_pkh_hex: str,
+        order_hash: bytes,
+    ) -> Dict[str, Any]:
+        backup_bytes = bytes.fromhex(backup_operator_pkh_hex)
+        msg = reprint_bounty_message(
+            machine_id=machine_id,
+            nonce=nonce,
+            bounty_lovelace=bounty_lovelace,
+            treasury_lovelace=treasury_lovelace,
+            backup_operator_pkh=backup_bytes,
+            order_hash=order_hash,
+        )
+        sig = self._sk.sign(msg)
+        return {
+            "kind": "SlashToReprintBounty",
+            "oracle_vkey": self.vkey_hex,
+            "machine_id": machine_id,
+            "nonce": nonce,
+            "bounty_lovelace": bounty_lovelace,
+            "treasury_lovelace": treasury_lovelace,
+            "backup_operator_pkh": backup_operator_pkh_hex,
+            "order_hash": order_hash.hex(),
+            "message_hex": msg.hex(),
+            "signature_hex": sig.hex(),
+            "aiken_redeemer": {
+                "constructor": 3,
+                "fields": [
+                    {"bytes": order_hash.hex()},
+                    {"int": bounty_lovelace},
+                    {"int": treasury_lovelace},
+                    {"bytes": backup_operator_pkh_hex},
                     {"bytes": sig.hex()},
                 ],
             },

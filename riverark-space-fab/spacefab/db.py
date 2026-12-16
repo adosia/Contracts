@@ -135,6 +135,8 @@ class SpaceFabDB:
                     "shipping_address": "TEXT NOT NULL DEFAULT ''",
                     "item_type": "TEXT NOT NULL DEFAULT 'single'",
                     "parts_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "rescued_from": "TEXT NOT NULL DEFAULT ''",
+                    "refund_reference": "TEXT NOT NULL DEFAULT ''",
                 },
             )
 
@@ -572,6 +574,107 @@ class SpaceFabDB:
             "attestation": attestation,
             "slashed_ada": round(actual_slash / LOVELACE_PER_ADA, 2),
         }
+
+    def apply_reprint_bounty_rescue(
+        self,
+        original_machine_id: str,
+        backup_machine_id: str,
+        order_id: str,
+        attestation: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Slash Operator A's ADA bond (1.2x bounty to Backup Operator B + 0.8x to Cardano Treasury)
+        and reassign the buyer's order to Backup Operator B so the customer still gets their kit."""
+        now = int(time.time())
+        req_bounty = int(attestation["bounty_lovelace"])
+        req_treasury = int(attestation["treasury_lovelace"])
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT bond_lovelace, status FROM printers WHERE machine_id = ?",
+                (original_machine_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {original_machine_id}")
+            old_bond = int(row["bond_lovelace"])
+            actual_bounty = min(req_bounty, old_bond)
+            actual_treasury = min(req_treasury, old_bond - actual_bounty)
+            remaining = old_bond - actual_bounty - actual_treasury
+            new_status = (
+                "Inactive"
+                if remaining < int(MIN_BOND_ADA * LOVELACE_PER_ADA)
+                else row["status"]
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET bond_lovelace = ?,
+                    jobs_missed = jobs_missed + 1,
+                    attestation_nonce = ?,
+                    last_attestation_hash = ?,
+                    status = ?
+                WHERE machine_id = ?
+                """,
+                (
+                    remaining,
+                    int(attestation["nonce"]),
+                    str(attestation["order_hash"]),
+                    new_status,
+                    original_machine_id,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE orders
+                SET machine_id = ?,
+                    rescued_from = ?,
+                    fulfillment_status = 'queued',
+                    print_job_id = '',
+                    ship_deadline_at = ?
+                WHERE order_id = ?
+                """,
+                (
+                    backup_machine_id,
+                    original_machine_id,
+                    now + 72 * 3600,
+                    order_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO attestations (machine_id, order_id, kind, nonce, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    original_machine_id,
+                    order_id,
+                    attestation["kind"],
+                    int(attestation["nonce"]),
+                    json.dumps(attestation),
+                    now,
+                ),
+            )
+        return {
+            "order": self.get_order(order_id),
+            "slashed_printer": self.get_printer(original_machine_id),
+            "backup_printer": self.get_printer(backup_machine_id),
+            "attestation": attestation,
+            "bounty_ada": round(actual_bounty / LOVELACE_PER_ADA, 2),
+            "treasury_ada": round(actual_treasury / LOVELACE_PER_ADA, 2),
+        }
+
+    def apply_operator_self_refund(
+        self, order_id: str, refund_reference: str
+    ) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE orders
+                SET fulfillment_status = 'refunded_by_operator',
+                    refund_reference = ?
+                WHERE order_id = ?
+                """,
+                (refund_reference.strip(), order_id),
+            )
+        return {"order": self.get_order(order_id)}
 
     def sync_onchain_printer_datum(self, datum: Dict[str, Any]) -> Dict[str, Any]:
         """Update or insert a printer's bond & CIP-68 reputation from decoded Cardano CBOR."""

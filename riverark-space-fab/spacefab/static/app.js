@@ -765,12 +765,16 @@
       var printing = o.fulfillment_status === 'printing' || o.fulfillment_status === 'shipped';
       var shipped = o.fulfillment_status === 'shipped';
       var slashed = o.fulfillment_status === 'slashed_missed_deadline';
+      var refunded = o.fulfillment_status === 'refunded_by_operator';
       var parts = [];
       try { parts = JSON.parse(o.parts_json || '[]'); } catch (_) {}
 
       var partsSummary = (o.item_type === 'kit' && parts.length)
         ? '<div style="font-size:0.74rem;color:#fdba74;margin-top:3px">Kit parts: ' +
             parts.map(function (p) { return p.quantity + '× ' + escapeHtml(p.name); }).join(' · ') + '</div>'
+        : '';
+      var rescueTag = o.rescued_from
+        ? '<span class="badge green" style="margin-left:4px">RESCUED FROM ' + escapeHtml(o.rescued_from) + '</span>'
         : '';
 
       var card = document.createElement('div');
@@ -781,6 +785,7 @@
             '<strong style="font-size:0.95rem">' + escapeHtml(o.model_name) + '</strong> ' +
             (o.item_type === 'kit' ? '<span class="badge orange" style="margin-right:4px">KIT</span>' : '') +
             '<span class="mono" style="font-size:0.75rem;color:var(--text-3)">' + escapeHtml(o.order_id) + '</span>' +
+            rescueTag +
             '<div style="font-size:0.78rem;color:var(--text-2);margin-top:2px">' +
               escapeHtml(o.material) + ' (' + escapeHtml(o.color || 'obsidian') + ') &middot; ' +
               escapeHtml(o.layer_height || '0.20') + 'mm &middot; ' + (o.infill_pct || 20) + '% infill &middot; Qty ' + o.quantity +
@@ -808,13 +813,15 @@
             (o.print_job_id ? '<div class="mono" style="font-size:0.72rem;color:var(--text-3);margin-top:4px">Job: ' + escapeHtml(o.print_job_id) + '</div>' : '') +
           '</div>' +
           '<div class="ship-box">' +
-            '<div class="ship-box-title">Carrier &amp; Cardano Action</div>' +
+            '<div class="ship-box-title">Carrier &amp; Buyer Protection</div>' +
             (shipped
               ? '<div style="color:#34d399;font-weight:600">' + escapeHtml(o.carrier) + ': ' +
                   (o.tracking_url
                     ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener" style="color:#6ee7b7">' + escapeHtml(o.tracking_number) + '</a>'
                     : escapeHtml(o.tracking_number)) +
                 '</div><div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 Reputation +1 Signed</div>'
+              : refunded
+                ? '<div style="color:#60a5fa;font-weight:600">Operator Self-Refunded via Strike</div><div class="mono" style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' + escapeHtml(o.refund_reference) + ' (No ADA slash)</div>'
               : slashed
                 ? '<div style="color:#f87171;font-weight:600">Missed deadline — ADA bond donated to Cardano Treasury</div>'
                 : paid
@@ -826,8 +833,8 @@
                       '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Proof</button>' +
                       '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +
                       '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
-                      '<button class="btn btn-secondary btn-sm" data-dispatch="' + escapeHtml(o.order_id) + '">Re-Send to Printer</button>' +
-                      '<button class="btn btn-danger btn-sm" data-slash="' + escapeHtml(o.order_id) + '">Missed Deadline Slash</button>' +
+                      '<button class="btn btn-secondary btn-sm" data-refund="' + escapeHtml(o.order_id) + '">Self-Refund (Strike)</button>' +
+                      '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue → Backup Printer</button>' +
                     '</div>'
                   : '<div style="color:var(--text-3)">Awaiting riverArk Lightning USD payment.</div>'
             ) +
@@ -869,11 +876,36 @@
       });
     });
 
-    wrap.querySelectorAll('[data-slash]').forEach(function (btn) {
+    wrap.querySelectorAll('[data-refund]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var ref = window.prompt('Enter Strike / Lightning refund receipt ID (avoids 2× ADA slash):', 'strike-refund-' + Date.now());
+        if (!ref) return;
+        try {
+          await api('/api/orders/' + encodeURIComponent(btn.dataset.refund) + '/self-refund', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refund_reference: ref }),
+          });
+          toast('Recorded direct Strike self-refund — bond spared.', 'ok');
+          loadOrdersAndAttestations();
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-rescue]').forEach(function (btn) {
       btn.addEventListener('click', async function () {
         try {
-          var res = await api('/api/orders/' + encodeURIComponent(btn.dataset.slash) + '/slash', { method: 'POST' });
-          toast('Donated ' + res.slashed_ada + ' ADA to Cardano Treasury (Conway CIP-1694).', 'err');
+          var res = await api('/api/orders/' + encodeURIComponent(btn.dataset.rescue) + '/rescue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          toast(
+            'Rescued! Reassigned to ' + res.backup_printer.display_name +
+            ' (+' + res.bounty_ada + ' ADA bounty) & donated ' + res.treasury_ada + ' ADA to Cardano Treasury.',
+            'ok'
+          );
           loadOrdersAndAttestations();
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
