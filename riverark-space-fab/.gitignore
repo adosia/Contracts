@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 data/
+models/
 print-queue/
 *.sqlite3
 *.ed25519.hex

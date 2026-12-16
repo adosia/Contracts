@@ -3,169 +3,243 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Adosia Space Fab — riverArk USD + Cardano ADA Bond</title>
+  <title>Adosia Space Fab — On-Demand 3D Manufacturing</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header>
-    <div class="brand">
+  <header class="topbar">
+    <div class="brand-wrap">
+      <div class="brand-mark">A</div>
       <div>
-        <h1>Adosia Space Fab</h1>
-        <div class="sub">USD Checkout via <strong>riverArk + Strike</strong> &middot; Operator Trust via <strong>Cardano ADA Bond + CIP-68</strong></div>
+        <div class="brand-title">Adosia Space Fab</div>
+        <div class="brand-sub">USD Checkout via riverArk &middot; ADA-Bonded Fulfillment Network</div>
       </div>
-      <span class="pill green">Zero-MTL Non-Custodial</span>
     </div>
-    <nav>
-      <button class="tab-btn active" data-tab="storefront">Storefront &amp; 3D Models</button>
-      <button class="tab-btn" data-tab="orders">Orders &amp; Shipping Proofs</button>
-      <button class="tab-btn" data-tab="operators">Printer Operators &amp; ADA Bonds</button>
+
+    <nav class="nav-pills">
+      <button class="tab-btn active" data-tab="studio">Print Studio</button>
+      <button class="tab-btn" data-tab="orders">Fulfillment &amp; Shipping</button>
+      <button class="tab-btn" data-tab="fleet">Printer Fleet &amp; ADA Bonds</button>
     </nav>
+
+    <div class="header-meta">
+      <span id="slicerBadge" class="badge orange"><span class="dot"></span> Slicer Ready</span>
+      <span class="badge green"><span class="dot"></span> Strike USD &middot; Zero-MTL</span>
+    </div>
   </header>
 
-  <main>
-    <div id="globalMsg" class="msg"></div>
+  <div id="toast" class="toast"></div>
 
-    <!-- TAB 1: STOREFRONT -->
-    <section id="tab-storefront" class="tab-panel active">
-      <div class="grid-2">
-        <div class="card">
-          <h2>1. Choose or Drop a 3D Model (.stl)</h2>
-          <div id="modelList" class="model-list"></div>
-          <div class="viewer-wrap">
-            <canvas id="stlCanvas"></canvas>
-            <div class="viewer-hint">Drag to rotate &middot; Scroll to zoom</div>
+  <main>
+    <!-- TAB 1: PRINT STUDIO & CHECKOUT -->
+    <section id="tab-studio" class="tab-panel active">
+      <div class="studio-grid">
+        <!-- Left: 3D Print Bed Studio -->
+        <div class="studio-stage">
+          <div class="stage-toolbar">
+            <div class="stage-title-group">
+              <span id="stageModelName" class="stage-model-name">Loading model...</span>
+              <span id="stageEngineTag" class="badge">Analytical Slicer</span>
+            </div>
+            <div class="stage-tools">
+              <button id="btnSpin" class="tool-chip active" type="button">Turntable</button>
+              <button id="btnWire" class="tool-chip" type="button">Wireframe</button>
+              <button id="btnResetCam" class="tool-chip" type="button">Reset View</button>
+            </div>
           </div>
-          <div id="dropzone" class="dropzone">
-            <strong>Drop Claude-generated .stl here</strong> (or click to upload) &mdash; instant volume, grams &amp; USD quote
+
+          <div class="canvas-frame" id="stageDropzone">
+            <canvas id="stlCanvas"></canvas>
+            <div class="hud-overlay">
+              <div class="hud-pill"><strong id="hudDims" class="num">—</strong> mm</div>
+              <div class="hud-pill"><strong id="hudVol" class="num">—</strong> cm&sup3;</div>
+              <div class="hud-pill"><strong id="hudGrams" class="num">—</strong> g &middot; <strong id="hudHours" class="num">—</strong> h</div>
+            </div>
+            <button id="btnUploadSTL" class="upload-fab" type="button">+ Drop Claude .STL</button>
             <input id="stlFileInput" type="file" accept=".stl" hidden />
           </div>
+
+          <div id="modelStrip" class="model-strip"></div>
         </div>
 
-        <div class="card">
-          <h2>2. Quote &amp; Pick an ADA-Bonded Printer</h2>
-          <div class="row-inline">
-            <div style="flex:1">
-              <label for="materialSelect">Filament</label>
-              <select id="materialSelect">
-                <option value="PLA">PLA ($0.045/g)</option>
-                <option value="PETG">PETG ($0.055/g)</option>
-                <option value="ABS">ABS ($0.060/g)</option>
-              </select>
-            </div>
-            <div style="width:96px">
-              <label for="qtyInput">Qty</label>
-              <input id="qtyInput" type="number" min="1" max="20" value="1" />
+        <!-- Right: Precision Print & Shipping Configurator -->
+        <aside class="config-panel">
+          <div>
+            <div class="section-label"><span>Material</span><span id="matLabel" class="val">PLA Matte</span></div>
+            <div id="materialSeg" class="seg-group">
+              <button class="seg-btn active" data-mat="PLA" type="button">PLA</button>
+              <button class="seg-btn" data-mat="PETG" type="button">PETG</button>
+              <button class="seg-btn" data-mat="ABS" type="button">ABS</button>
+              <button class="seg-btn" data-mat="TPU" type="button">TPU</button>
             </div>
           </div>
 
-          <div id="quoteBox" class="quote-box"></div>
+          <div>
+            <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Obsidian Black</span></div>
+            <div id="swatchRow" class="swatch-row"></div>
+          </div>
 
-          <label>Select Verified ADA-Bonded 3D Printer</label>
-          <div id="printerSelector"></div>
-
-          <div class="row-inline">
-            <div style="flex:1">
-              <label for="buyerName">Your Name</label>
-              <input id="buyerName" placeholder="Alex Rivera" />
+          <div>
+            <div class="section-label"><span>Slicer Profile</span><span id="infillLabel" class="val num">20% Infill</span></div>
+            <div id="layerSeg" class="seg-group">
+              <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
+              <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
+              <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
             </div>
-            <div style="width:130px">
-              <label for="shippingZip">Shipping ZIP</label>
-              <input id="shippingZip" placeholder="33101" />
+            <div class="slicer-row">
+              <input id="infillRange" type="range" min="15" max="100" step="5" value="20" />
+              <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
             </div>
           </div>
 
-          <button id="checkoutBtn" class="btn btn-primary" style="margin-top:14px">
+          <div>
+            <div class="section-label"><span>Shipping Speed</span><span id="parcelWeight" class="val num"></span></div>
+            <div id="shipGrid" class="ship-grid"></div>
+          </div>
+
+          <div>
+            <div class="section-label"><span>ADA-Bonded 3D Printer</span><span class="val">Yield-Backed</span></div>
+            <div id="printerSelector"></div>
+          </div>
+
+          <div>
+            <div class="section-label"><span>Shipping Destination</span><span class="val">Qty <input id="qtyInput" type="number" min="1" max="20" value="1" style="width:54px;padding:3px 6px;display:inline-block" /></span></div>
+            <div class="field-grid">
+              <input id="buyerName" type="text" placeholder="Full Name" />
+              <input id="shippingZip" type="text" placeholder="ZIP Code (e.g. 33101)" />
+              <input id="shippingAddress" class="field-full" type="text" placeholder="Street Address, City, State (for carrier label)" />
+            </div>
+          </div>
+
+          <div id="priceSummary" class="price-summary"></div>
+
+          <button id="checkoutBtn" class="btn btn-cta" type="button">
             Pay Non-Refundable USD via riverArk
           </button>
-        </div>
+        </aside>
       </div>
     </section>
 
-    <!-- TAB 2: ORDERS & SHIPPING PROOFS -->
+    <!-- TAB 2: FULFILLMENT & SHIPPING -->
     <section id="tab-orders" class="tab-panel">
-      <div class="card" style="margin-bottom:20px">
-        <h2>Active &amp; Historical Print Orders</h2>
-        <p style="margin:0 0 12px;font-size:0.83rem;color:var(--muted)">
-          Paid orders settle directly in <strong>USD</strong> to the operator's Strike account.
-          Uploading a carrier tracking number signs an <strong>Ed25519 Plutus V3 attestation</strong> to increment the operator's Cardano CIP-68 reputation; missing the shipping deadline triggers a non-custodial <strong>Cardano Treasury slash</strong>.
-        </p>
-        <div style="overflow-x:auto">
-          <table>
-            <thead>
-              <tr>
-                <th>Order</th>
-                <th>Model &amp; Total</th>
-                <th>Printer</th>
-                <th>Payment</th>
-                <th>Fulfillment &amp; Tracking</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="ordersBody"></tbody>
-          </table>
+      <div class="ops-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Print Fulfillment &amp; Carrier Shipping</h2>
+              <p>Paid orders settle in USD to the operator's Strike account and dispatch to their Bambu / OctoPrint hardware. Uploading tracking signs a Plutus V3 CIP-68 reputation proof.</p>
+            </div>
+          </div>
+          <div id="ordersList"></div>
         </div>
-      </div>
 
-      <div class="card">
-        <h2>Signed Cardano Plutus V3 Attestations</h2>
-        <div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px">
-          Oracle Ed25519 Verification Key: <span id="oracleVkey" class="mono"></span>
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Cardano Plutus V3 Oracle Feed</h2>
+              <p>Byte-verified Ed25519 attestations ready for <code>printer-bond/validators/printer_bond.ak</code>.</p>
+            </div>
+          </div>
+          <div style="font-size:0.74rem;color:var(--text-3);margin-bottom:12px">
+            Oracle Ed25519 vkey: <span id="oracleVkey" class="mono" style="color:var(--text-2);word-break:break-all"></span>
+          </div>
+          <div id="attestationsList"></div>
         </div>
-        <div id="attestationsList"></div>
       </div>
     </section>
 
-    <!-- TAB 3: OPERATORS & ADA BONDS -->
-    <section id="tab-operators" class="tab-panel">
-      <div class="grid-2">
-        <div class="card">
-          <h2>Registered ADA-Bonded Printers</h2>
-          <p style="margin:0 0 12px;font-size:0.83rem;color:var(--muted)">
-            Operators lock ADA in <code>printer-bond/validators/printer_bond.ak</code> while keeping their own staking credential (earning staking yield) and receive instant USD via their own riverArk + Strike account.
-          </p>
-          <div id="operatorList"></div>
+    <!-- TAB 3: PRINTER FLEET & HARDWARE HOOKUP -->
+    <section id="tab-fleet" class="tab-panel">
+      <div class="ops-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Active ADA-Bonded Printer Nodes</h2>
+              <p>Operators lock yield-earning ADA bonds on Cardano to unlock instant riverArk Strike USD orders.</p>
+            </div>
+          </div>
+          <div id="fleetList"></div>
         </div>
 
-        <div class="card">
-          <h2>Register / Update Printer Operator</h2>
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Connect Live Bambu / OctoPrint Node</h2>
+              <p>Pair your 3D printer hardware, riverArk API key, and Cardano ADA bond.</p>
+            </div>
+          </div>
           <form id="printerForm">
-            <label>riverArk machine_id</label>
-            <input name="machine_id" placeholder="ADOSIA-PRINTER-03" required />
-
-            <label>Display Name</label>
-            <input name="display_name" placeholder="Denver Voron 2.4 Node" required />
-
-            <div class="row-inline">
-              <div style="flex:1">
-                <label>Region</label>
-                <input name="region_code" value="US-WEST" required />
+            <div class="field-grid">
+              <div>
+                <label class="f-lbl">riverArk machine_id</label>
+                <input name="machine_id" type="text" placeholder="BAMBU-X1C-01" required />
               </div>
-              <div style="flex:1">
-                <label>ADA Bond (min 200 ADA)</label>
+              <div>
+                <label class="f-lbl">Printer Model</label>
+                <input name="printer_model" type="text" placeholder="Bambu Lab X1C" value="Bambu Lab X1C" required />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Display Name</label>
+                <input name="display_name" type="text" placeholder="Miami Studio Bambu X1C" required />
+              </div>
+              <div>
+                <label class="f-lbl">Shipping Region</label>
+                <input name="region_code" type="text" value="US-EAST" required />
+              </div>
+              <div>
+                <label class="f-lbl">ADA Bond (min 200 ADA)</label>
                 <input name="bond_ada" type="number" min="200" step="50" value="500" required />
               </div>
-            </div>
-
-            <label>riverArk API Key (optional &mdash; leave blank for Sandbox mode)</label>
-            <input name="riverark_api_key" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
-
-            <div class="row-inline">
-              <div style="flex:1">
-                <label>Printer Bridge Driver</label>
-                <select name="printer_driver">
-                  <option value="sim">Local Simulator Queue</option>
-                  <option value="octoprint">OctoPrint REST API</option>
-                  <option value="moonraker">Klipper / Moonraker</option>
-                </select>
-              </div>
-              <div style="flex:1">
-                <label>Printer Endpoint URL (optional)</label>
-                <input name="printer_endpoint" placeholder="http://octopi.local" />
+              <div class="field-full">
+                <label class="f-lbl">riverArk API Key (optional — blank = Sandbox mode)</label>
+                <input name="riverark_api_key" type="password" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
               </div>
             </div>
 
-            <button type="submit" class="btn btn-primary" style="margin-top:14px">
-              Register ADA-Bonded Printer
+            <div class="hw-box">
+              <div class="section-label" style="margin-bottom:8px"><span>Live Printer Hardware Bridge</span><span class="val">LAN / REST</span></div>
+              <label class="f-lbl">Hardware Driver</label>
+              <select id="driverSelect" name="printer_driver">
+                <option value="bambu">Bambu Lab LAN Mode (FTPS 990 + MQTT 8883)</option>
+                <option value="octoprint">OctoPrint REST API</option>
+                <option value="moonraker">Klipper / Moonraker API</option>
+                <option value="sim">Local Simulator Queue (No Hardware)</option>
+              </select>
+
+              <div id="hwFieldsBambu" class="field-grid" style="margin-top:10px">
+                <div class="field-full">
+                  <label class="f-lbl">Bambu Printer LAN IP</label>
+                  <input name="printer_endpoint" type="text" placeholder="192.168.1.42" />
+                </div>
+                <div>
+                  <label class="f-lbl">Printer Serial Number</label>
+                  <input name="bambu_serial" type="text" placeholder="01P00A3B0000001" />
+                </div>
+                <div>
+                  <label class="f-lbl">8-Digit LAN Access Code</label>
+                  <input name="bambu_access_code" type="password" placeholder="12345678" />
+                </div>
+              </div>
+
+              <div id="hwFieldsRest" class="field-grid" style="margin-top:10px;display:none">
+                <div class="field-full">
+                  <label class="f-lbl">OctoPrint / Moonraker URL</label>
+                  <input id="restEndpointInput" type="text" placeholder="http://octopi.local" />
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">API Key (OctoPrint X-Api-Key)</label>
+                  <input name="printer_api_key" type="password" placeholder="Paste OctoPrint Application Key" />
+                </div>
+              </div>
+
+              <div style="margin-top:10px;display:flex;gap:8px">
+                <button id="btnTestConn" class="btn btn-secondary btn-sm" type="button">Test Live Printer Connection</button>
+              </div>
+              <div id="hwTestStatus" class="hw-status"></div>
+            </div>
+
+            <button type="submit" class="btn btn-cta" style="margin-top:10px">
+              Register ADA-Bonded Printer Node
             </button>
           </form>
         </div>
@@ -173,26 +247,33 @@
     </section>
   </main>
 
-  <!-- RIVERARK CHECKOUT MODAL -->
+  <!-- STRIPE-GRADE RIVERARK CHECKOUT SHEET -->
   <div id="checkoutModal" class="modal-backdrop">
-    <div class="modal">
-      <h2 style="margin:0 0 4px">Pay with riverArk</h2>
-      <div id="modalOrderMeta" style="font-size:0.84rem;color:var(--muted)"></div>
-      <div id="modalCountdown" style="margin-top:8px;font-weight:700;color:var(--accent)"></div>
-      <div class="qr-box"><canvas id="qrCanvas"></canvas></div>
-      <div class="wallet-btns">
-        <a id="btnCashApp" class="btn btn-green" target="_blank" rel="noopener">Pay with Cash App</a>
-        <a id="btnStrike" class="btn btn-secondary" target="_blank" rel="noopener">Pay with Strike</a>
-        <a id="btnLightning" class="btn btn-secondary">Pay with Bitcoin Lightning</a>
-        <button id="btnCopyInv" class="btn btn-secondary" type="button">Copy Invoice</button>
-        <button id="btnSimPay" class="btn btn-primary" type="button" style="display:none">
-          Sandbox: Simulate Instant Lightning Payment
+    <div class="pay-sheet">
+      <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#71717a">
+        riverArk Instant USD Settlement
+      </div>
+      <div id="modalPayAmt" class="pay-amt num">$0.00</div>
+      <div id="modalOrderMeta" class="pay-meta"></div>
+
+      <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
+      <div id="modalCountdown" class="pay-timer"></div>
+
+      <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
+
+      <div class="pay-actions">
+        <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Cash App</a>
+        <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike</a>
+        <a id="btnLightning" class="btn pay-ln">Open Lightning Wallet</a>
+        <button id="btnCopyInv" class="btn pay-ln" type="button">Copy BOLT11 Invoice</button>
+        <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
+          Sandbox Mode: Simulate Instant Lightning Payment
         </button>
-        <button id="btnRenewInv" class="btn btn-secondary" type="button" style="display:none">
-          Invoice Expired &mdash; Generate Fresh Code
+        <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
+          Invoice Expired — Generate Fresh Code
         </button>
       </div>
-      <button id="btnCloseModal" class="btn btn-secondary btn-sm" type="button">Close</button>
+      <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:12px;width:100%" type="button">Cancel</button>
     </div>
   </div>
 

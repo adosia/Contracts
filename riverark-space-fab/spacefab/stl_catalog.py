@@ -15,30 +15,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
-MATERIALS: Dict[str, Dict[str, float]] = {
-    "PLA": {
-        "density_g_cm3": 1.24,
-        "usd_per_gram": 0.045,
-        "machine_usd_per_hour": 1.75,
-        "cm3_per_hour": 11.5,
-    },
-    "PETG": {
-        "density_g_cm3": 1.27,
-        "usd_per_gram": 0.055,
-        "machine_usd_per_hour": 2.00,
-        "cm3_per_hour": 10.0,
-    },
-    "ABS": {
-        "density_g_cm3": 1.04,
-        "usd_per_gram": 0.060,
-        "machine_usd_per_hour": 2.25,
-        "cm3_per_hour": 9.5,
-    },
-}
-
-BASE_HANDLING_USD = 4.50
-FLAT_SHIPPING_USD = 5.50
-EFFECTIVE_FILL_FACTOR = 0.38  # 3 perimeters + ~20% gyroid infill typical factor
+from .shipping import get_shipping_price, quote_shipping_options
+from .slicer import MATERIALS, estimate_slice
 
 
 @dataclass
@@ -53,36 +31,55 @@ class ModelStats:
     volume_cm3: float
     file_bytes: int
 
-    def quote(self, material: str = "PLA", quantity: int = 1) -> Dict[str, float]:
-        mat_key = material.upper() if material.upper() in MATERIALS else "PLA"
-        cfg = MATERIALS[mat_key]
-        qty = max(1, int(quantity))
-
-        effective_cm3 = max(1.5, self.volume_cm3 * EFFECTIVE_FILL_FACTOR)
-        grams_each = round(effective_cm3 * cfg["density_g_cm3"], 1)
-        hours_each = round(max(0.35, effective_cm3 / cfg["cm3_per_hour"]), 2)
-
-        material_usd = round(grams_each * cfg["usd_per_gram"] * qty, 2)
-        machine_usd = round(hours_each * cfg["machine_usd_per_hour"] * qty, 2)
-        handling_usd = round(BASE_HANDLING_USD, 2)
-        shipping_usd = round(FLAT_SHIPPING_USD, 2)
-        total_usd = round(material_usd + machine_usd + handling_usd + shipping_usd, 2)
-
+    def quote(
+        self,
+        material: str = "PLA",
+        quantity: int = 1,
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        shipping_method: str = "usps_ground",
+    ) -> Dict[str, object]:
+        sliced = estimate_slice(
+            volume_cm3=self.volume_cm3,
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+        )
+        ship = get_shipping_price(shipping_method, float(sliced["filament_grams"]))
+        shipping_usd = float(ship["price_usd"])
+        total_usd = round(float(sliced["subtotal_usd"]) + shipping_usd, 2)
         return {
-            "material": mat_key,
-            "quantity": qty,
-            "filament_grams": round(grams_each * qty, 1),
-            "print_hours": round(hours_each * qty, 2),
-            "material_usd": material_usd,
-            "machine_usd": machine_usd,
-            "handling_usd": handling_usd,
+            **sliced,
+            "shipping_method": ship["id"],
+            "shipping_label": ship["label"],
+            "shipping_carrier": ship["carrier"],
+            "shipping_eta": ship["eta"],
             "shipping_usd": shipping_usd,
+            "shipping_options": quote_shipping_options(float(sliced["filament_grams"])),
             "total_usd": total_usd,
         }
 
-    def to_dict(self, material: str = "PLA") -> Dict[str, object]:
+    def to_dict(
+        self,
+        material: str = "PLA",
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        quantity: int = 1,
+        shipping_method: str = "usps_ground",
+    ) -> Dict[str, object]:
         out = asdict(self)
-        out["quote"] = self.quote(material=material)
+        out["quote"] = self.quote(
+            material=material,
+            quantity=quantity,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            shipping_method=shipping_method,
+        )
         return out
 
 
@@ -202,12 +199,29 @@ class ModelCatalog:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         ensure_sample_models(self.models_dir)
 
-    def list_models(self, material: str = "PLA") -> List[Dict[str, object]]:
+    def list_models(
+        self,
+        material: str = "PLA",
+        layer_height: str = "0.20",
+        infill_pct: int = 20,
+        supports: bool = False,
+        quantity: int = 1,
+        shipping_method: str = "usps_ground",
+    ) -> List[Dict[str, object]]:
         items: List[Dict[str, object]] = []
         for path in sorted(self.models_dir.glob("*.stl")):
             try:
                 stats = self.inspect_file(path)
-                items.append(stats.to_dict(material=material))
+                items.append(
+                    stats.to_dict(
+                        material=material,
+                        layer_height=layer_height,
+                        infill_pct=infill_pct,
+                        supports=supports,
+                        quantity=quantity,
+                        shipping_method=shipping_method,
+                    )
+                )
             except ValueError:
                 continue
         return items

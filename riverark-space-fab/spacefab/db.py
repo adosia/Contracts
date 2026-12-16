@@ -35,8 +35,11 @@ CREATE TABLE IF NOT EXISTS printers (
     riverark_api_key TEXT NOT NULL DEFAULT '',
     riverark_base_url TEXT NOT NULL DEFAULT 'https://ark.riverark.io',
     printer_driver TEXT NOT NULL DEFAULT 'sim',
+    printer_model TEXT NOT NULL DEFAULT 'Bambu Lab X1C',
     printer_endpoint TEXT NOT NULL DEFAULT '',
     printer_api_key TEXT NOT NULL DEFAULT '',
+    bambu_serial TEXT NOT NULL DEFAULT '',
+    bambu_access_code TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
 
@@ -45,12 +48,19 @@ CREATE TABLE IF NOT EXISTS orders (
     model_id TEXT NOT NULL,
     model_name TEXT NOT NULL,
     material TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT 'obsidian',
+    layer_height TEXT NOT NULL DEFAULT '0.20',
+    infill_pct INTEGER NOT NULL DEFAULT 20,
+    supports INTEGER NOT NULL DEFAULT 0,
     quantity INTEGER NOT NULL,
     total_usd REAL NOT NULL,
+    shipping_method TEXT NOT NULL DEFAULT 'usps_ground',
+    shipping_usd REAL NOT NULL DEFAULT 5.25,
     filament_grams REAL NOT NULL,
     print_hours REAL NOT NULL,
     machine_id TEXT NOT NULL,
     buyer_name TEXT NOT NULL DEFAULT '',
+    shipping_address TEXT NOT NULL DEFAULT '',
     shipping_zip TEXT NOT NULL DEFAULT '',
     trade_no TEXT NOT NULL,
     invoice_ref TEXT NOT NULL DEFAULT '',
@@ -100,6 +110,36 @@ class SpaceFabDB:
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Forward-compatible column migrations for existing local SQLite databases
+            self._ensure_columns(
+                conn,
+                "printers",
+                {
+                    "printer_model": "TEXT NOT NULL DEFAULT 'Bambu Lab X1C'",
+                    "bambu_serial": "TEXT NOT NULL DEFAULT ''",
+                    "bambu_access_code": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "orders",
+                {
+                    "color": "TEXT NOT NULL DEFAULT 'obsidian'",
+                    "layer_height": "TEXT NOT NULL DEFAULT '0.20'",
+                    "infill_pct": "INTEGER NOT NULL DEFAULT 20",
+                    "supports": "INTEGER NOT NULL DEFAULT 0",
+                    "shipping_method": "TEXT NOT NULL DEFAULT 'usps_ground'",
+                    "shipping_usd": "REAL NOT NULL DEFAULT 5.25",
+                    "shipping_address": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
+
+    @staticmethod
+    def _ensure_columns(conn: sqlite3.Connection, table: str, cols: Dict[str, str]) -> None:
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col, ddl in cols.items():
+            if col not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def _seed_demo_printers(self) -> None:
         with self._lock, self._connect() as conn:
@@ -160,13 +200,16 @@ class SpaceFabDB:
         )
         available_usd = round(max(0.0, cap["max_active_usd"] - active_unshipped_usd), 2)
         has_live_key = bool(d.get("riverark_api_key"))
-        # Never expose raw API secrets in public payloads
+        has_bambu_code = bool(d.get("bambu_access_code"))
+        # Never expose raw API / LAN secrets in public payloads
         d.pop("riverark_api_key", None)
         d.pop("printer_api_key", None)
+        d.pop("bambu_access_code", None)
         d.update(cap)
         d["active_unshipped_usd"] = round(active_unshipped_usd, 2)
         d["available_cap_usd"] = available_usd
         d["has_live_riverark_key"] = has_live_key
+        d["has_bambu_access_code"] = has_bambu_code
         d["staking_yield_enabled"] = bool(d.get("stake_key_hash"))
         d["settlement_rail"] = "Strike USD (Live)" if has_live_key else "Strike USD (Sandbox)"
         return d
@@ -206,6 +249,7 @@ class SpaceFabDB:
             if include_secrets:
                 enriched["riverark_api_key"] = row["riverark_api_key"]
                 enriched["printer_api_key"] = row["printer_api_key"]
+                enriched["bambu_access_code"] = row["bambu_access_code"]
             return enriched
 
     def upsert_printer(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -227,8 +271,11 @@ class SpaceFabDB:
             data.get("riverark_base_url") or "https://ark.riverark.io"
         ).strip()
         printer_driver = str(data.get("printer_driver") or "sim").strip().lower()
+        printer_model = str(data.get("printer_model") or "Bambu Lab X1C").strip()
         printer_endpoint = str(data.get("printer_endpoint") or "").strip()
         printer_api_key = str(data.get("printer_api_key") or "").strip()
+        bambu_serial = str(data.get("bambu_serial") or "").strip()
+        bambu_access_code = str(data.get("bambu_access_code") or "").strip()
 
         with self._lock, self._connect() as conn:
             existing = conn.execute(
@@ -241,9 +288,11 @@ class SpaceFabDB:
                     SET display_name = ?, region_code = ?, operator_pkh = ?,
                         stake_key_hash = ?, bond_lovelace = ?, status = 'Active',
                         riverark_api_key = CASE WHEN ? != '' THEN ? ELSE riverark_api_key END,
-                        riverark_base_url = ?, printer_driver = ?,
+                        riverark_base_url = ?, printer_driver = ?, printer_model = ?,
                         printer_endpoint = ?,
-                        printer_api_key = CASE WHEN ? != '' THEN ? ELSE printer_api_key END
+                        printer_api_key = CASE WHEN ? != '' THEN ? ELSE printer_api_key END,
+                        bambu_serial = ?,
+                        bambu_access_code = CASE WHEN ? != '' THEN ? ELSE bambu_access_code END
                     WHERE machine_id = ?
                     """,
                     (
@@ -256,9 +305,13 @@ class SpaceFabDB:
                         riverark_api_key,
                         riverark_base_url,
                         printer_driver,
+                        printer_model,
                         printer_endpoint,
                         printer_api_key,
                         printer_api_key,
+                        bambu_serial,
+                        bambu_access_code,
+                        bambu_access_code,
                         machine_id,
                     ),
                 )
@@ -269,8 +322,9 @@ class SpaceFabDB:
                         machine_id, display_name, region_code, operator_pkh,
                         stake_key_hash, cip68_asset_id, bond_lovelace,
                         riverark_api_key, riverark_base_url, printer_driver,
-                        printer_endpoint, printer_api_key, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        printer_model, printer_endpoint, printer_api_key,
+                        bambu_serial, bambu_access_code, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -283,8 +337,11 @@ class SpaceFabDB:
                         riverark_api_key,
                         riverark_base_url,
                         printer_driver,
+                        printer_model,
                         printer_endpoint,
                         printer_api_key,
+                        bambu_serial,
+                        bambu_access_code,
                         now,
                     ),
                 )
@@ -338,16 +395,22 @@ class SpaceFabDB:
             conn.execute(
                 """
                 INSERT INTO orders (
-                    order_id, model_id, model_name, material, quantity,
-                    total_usd, filament_grams, print_hours, machine_id,
-                    buyer_name, shipping_zip, trade_no, invoice_ref, bolt11,
+                    order_id, model_id, model_name, material, color,
+                    layer_height, infill_pct, supports, quantity,
+                    total_usd, shipping_method, shipping_usd,
+                    filament_grams, print_hours, machine_id,
+                    buyer_name, shipping_address, shipping_zip,
+                    trade_no, invoice_ref, bolt11,
                     provider_invoice_id, quote_expiration, quote_expires_at,
                     sandbox, payment_status, fulfillment_status,
                     ship_deadline_at, created_at
                 ) VALUES (
-                    :order_id, :model_id, :model_name, :material, :quantity,
-                    :total_usd, :filament_grams, :print_hours, :machine_id,
-                    :buyer_name, :shipping_zip, :trade_no, :invoice_ref, :bolt11,
+                    :order_id, :model_id, :model_name, :material, :color,
+                    :layer_height, :infill_pct, :supports, :quantity,
+                    :total_usd, :shipping_method, :shipping_usd,
+                    :filament_grams, :print_hours, :machine_id,
+                    :buyer_name, :shipping_address, :shipping_zip,
+                    :trade_no, :invoice_ref, :bolt11,
                     :provider_invoice_id, :quote_expiration, :quote_expires_at,
                     :sandbox, :payment_status, :fulfillment_status,
                     :ship_deadline_at, :created_at

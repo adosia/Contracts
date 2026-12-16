@@ -16,8 +16,11 @@ from spacefab.cardano_bond import (
     Ed25519ShippingOracle,
     compute_order_cap_usd,
 )
+from spacefab.printer_bridge import dispatch_print_job, test_printer_connection
 from spacefab.riverark_client import RiverArkAPIError, RiverArkClient
 from spacefab.server import run_server
+from spacefab.shipping import carrier_tracking_url, quote_shipping_options
+from spacefab.slicer import estimate_slice
 from spacefab.stl_catalog import ModelCatalog, parse_stl_bytes
 
 ASCII_CUBE_STL = b"""solid cube
@@ -405,6 +408,96 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
         code, cooled = self._req("POST", "/api/printers/ADOSIA-TEST-09/cooldown")
         self.assertEqual(code, 200)
         self.assertEqual(cooled["printer"]["status"], "Cooldown")
+
+
+class TestSlicerShippingAndHardwareBridge(unittest.TestCase):
+    def test_slicer_profiles_and_shipping_rates(self) -> None:
+        draft = estimate_slice(40.0, material="PLA", layer_height="0.28", infill_pct=15, supports=False)
+        fine = estimate_slice(40.0, material="PLA", layer_height="0.12", infill_pct=60, supports=True)
+        self.assertGreater(fine["print_hours"], draft["print_hours"])
+        self.assertGreater(fine["filament_grams"], draft["filament_grams"])
+        self.assertGreater(fine["subtotal_usd"], draft["subtotal_usd"])
+
+        opts = {o["id"]: o for o in quote_shipping_options(fine["filament_grams"])}
+        self.assertEqual(opts["local_pickup"]["price_usd"], 0.0)
+        self.assertGreater(opts["usps_priority"]["price_usd"], opts["usps_ground"]["price_usd"])
+        self.assertIn("tools.usps.com", carrier_tracking_url("USPS", "9400111899220001"))
+
+    def test_bambu_validation_and_octoprint_live_mock(self) -> None:
+        bad_bambu = test_printer_connection(driver="bambu", endpoint="", bambu_access_code="")
+        self.assertFalse(bad_bambu["ok"])
+
+        uploaded_files = []
+
+        class MockOctoPrint(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                if self.headers.get("X-Api-Key") != "OCTO-SECRET":
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if self.path == "/api/version":
+                    body = json.dumps({"server": "1.10.2"}).encode()
+                elif self.path == "/api/printer":
+                    body = json.dumps(
+                        {
+                            "state": {"text": "Operational"},
+                            "temperature": {"tool0": {"actual": 210.5}, "bed": {"actual": 60.0}},
+                        }
+                    ).encode()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                if self.path == "/api/files/local" and self.headers.get("X-Api-Key") == "OCTO-SECRET":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    uploaded_files.append(self.rfile.read(length))
+                    body = json.dumps({"done": True}).encode()
+                    self.send_response(201)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        srv = HTTPServer(("127.0.0.1", 0), MockOctoPrint)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            probe = test_printer_connection(
+                driver="octoprint",
+                endpoint=f"http://127.0.0.1:{port}",
+                api_key="OCTO-SECRET",
+            )
+            self.assertTrue(probe["ok"])
+            self.assertEqual(probe["state"], "Operational")
+            self.assertEqual(probe["temps"]["nozzle_c"], 210.5)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                gcode = Path(tmp) / "part.gcode"
+                gcode.write_text("G28\nG1 X10 Y10\n", encoding="utf-8")
+                res = dispatch_print_job(
+                    order={"order_id": "ADO-OCTO1", "machine_id": "OCTO-01", "model_id": "part", "material": "PLA", "quantity": 1},
+                    artifact_path=gcode,
+                    driver="octoprint",
+                    endpoint=f"http://127.0.0.1:{port}",
+                    api_key="OCTO-SECRET",
+                )
+                self.assertTrue(res["auto_started"])
+                self.assertEqual(len(uploaded_files), 1)
+                self.assertIn(b"ADO-OCTO1_part.gcode", uploaded_files[0])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

@@ -20,8 +20,10 @@ from .cardano_bond import (
     hash32,
 )
 from .db import SpaceFabDB
-from .printer_bridge import dispatch_print_job
+from .printer_bridge import dispatch_print_job, test_printer_connection
 from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
+from .shipping import carrier_tracking_url
+from .slicer import FILAMENT_COLORS, LAYER_HEIGHTS, MATERIALS, detect_installed_slicer, slice_stl_to_gcode
 from .stl_catalog import ModelCatalog
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -58,13 +60,26 @@ class SpaceFabApp:
     def create_order_and_invoice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         model_id = str(payload.get("model_id") or "").strip()
         material = str(payload.get("material") or "PLA").strip().upper()
+        color = str(payload.get("color") or "obsidian").strip().lower()
+        layer_height = str(payload.get("layer_height") or "0.20").strip()
+        infill_pct = max(10, min(100, int(payload.get("infill_pct") or 20)))
+        supports = bool(payload.get("supports", False))
+        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
         quantity = max(1, int(payload.get("quantity") or 1))
         machine_id = str(payload.get("machine_id") or "").strip().upper()
         buyer_name = str(payload.get("buyer_name") or "Community Buyer").strip()
+        shipping_address = str(payload.get("shipping_address") or "").strip()
         shipping_zip = str(payload.get("shipping_zip") or "").strip()
 
         model = self.catalog.get_model(model_id)
-        quote = model.quote(material=material, quantity=quantity)
+        quote = model.quote(
+            material=material,
+            quantity=quantity,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            shipping_method=shipping_method,
+        )
         total_usd = float(quote["total_usd"])
 
         printer = self.db.get_printer(machine_id, include_secrets=True)
@@ -87,7 +102,7 @@ class SpaceFabApp:
             trade_no=trade_no,
             items=[
                 {
-                    "description": f"Adosia 3D Print: {model.name} ({material} x{quantity})",
+                    "description": f"Adosia 3D Print: {model.name} ({material} {layer_height}mm x{quantity})",
                     "amount": total_usd,
                 }
             ],
@@ -103,12 +118,19 @@ class SpaceFabApp:
             "model_id": model.model_id,
             "model_name": model.name,
             "material": material,
+            "color": color,
+            "layer_height": layer_height,
+            "infill_pct": infill_pct,
+            "supports": 1 if supports else 0,
             "quantity": quantity,
             "total_usd": total_usd,
+            "shipping_method": str(quote["shipping_method"]),
+            "shipping_usd": float(quote["shipping_usd"]),
             "filament_grams": quote["filament_grams"],
             "print_hours": quote["print_hours"],
             "machine_id": machine_id,
             "buyer_name": buyer_name,
+            "shipping_address": shipping_address,
             "shipping_zip": shipping_zip,
             "trade_no": trade_no,
             "invoice_ref": str(inv_data.get("reference") or ""),
@@ -249,14 +271,25 @@ class SpaceFabApp:
         if not printer:
             raise KeyError("Printer not found.")
         stl_path = self.catalog.get_model_path(order["model_id"])
+        sliced = slice_stl_to_gcode(
+            stl_path=stl_path,
+            output_dir=self.data_dir / "sliced",
+            layer_height=str(order.get("layer_height") or "0.20"),
+            infill_pct=int(order.get("infill_pct") or 20),
+            supports=bool(order.get("supports")),
+        )
+        artifact_path = Path(sliced["artifact_path"])
         dispatch = dispatch_print_job(
             order=order,
-            stl_path=stl_path,
+            artifact_path=artifact_path,
             driver=printer.get("printer_driver", "sim"),
             endpoint=printer.get("printer_endpoint", ""),
             api_key=printer.get("printer_api_key", ""),
+            bambu_serial=printer.get("bambu_serial", ""),
+            bambu_access_code=printer.get("bambu_access_code", ""),
             queue_dir=self.queue_dir,
         )
+        dispatch["slicer"] = sliced
         updated = self.db.update_order(
             order_id,
             {
@@ -387,7 +420,8 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
-                if path == "/api/health":
+                if path == "/api/health" or path == "/api/config":
+                    detected = detect_installed_slicer()
                     self._send_json(
                         200,
                         {
@@ -395,13 +429,34 @@ def make_handler(app: SpaceFabApp):
                             "oracle_vkey": app.oracle.vkey_hex,
                             "ada_usd": app.ada_usd,
                             "models_dir": str(app.models_dir),
+                            "slicer_engine": detected["engine"] if detected else "analytical",
+                            "materials": MATERIALS,
+                            "colors": FILAMENT_COLORS,
+                            "layer_heights": LAYER_HEIGHTS,
                         },
                     )
                     return
 
                 if path == "/api/models":
                     material = (qs.get("material") or ["PLA"])[0]
-                    self._send_json(200, {"models": app.catalog.list_models(material=material)})
+                    layer_height = (qs.get("layer_height") or ["0.20"])[0]
+                    infill_pct = int((qs.get("infill_pct") or ["20"])[0])
+                    supports = (qs.get("supports") or ["0"])[0].lower() in ("1", "true", "yes")
+                    quantity = int((qs.get("quantity") or ["1"])[0])
+                    shipping_method = (qs.get("shipping_method") or ["usps_ground"])[0]
+                    self._send_json(
+                        200,
+                        {
+                            "models": app.catalog.list_models(
+                                material=material,
+                                layer_height=layer_height,
+                                infill_pct=infill_pct,
+                                supports=supports,
+                                quantity=quantity,
+                                shipping_method=shipping_method,
+                            )
+                        },
+                    )
                     return
 
                 m_stl = re.match(r"^/api/models/([^/]+)/stl$", path)
@@ -428,7 +483,10 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/api/orders":
                     mid = (qs.get("machine_id") or [None])[0]
-                    self._send_json(200, {"orders": app.db.list_orders(machine_id=mid)})
+                    orders = app.db.list_orders(machine_id=mid)
+                    for o in orders:
+                        o["tracking_url"] = carrier_tracking_url(o.get("carrier", ""), o.get("tracking_number", ""))
+                    self._send_json(200, {"orders": orders})
                     return
 
                 m_status = re.match(r"^/api/orders/([^/]+)/status$", path)
@@ -467,6 +525,33 @@ def make_handler(app: SpaceFabApp):
                     raw = self.rfile.read(length)
                     stats = app.catalog.save_uploaded_stl(filename, raw)
                     self._send_json(201, {"model": stats.to_dict()})
+                    return
+
+                if path == "/api/printers/test-connection":
+                    body = self._read_json()
+                    probe = test_printer_connection(
+                        driver=str(body.get("printer_driver") or "sim"),
+                        endpoint=str(body.get("printer_endpoint") or ""),
+                        api_key=str(body.get("printer_api_key") or ""),
+                        bambu_serial=str(body.get("bambu_serial") or ""),
+                        bambu_access_code=str(body.get("bambu_access_code") or ""),
+                    )
+                    self._send_json(200 if probe.get("ok") else 400, probe)
+                    return
+
+                m_test = re.match(r"^/api/printers/([^/]+)/test-connection$", path)
+                if m_test:
+                    printer = app.db.get_printer(m_test.group(1), include_secrets=True)
+                    if not printer:
+                        raise KeyError(f"Printer not found: {m_test.group(1)}")
+                    probe = test_printer_connection(
+                        driver=str(printer.get("printer_driver") or "sim"),
+                        endpoint=str(printer.get("printer_endpoint") or ""),
+                        api_key=str(printer.get("printer_api_key") or ""),
+                        bambu_serial=str(printer.get("bambu_serial") or ""),
+                        bambu_access_code=str(printer.get("bambu_access_code") or ""),
+                    )
+                    self._send_json(200 if probe.get("ok") else 400, probe)
                     return
 
                 if path == "/api/printers":
