@@ -10,8 +10,14 @@
     { id: 'sage', name: 'Olive Sage', hex: '#65a30d' },
   ];
 
+  var COLOR_PALETTE_CYCLE = ['#f97316', '#3b82f6', '#65a30d', '#71717a', '#e4e4e7', '#3f3f46'];
+  var THUMB_CACHE = {};
+
   var state = {
+    mode: 'buyer',           // 'buyer' | 'operator'
+    activeTab: 'marketplace',
     items: [],
+    allItems: [],
     categories: [],
     printers: [],
     orders: [],
@@ -19,22 +25,41 @@
     searchQuery: '',
     categoryFilter: 'all',
     typeFilter: 'all',
-    selectedKey: null,       // "kit:<id>" or "single:<id>"
-    activePartIndex: -1,     // -1 = full build plate for kits; >=0 = single part
+    sortBy: 'featured',
+    maxPrice: '',
+    maxHours: '',
+    selectedKey: null,
+    activePartIndex: -1,
     material: 'PETG',
-    color: COLORS[2],        // Signal Orange pops on the PEI plate
+    color: COLORS[2],
     layerHeight: '0.20',
     infillPct: 20,
     supports: false,
     shippingMethod: 'usps_ground',
     quantity: 1,
     selectedPrinterId: null,
+    cart: loadCartFromStorage(),
     activeOrder: null,
     pollTimer: null,
     tickTimer: null,
     quoteEndsAtMs: 0,
     quoteTotalSec: 60,
   };
+
+  function loadCartFromStorage() {
+    try {
+      var raw = localStorage.getItem('adosia_spacefab_cart');
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveCart() {
+    try { localStorage.setItem('adosia_spacefab_cart', JSON.stringify(state.cart)); } catch (_) {}
+    renderCartBadge();
+  }
 
   var viewer = new window.AdosiaSTLViewer(document.getElementById('stlCanvas'));
   viewer.setColor(state.color.hex);
@@ -72,77 +97,84 @@
   }
 
   function currentItem() {
-    return state.items.find(function (x) { return itemKey(x) === state.selectedKey; }) || null;
+    return (
+      state.allItems.find(function (x) { return itemKey(x) === state.selectedKey; }) ||
+      state.items.find(function (x) { return itemKey(x) === state.selectedKey; }) ||
+      null
+    );
   }
 
-  // Navigation Tabs
+  // ---------------------------------------------------------------------------
+  // Mode & Tab Navigation (Buyer Marketplace vs. Operator Portal)
+  // ---------------------------------------------------------------------------
+
+  function switchTab(tabId) {
+    state.activeTab = tabId;
+    var isOp = (tabId === 'orders' || tabId === 'fleet');
+    state.mode = isOp ? 'operator' : 'buyer';
+
+    document.getElementById('buyerNav').style.display = isOp ? 'none' : 'flex';
+    document.getElementById('operatorNav').style.display = isOp ? 'flex' : 'none';
+    document.getElementById('btnModeToggle').textContent = isOp ? '← Back to Storefront' : 'Operator Portal';
+
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tab === tabId);
+    });
+    document.querySelectorAll('.tab-panel').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'tab-' + tabId);
+    });
+
+    if (tabId === 'orders') loadOrdersAndAttestations();
+    if (tabId === 'fleet') loadPrinters();
+    if (tabId === 'studio') {
+      renderCatalogStrip();
+      renderSelectedItem(true);
+      setTimeout(function () { viewer.render(); }, 30);
+    }
+  }
+
   document.querySelectorAll('.tab-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      document.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.remove('active'); });
-      document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.remove('active'); });
-      btn.classList.add('active');
-      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-      if (btn.dataset.tab === 'orders') loadOrdersAndAttestations();
-      if (btn.dataset.tab === 'fleet') loadPrinters();
-      if (btn.dataset.tab === 'studio') viewer.render();
-    });
+    btn.addEventListener('click', function () { switchTab(btn.dataset.tab); });
+  });
+  document.getElementById('btnModeToggle').addEventListener('click', function () {
+    switchTab(state.mode === 'buyer' ? 'orders' : 'marketplace');
+  });
+  document.getElementById('brandHome').addEventListener('click', function () { switchTab('marketplace'); });
+  document.getElementById('btnBackToMarket').addEventListener('click', function () { switchTab('marketplace'); });
+  document.getElementById('btnHeroStudio').addEventListener('click', function () { switchTab('studio'); });
+  document.getElementById('btnHeroUpload').addEventListener('click', function () {
+    document.getElementById('stlFileInput').click();
   });
 
-  // 3D Stage Toolbar
-  document.getElementById('btnSpin').addEventListener('click', function () {
-    viewer.setSpinning(!viewer.spinning);
-  });
-  document.getElementById('btnWire').addEventListener('click', function (e) {
-    var next = !viewer.wireframe;
-    viewer.setWireframe(next);
-    e.target.classList.toggle('active', next);
-  });
-  document.getElementById('btnResetCam').addEventListener('click', function () {
-    viewer.resetCamera();
-  });
+  // ---------------------------------------------------------------------------
+  // Marketplace Search, Filters & Auto-Rendered 3D WebGL Thumbnails
+  // ---------------------------------------------------------------------------
 
-  // Filament Swatches
-  function renderSwatches() {
-    var row = document.getElementById('swatchRow');
-    row.innerHTML = '';
-    COLORS.forEach(function (c) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'swatch' + (c.id === state.color.id ? ' active' : '');
-      btn.style.background = c.hex;
-      btn.title = c.name;
-      btn.addEventListener('click', function () {
-        state.color = c;
-        document.getElementById('colorLabel').textContent = c.name;
-        viewer.setColor(c.hex);
-        renderSwatches();
-      });
-      row.appendChild(btn);
-    });
-    document.getElementById('colorLabel').textContent = state.color.name;
-  }
-
-  // Sync initial active material button to PETG
-  function syncMaterialButtons() {
-    document.querySelectorAll('#materialSeg .seg-btn').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.mat === state.material);
-    });
-  }
-
-  // Search & Category Filtering
   var searchTimer = null;
-  document.getElementById('catalogSearch').addEventListener('input', function (e) {
+  document.getElementById('marketSearch').addEventListener('input', function (e) {
     state.searchQuery = e.target.value;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadCatalog, 150);
   });
+  document.getElementById('marketSort').addEventListener('change', function (e) {
+    state.sortBy = e.target.value;
+    loadCatalog();
+  });
+  document.getElementById('marketMaxPrice').addEventListener('change', function (e) {
+    state.maxPrice = e.target.value;
+    loadCatalog();
+  });
+  document.getElementById('marketMaxHours').addEventListener('change', function (e) {
+    state.maxHours = e.target.value;
+    loadCatalog();
+  });
 
   function renderCategoryChips() {
-    var wrap = document.getElementById('categoryChips');
+    var wrap = document.getElementById('marketCategoryChips');
     wrap.innerHTML = '';
     var chips = [
-      { label: 'All', cat: 'all', type: 'all' },
-      { label: 'Featured Kits', cat: 'all', type: 'kit' },
+      { label: 'All Designs', cat: 'all', type: 'all' },
+      { label: 'Featured Multi-Part Kits', cat: 'all', type: 'kit' },
     ];
     state.categories.forEach(function (cat) {
       chips.push({ label: cat, cat: cat, type: 'all' });
@@ -164,7 +196,345 @@
     });
   }
 
-  // Material, Layer Height, Infill, Supports, Qty
+  async function ensureThumbnail(item, idx, imgEl) {
+    var key = itemKey(item);
+    if (THUMB_CACHE[key]) {
+      imgEl.src = THUMB_CACHE[key];
+      imgEl.style.display = 'block';
+      return;
+    }
+    try {
+      var urls = item.item_type === 'kit'
+        ? item.parts.map(function (p) { return p.stl_url; })
+        : ['/api/models/' + encodeURIComponent(item.model_id) + '/stl'];
+      var bufs = await Promise.all(urls.map(function (u) {
+        return fetch(u).then(function (r) { return r.arrayBuffer(); });
+      }));
+      var accentHex = COLOR_PALETTE_CYCLE[idx % COLOR_PALETTE_CYCLE.length];
+      var dataUrl = window.AdosiaSTLViewer.renderThumbnail(bufs, accentHex);
+      if (dataUrl) {
+        THUMB_CACHE[key] = dataUrl;
+        imgEl.src = dataUrl;
+        imgEl.style.display = 'block';
+        if (imgEl.nextElementSibling) imgEl.nextElementSibling.style.display = 'none';
+      }
+    } catch (_) {}
+  }
+
+  function renderMarketplaceGrid() {
+    var grid = document.getElementById('marketGrid');
+    grid.innerHTML = '';
+
+    var kitsCount = state.allItems.filter(function (x) { return x.item_type === 'kit'; }).length;
+    var singleCount = state.allItems.length - kitsCount;
+    document.getElementById('heroCatalogStat').innerHTML =
+      '<span class="dot"></span> ' + kitsCount + ' Multi-Part Kits &middot; ' + singleCount + ' Single Parts';
+
+    if (!state.items.length) {
+      grid.innerHTML =
+        '<div class="panel" style="grid-column:1/-1;text-align:center;padding:38px">' +
+          '<strong>No designs match your filters.</strong>' +
+          '<div style="color:var(--text-2);font-size:0.84rem;margin-top:6px">Clear search/budget filters or upload a custom Claude .STL file.</div>' +
+        '</div>';
+      return;
+    }
+
+    state.items.forEach(function (item, idx) {
+      var isKit = item.item_type === 'kit';
+      var q = item.quote;
+      var key = itemKey(item);
+      var card = document.createElement('article');
+      card.className = 'product-card' + (isKit ? ' is-kit' : '');
+
+      var topLeftBadge = isKit
+        ? '<span class="badge orange">' + item.total_pieces + '-PC KIT &middot; 10% OFF</span>'
+        : '<span class="badge">SINGLE PART</span>';
+      var topRightBadge = '<span class="badge">' + escapeHtml(item.recommended_material || state.material) + '</span>';
+
+      var descLine = isKit
+        ? escapeHtml(item.tagline || item.description || (item.part_count + ' interlocking STL parts'))
+        : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' × ' + item.size_y_mm + ' × ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm³)');
+
+      card.innerHTML =
+        '<div class="thumb-stage">' +
+          '<img alt="' + escapeHtml(item.name) + '" style="display:' + (THUMB_CACHE[key] ? 'block' : 'none') + '" src="' + (THUMB_CACHE[key] || '') + '" />' +
+          '<div class="thumb-placeholder" style="display:' + (THUMB_CACHE[key] ? 'none' : 'grid') + '">Rendering 3D preview...</div>' +
+          '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
+        '</div>' +
+        '<div class="product-body">' +
+          '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
+          '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
+          '<div class="product-tagline">' + descLine + '</div>' +
+          '<div class="product-specs num">' +
+            '<span>' + q.filament_grams + 'g filament</span>' +
+            '<span>&middot; ' + q.print_hours + ' hrs</span>' +
+            (isKit ? '<span>&middot; ' + item.part_count + ' STLs</span>' : '') +
+          '</div>' +
+          '<div class="product-footer">' +
+            '<div class="product-price num">$' + q.total_usd.toFixed(2) + ' <small>USD</small></div>' +
+            '<div class="product-actions">' +
+              '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">3D Studio</button>' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:6px 11px" data-addcart="' + escapeHtml(key) + '" type="button">+ Cart</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+
+      function openInStudio() {
+        state.selectedKey = key;
+        state.activePartIndex = -1;
+        switchTab('studio');
+      }
+      card.querySelector('.thumb-stage').addEventListener('click', openInStudio);
+      card.querySelector('.product-title').addEventListener('click', openInStudio);
+      card.querySelector('[data-inspect]').addEventListener('click', openInStudio);
+      card.querySelector('[data-addcart]').addEventListener('click', function () {
+        addToCart({
+          item_type: item.item_type,
+          kit_id: isKit ? item.kit_id : '',
+          model_id: item.model_id,
+          name: item.name,
+          material: item.recommended_material || state.material,
+          color: state.color.id,
+          color_name: state.color.name,
+          layer_height: '0.20',
+          infill_pct: 20,
+          supports: false,
+          quantity: 1,
+          unit_print_usd: round2(q.material_usd + q.machine_usd - (q.bundle_discount_usd || 0)),
+          unit_grams: q.filament_grams,
+          unit_hours: q.print_hours,
+          part_count: isKit ? item.part_count : 1,
+        });
+      });
+
+      grid.appendChild(card);
+
+      var imgEl = card.querySelector('.thumb-stage img');
+      if (!THUMB_CACHE[key]) {
+        ensureThumbnail(item, idx, imgEl);
+      }
+    });
+  }
+
+  function round2(n) { return Math.round(n * 100) / 100; }
+
+  // ---------------------------------------------------------------------------
+  // Multi-Item Procurement Cart / BOM Drawer
+  // ---------------------------------------------------------------------------
+
+  function addToCart(entry) {
+    var sig = [entry.item_type, entry.model_id, entry.material, entry.color, entry.layer_height, entry.infill_pct, entry.supports].join('|');
+    var existing = state.cart.find(function (c) { return c._sig === sig; });
+    if (existing) {
+      existing.quantity += entry.quantity;
+    } else {
+      entry._sig = sig;
+      state.cart.push(entry);
+    }
+    saveCart();
+    renderCartDrawer();
+    toast('Added ' + entry.quantity + '× ' + entry.name + ' to Procurement Cart.', 'ok');
+  }
+
+  function renderCartBadge() {
+    var count = state.cart.reduce(function (acc, c) { return acc + (c.quantity || 1); }, 0);
+    document.getElementById('cartBadgeCount').textContent = String(count);
+  }
+
+  function estimateCartShipping(totalGrams, method) {
+    var parcel = Math.max(50, totalGrams + 95);
+    var blocks = Math.max(0, (parcel - 150) / 100);
+    if (method === 'local_pickup') return 0;
+    if (method === 'usps_priority') return round2(9.50 + blocks * 0.65);
+    if (method === 'ups_ground') return round2(8.75 + blocks * 0.50);
+    return round2(5.25 + blocks * 0.45);
+  }
+
+  function renderCartDrawer() {
+    var list = document.getElementById('cartItemsList');
+    var cfg = document.getElementById('cartConfigSection');
+    var sumBox = document.getElementById('cartSummaryBox');
+    var btn = document.getElementById('btnCartCheckout');
+
+    if (!state.cart.length) {
+      list.innerHTML = '<div style="color:var(--text-3);font-size:0.86rem;text-align:center;padding:30px 10px">Your Procurement Cart is empty.<br/>Add multi-part kits or custom STLs from the Marketplace or 3D Studio.</div>';
+      cfg.style.display = 'none';
+      sumBox.innerHTML = '<div class="p-row total"><span>Total</span><span class="num">$0.00 USD</span></div>';
+      btn.disabled = true;
+      btn.style.opacity = '0.5';
+      return;
+    }
+
+    cfg.style.display = 'flex';
+    btn.disabled = false;
+    btn.style.opacity = '1';
+    list.innerHTML = '';
+
+    var printTotal = 0;
+    var gramsTotal = 0;
+    var hoursTotal = 0;
+
+    state.cart.forEach(function (c, idx) {
+      var lineUsd = round2(c.unit_print_usd * c.quantity);
+      printTotal += lineUsd;
+      gramsTotal += c.unit_grams * c.quantity;
+      hoursTotal += c.unit_hours * c.quantity;
+
+      var row = document.createElement('div');
+      row.className = 'cart-item';
+      row.innerHTML =
+        '<div style="flex:1">' +
+          '<div style="font-weight:650;font-size:0.86rem">' + escapeHtml(c.name) + ' ' +
+            (c.item_type === 'kit' ? '<span class="badge orange" style="font-size:0.64rem;padding:2px 6px">' + c.part_count + ' STLs</span>' : '') +
+          '</div>' +
+          '<div style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' +
+            escapeHtml(c.material) + ' &middot; ' + escapeHtml(c.color_name || c.color) + ' &middot; ' +
+            escapeHtml(c.layer_height) + 'mm &middot; ' + c.infill_pct + '% infill' +
+          '</div>' +
+          '<div style="margin-top:7px;display:flex;align-items:center;gap:8px">' +
+            '<div class="qty-stepper">' +
+              '<button type="button" data-dec="' + idx + '">−</button>' +
+              '<span class="num" style="font-size:0.8rem">' + c.quantity + '</span>' +
+              '<button type="button" data-inc="' + idx + '">+</button>' +
+            '</div>' +
+            '<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.71rem" data-rm="' + idx + '">Remove</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="num" style="font-weight:750;font-size:0.9rem">$' + lineUsd.toFixed(2) + '</div>';
+      list.appendChild(row);
+    });
+
+    list.querySelectorAll('[data-dec]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var i = parseInt(b.dataset.dec, 10);
+        if (state.cart[i].quantity > 1) state.cart[i].quantity--;
+        else state.cart.splice(i, 1);
+        saveCart();
+        renderCartDrawer();
+      });
+    });
+    list.querySelectorAll('[data-inc]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.cart[parseInt(b.dataset.inc, 10)].quantity++;
+        saveCart();
+        renderCartDrawer();
+      });
+    });
+    list.querySelectorAll('[data-rm]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.cart.splice(parseInt(b.dataset.rm, 10), 1);
+        saveCart();
+        renderCartDrawer();
+      });
+    });
+
+    var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
+    var shipUsd = estimateCartShipping(gramsTotal, shipMethod);
+    var handlingUsd = 3.50;
+    var grandTotal = round2(printTotal + handlingUsd + shipUsd);
+
+    document.getElementById('cartWeightLbl').textContent = Math.round(gramsTotal + 95) + 'g combined box';
+    sumBox.innerHTML =
+      '<div class="p-row"><span>Parts &amp; Kits (' + gramsTotal.toFixed(0) + 'g &middot; ' + hoursTotal.toFixed(1) + 'h)</span><span class="num">$' + printTotal.toFixed(2) + '</span></div>' +
+      '<div class="p-row"><span>Single-Box Prep &amp; Packing</span><span class="num">$' + handlingUsd.toFixed(2) + '</span></div>' +
+      '<div class="p-row"><span>Combined Shipping</span><span class="num">' + (shipUsd === 0 ? 'Free' : '$' + shipUsd.toFixed(2)) + '</span></div>' +
+      '<div class="p-row total"><span>Total (1 riverArk USD Invoice)</span><span class="num">$' + grandTotal.toFixed(2) + '</span></div>';
+    btn.textContent = 'Pay $' + grandTotal.toFixed(2) + ' USD with riverArk';
+  }
+
+  document.getElementById('btnOpenCart').addEventListener('click', function () {
+    renderCartDrawer();
+    document.getElementById('cartDrawerBackdrop').classList.add('open');
+  });
+  document.getElementById('btnCloseCart').addEventListener('click', function () {
+    document.getElementById('cartDrawerBackdrop').classList.remove('open');
+  });
+  document.getElementById('cartShipSelect').addEventListener('change', renderCartDrawer);
+
+  document.getElementById('btnCartCheckout').addEventListener('click', async function () {
+    if (!state.cart.length) return;
+    var printerId = document.getElementById('cartPrinterSelect').value || state.selectedPrinterId;
+    if (!printerId) {
+      toast('Select an Active ADA-bonded printer.', 'err');
+      return;
+    }
+    try {
+      var res = await api('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cart_items: state.cart.map(function (c) {
+            return {
+              item_type: c.item_type,
+              kit_id: c.kit_id,
+              model_id: c.model_id,
+              material: c.material,
+              color: c.color,
+              layer_height: c.layer_height,
+              infill_pct: c.infill_pct,
+              supports: c.supports,
+              quantity: c.quantity,
+            };
+          }),
+          shipping_method: document.getElementById('cartShipSelect').value || 'usps_ground',
+          machine_id: printerId,
+          buyer_name: document.getElementById('cartBuyerName').value || document.getElementById('buyerName').value || 'Community Buyer',
+          shipping_address: document.getElementById('cartShippingAddress').value || document.getElementById('shippingAddress').value || '',
+          shipping_zip: document.getElementById('cartShippingZip').value || document.getElementById('shippingZip').value || '33101',
+        }),
+      });
+      document.getElementById('cartDrawerBackdrop').classList.remove('open');
+      state.cart = [];
+      saveCart();
+      renderCartDrawer();
+      openCheckoutModal(res);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3D Print Studio Controls & Configurator
+  // ---------------------------------------------------------------------------
+
+  document.getElementById('btnSpin').addEventListener('click', function () {
+    viewer.setSpinning(!viewer.spinning);
+  });
+  document.getElementById('btnWire').addEventListener('click', function (e) {
+    var next = !viewer.wireframe;
+    viewer.setWireframe(next);
+    e.target.classList.toggle('active', next);
+  });
+  document.getElementById('btnResetCam').addEventListener('click', function () {
+    viewer.resetCamera();
+  });
+
+  function renderSwatches() {
+    var row = document.getElementById('swatchRow');
+    row.innerHTML = '';
+    COLORS.forEach(function (c) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'swatch' + (c.id === state.color.id ? ' active' : '');
+      btn.style.background = c.hex;
+      btn.title = c.name;
+      btn.addEventListener('click', function () {
+        state.color = c;
+        document.getElementById('colorLabel').textContent = c.name;
+        viewer.setColor(c.hex);
+        renderSwatches();
+      });
+      row.appendChild(btn);
+    });
+    document.getElementById('colorLabel').textContent = state.color.name;
+  }
+
+  function syncMaterialButtons() {
+    document.querySelectorAll('#materialSeg .seg-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.mat === state.material);
+    });
+  }
+
   document.querySelectorAll('#materialSeg .seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       state.material = btn.dataset.mat;
@@ -199,30 +569,71 @@
     loadCatalog();
   });
 
-  // Load Unified Catalog (Multi-Part Kits + Single Models)
+  document.getElementById('btnAddStudioToCart').addEventListener('click', function () {
+    var item = currentItem();
+    if (!item) return;
+    var isKit = item.item_type === 'kit';
+    var q = item.quote;
+    var perUnitPrint = round2((q.material_usd + q.machine_usd - (q.bundle_discount_usd || 0)) / Math.max(1, state.quantity));
+    addToCart({
+      item_type: item.item_type,
+      kit_id: isKit ? item.kit_id : '',
+      model_id: item.model_id,
+      name: item.name,
+      material: state.material,
+      color: state.color.id,
+      color_name: state.color.name,
+      layer_height: state.layerHeight,
+      infill_pct: state.infillPct,
+      supports: state.supports,
+      quantity: state.quantity,
+      unit_print_usd: perUnitPrint,
+      unit_grams: round2(q.filament_grams / Math.max(1, state.quantity)),
+      unit_hours: round2(q.print_hours / Math.max(1, state.quantity)),
+      part_count: isKit ? item.part_count : 1,
+    });
+    document.getElementById('cartDrawerBackdrop').classList.add('open');
+  });
+
+  // Load Unified Catalog
   async function loadCatalog() {
-    var q = new URLSearchParams({
-      q: state.searchQuery,
-      category: state.categoryFilter === 'all' ? '' : state.categoryFilter,
-      type: state.typeFilter,
+    var baseParams = {
       material: state.material,
       layer_height: state.layerHeight,
       infill_pct: String(state.infillPct),
       supports: state.supports ? '1' : '0',
       quantity: String(state.quantity),
       shipping_method: state.shippingMethod,
+      sort: state.sortBy,
+    };
+    var filteredParams = Object.assign({}, baseParams, {
+      q: state.searchQuery,
+      category: state.categoryFilter === 'all' ? '' : state.categoryFilter,
+      type: state.typeFilter,
+      max_price: state.maxPrice,
+      max_hours: state.maxHours,
     });
-    var data = await api('/api/catalog?' + q.toString());
-    state.items = data.items || [];
-    state.categories = data.categories || [];
+
+    var [filtered, allData] = await Promise.all([
+      api('/api/catalog?' + new URLSearchParams(filteredParams).toString()),
+      api('/api/catalog?' + new URLSearchParams(baseParams).toString()),
+    ]);
+
+    state.items = filtered.items || [];
+    state.allItems = allData.items || [];
+    state.categories = allData.categories || [];
     renderCategoryChips();
 
-    if (!currentItem() && state.items.length) {
-      state.selectedKey = itemKey(state.items[0]);
+    if (!currentItem() && state.allItems.length) {
+      state.selectedKey = itemKey(state.allItems[0]);
       state.activePartIndex = -1;
     }
+
+    renderMarketplaceGrid();
     renderCatalogStrip();
-    renderSelectedItem();
+    if (state.activeTab === 'studio') {
+      renderSelectedItem();
+    }
   }
 
   var lastRendered3DKey = null;
@@ -252,11 +663,7 @@
   function renderCatalogStrip() {
     var strip = document.getElementById('modelStrip');
     strip.innerHTML = '';
-    if (!state.items.length) {
-      strip.innerHTML = '<div style="color:var(--text-3);font-size:0.84rem;padding:8px">No matching kits or models — clear search or drop a .STL file above.</div>';
-      return;
-    }
-    state.items.forEach(function (item) {
+    state.allItems.forEach(function (item) {
       var isKit = item.item_type === 'kit';
       var card = document.createElement('div');
       card.className = 'model-card' + (isKit ? ' kit-card' : '') + (itemKey(item) === state.selectedKey ? ' selected' : '');
@@ -312,7 +719,6 @@
       '<span class="dot"></span> ' + (q.slicer_engine === 'analytical' ? 'Slicer Ready' : (q.slicer_engine + ' Live'));
     document.getElementById('matLabel').textContent = q.material_label || state.material;
 
-    // HUD shows either full kit or focused individual part
     if (isKit && state.activePartIndex >= 0 && item.parts[state.activePartIndex]) {
       var fp = item.parts[state.activePartIndex];
       document.getElementById('hudDims').textContent = fp.size_x_mm + ' × ' + fp.size_y_mm + ' × ' + fp.size_z_mm;
@@ -324,7 +730,6 @@
     document.getElementById('hudGrams').textContent = q.filament_grams;
     document.getElementById('hudHours').textContent = q.print_hours;
 
-    // Multi-Part Kit Inspector Bar
     if (isKit) {
       insp.classList.add('show');
       var row = document.getElementById('kitPartsRow');
@@ -371,7 +776,6 @@
       loadItem3D(item, state.activePartIndex);
     }
 
-    // Shipping selector cards
     var shipGrid = document.getElementById('shipGrid');
     shipGrid.innerHTML = '';
     var opts = q.shipping_options || [];
@@ -392,7 +796,6 @@
       shipGrid.appendChild(el);
     });
 
-    // Price Summary
     var discountRow = (isKit && q.bundle_discount_usd > 0)
       ? '<div class="p-row" style="color:#34d399"><span>Multi-Part Kit Discount (10%)</span><span class="num">−$' + q.bundle_discount_usd.toFixed(2) + '</span></div>'
       : '';
@@ -405,10 +808,10 @@
       '<div class="p-row total"><span>Total (Non-Refundable USD)</span><span class="num">$' + q.total_usd.toFixed(2) + '</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
-      (isKit ? 'Order Complete Kit — $' : 'Pay $') + q.total_usd.toFixed(2) + ' USD with riverArk';
+      (isKit ? 'Instant Buy Kit — $' : 'Instant Buy — $') + q.total_usd.toFixed(2) + ' USD with riverArk';
   }
 
-  // Drag & Drop .STL onto the 3D Stage
+  // Drag & Drop .STL upload
   var stageDz = document.getElementById('stageDropzone');
   var uploadBtn = document.getElementById('btnUploadSTL');
   var fileInput = document.getElementById('stlFileInput');
@@ -432,31 +835,48 @@
         headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': file.name },
         body: buf,
       });
-      state.categoryFilter = 'all';
-      state.typeFilter = 'all';
-      state.searchQuery = '';
-      document.getElementById('catalogSearch').value = '';
       state.selectedKey = 'single:' + res.model.model_id;
       state.activePartIndex = -1;
       lastRendered3DKey = null;
-      toast('Loaded ' + res.model.name + ' (' + res.model.volume_cm3 + ' cm³) onto build plate!', 'ok');
+      toast('Loaded ' + res.model.name + ' (' + res.model.volume_cm3 + ' cm³) — ready for USD checkout!', 'ok');
       await loadCatalog();
+      switchTab('studio');
     } catch (e) {
       toast('STL upload failed: ' + e.message, 'err');
     }
   }
 
-  // Printers & Fleet
+  // ---------------------------------------------------------------------------
+  // Printers, Fleet & Operator Console
+  // ---------------------------------------------------------------------------
+
   async function loadPrinters() {
     var data = await api('/api/printers');
     state.printers = data.printers || [];
     document.getElementById('oracleVkey').textContent = data.oracle_vkey || '';
+    var activePrinters = state.printers.filter(function (p) { return p.status === 'Active'; });
+    var totalBond = activePrinters.reduce(function (acc, p) { return acc + (p.bond_ada || 0); }, 0);
+    document.getElementById('heroFleetStat').innerHTML =
+      '<span class="dot"></span> ' + activePrinters.length + ' Active Bonded Printers (' + Math.round(totalBond) + ' ADA Bonded)';
+
     if (!state.selectedPrinterId && state.printers.length) {
-      var active = state.printers.find(function (p) { return p.status === 'Active'; });
-      state.selectedPrinterId = (active || state.printers[0]).machine_id;
+      state.selectedPrinterId = (activePrinters[0] || state.printers[0]).machine_id;
     }
     renderPrinterSelector();
+    renderCartPrinterSelect();
     renderFleetList();
+  }
+
+  function renderCartPrinterSelect() {
+    var sel = document.getElementById('cartPrinterSelect');
+    sel.innerHTML = '';
+    state.printers.filter(function (p) { return p.status === 'Active'; }).forEach(function (p) {
+      var opt = document.createElement('option');
+      opt.value = p.machine_id;
+      opt.textContent = p.display_name + ' (' + p.bond_ada + ' ADA · $' + p.available_cap_usd + ' cap · ' + p.region_code + ')';
+      if (p.machine_id === state.selectedPrinterId) opt.selected = true;
+      sel.appendChild(opt);
+    });
   }
 
   function renderPrinterSelector() {
@@ -482,6 +902,7 @@
       el.addEventListener('click', function () {
         state.selectedPrinterId = p.machine_id;
         renderPrinterSelector();
+        renderCartPrinterSelect();
       });
       wrap.appendChild(el);
     });
@@ -562,7 +983,6 @@
     });
   }
 
-  // Dynamic Bambu vs OctoPrint/Moonraker Hardware Form Fields
   var driverSel = document.getElementById('driverSelect');
   function syncHardwareFields() {
     var drv = driverSel.value;
@@ -620,7 +1040,7 @@
     }
   });
 
-  // Checkout Flow (Supports Multi-Part Kits AND Single Models)
+  // Studio Instant Checkout
   document.getElementById('checkoutBtn').addEventListener('click', async function () {
     var item = currentItem();
     if (!item || !state.selectedPrinterId) {
@@ -660,7 +1080,7 @@
     var pay = resp.payment;
     document.getElementById('modalPayAmt').textContent = '$' + resp.order.total_usd.toFixed(2) + ' USD';
     document.getElementById('modalOrderMeta').textContent =
-      resp.order.model_name + ' (' + resp.order.material + ' · ' + resp.order.layer_height + 'mm) → ' + resp.order.machine_id;
+      resp.order.model_name + ' → ' + resp.order.machine_id;
 
     window.riverarkQR.draw(document.getElementById('qrCanvas'), pay.bolt11_qr);
     document.getElementById('btnCashApp').href = pay.cash_app_url;
@@ -714,7 +1134,7 @@
         if (st.order.payment_status === 'paid') {
           var oid = st.order.order_id;
           closeCheckoutModal();
-          toast('USD settled via riverArk! ' + oid + ' dispatched to ' + st.order.machine_id + '.', 'ok');
+          toast('USD settled via riverArk! Order ' + oid + ' dispatched to ' + st.order.machine_id + '.', 'ok');
           loadPrinters();
           loadOrdersAndAttestations();
         } else if (st.order.payment_status === 'timed_out' || st.order.payment_status === 'cancelled') {
@@ -743,7 +1163,7 @@
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  // Tab 2: Fulfillment & Shipping Orders
+  // Fulfillment Orders & Attestations (Operator Portal)
   async function loadOrdersAndAttestations() {
     var [ordData, attData] = await Promise.all([api('/api/orders'), api('/api/attestations')]);
     state.orders = ordData.orders || [];
@@ -756,7 +1176,7 @@
   function renderOrders() {
     var wrap = document.getElementById('ordersList');
     if (!state.orders.length) {
-      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.85rem;padding:20px 0">No print orders yet — create one from the Print Studio tab.</div>';
+      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.85rem;padding:20px 0">No print orders yet — create one from the Marketplace or Print Studio.</div>';
       return;
     }
     wrap.innerHTML = '';
@@ -769,8 +1189,8 @@
       var parts = [];
       try { parts = JSON.parse(o.parts_json || '[]'); } catch (_) {}
 
-      var partsSummary = (o.item_type === 'kit' && parts.length)
-        ? '<div style="font-size:0.74rem;color:#fdba74;margin-top:3px">Kit parts: ' +
+      var partsSummary = ((o.item_type === 'kit' || o.item_type === 'bundle') && parts.length)
+        ? '<div style="font-size:0.74rem;color:#fdba74;margin-top:3px">BOM: ' +
             parts.map(function (p) { return p.quantity + '× ' + escapeHtml(p.name); }).join(' · ') + '</div>'
         : '';
       var rescueTag = o.rescued_from
@@ -784,11 +1204,12 @@
           '<div>' +
             '<strong style="font-size:0.95rem">' + escapeHtml(o.model_name) + '</strong> ' +
             (o.item_type === 'kit' ? '<span class="badge orange" style="margin-right:4px">KIT</span>' : '') +
+            (o.item_type === 'bundle' ? '<span class="badge blue" style="margin-right:4px">CART BOM</span>' : '') +
             '<span class="mono" style="font-size:0.75rem;color:var(--text-3)">' + escapeHtml(o.order_id) + '</span>' +
             rescueTag +
             '<div style="font-size:0.78rem;color:var(--text-2);margin-top:2px">' +
               escapeHtml(o.material) + ' (' + escapeHtml(o.color || 'obsidian') + ') &middot; ' +
-              escapeHtml(o.layer_height || '0.20') + 'mm &middot; ' + (o.infill_pct || 20) + '% infill &middot; Qty ' + o.quantity +
+              escapeHtml(o.layer_height || '0.20') + 'mm &middot; ' + (o.infill_pct || 20) + '% infill &middot; ' + o.filament_grams + 'g' +
             '</div>' +
             partsSummary +
           '</div>' +
@@ -862,20 +1283,6 @@
       });
     });
 
-    wrap.querySelectorAll('[data-dispatch]').forEach(function (btn) {
-      btn.addEventListener('click', async function () {
-        try {
-          var res = await api('/api/orders/' + encodeURIComponent(btn.dataset.dispatch) + '/dispatch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-          });
-          toast('Dispatched to printer: ' + res.dispatch.print_job_id, 'ok');
-          loadOrdersAndAttestations();
-        } catch (e) { toast(e.message, 'err'); }
-      });
-    });
-
     wrap.querySelectorAll('[data-refund]').forEach(function (btn) {
       btn.addEventListener('click', async function () {
         var ref = window.prompt('Enter Strike / Lightning refund receipt ID (avoids 2× ADA slash):', 'strike-refund-' + Date.now());
@@ -925,7 +1332,7 @@
       det.className = 'proof-drawer';
       det.innerHTML =
         '<summary>' +
-          '<span class="badge ' + (a.kind === 'Slash' ? 'danger' : 'green') + '" style="margin-right:8px">' + escapeHtml(a.kind) + '</span>' +
+          '<span class="badge ' + (a.kind.indexOf('Slash') >= 0 ? 'danger' : 'green') + '" style="margin-right:8px">' + escapeHtml(a.kind) + '</span>' +
           '<strong>' + escapeHtml(a.machine_id) + '</strong> &middot; ' + escapeHtml(a.order_id) + ' (nonce #' + a.nonce + ')' +
         '</summary>' +
         '<pre class="proof-code">' + escapeHtml(JSON.stringify(a.payload, null, 2)) + '</pre>';
@@ -970,23 +1377,19 @@
     }
   });
 
+  // Boot
   renderSwatches();
   syncMaterialButtons();
+  renderCartBadge();
   loadCatalog();
   loadPrinters();
 
-  // Auto-watch models/ directory every 5s so Claude-generated .stl files appear immediately
+  // Auto-watch models/ & models/kits/ every 5s so Claude's newly generated designs appear live!
   var knownKeys = null;
   setInterval(async function () {
-    if (!document.getElementById('tab-studio').classList.contains('active')) return;
-    if (state.searchQuery.trim() || state.categoryFilter !== 'all' || state.typeFilter !== 'all') return;
+    if (state.mode !== 'buyer') return;
     try {
-      var data = await api('/api/catalog?material=' + encodeURIComponent(state.material) +
-        '&layer_height=' + encodeURIComponent(state.layerHeight) +
-        '&infill_pct=' + state.infillPct +
-        '&supports=' + (state.supports ? '1' : '0') +
-        '&quantity=' + state.quantity +
-        '&shipping_method=' + encodeURIComponent(state.shippingMethod));
+      var data = await api('/api/catalog?material=' + encodeURIComponent(state.material));
       var incoming = data.items || [];
       var keys = incoming.map(itemKey);
       if (knownKeys === null) {
@@ -996,17 +1399,10 @@
       var added = incoming.filter(function (x) { return knownKeys.indexOf(itemKey(x)) === -1; });
       if (added.length || keys.length !== knownKeys.length) {
         knownKeys = keys;
-        state.items = incoming;
-        state.categories = data.categories || [];
-        renderCategoryChips();
         if (added.length) {
-          state.selectedKey = itemKey(added[added.length - 1]);
-          state.activePartIndex = -1;
-          lastRendered3DKey = null;
-          toast('New 3D model detected: ' + added[added.length - 1].name, 'ok');
+          toast('New 3D design ready in Marketplace: ' + added[added.length - 1].name, 'ok');
         }
-        renderCatalogStrip();
-        renderSelectedItem();
+        loadCatalog();
       }
     } catch (_) {}
   }, 5000);

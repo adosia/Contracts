@@ -553,6 +553,52 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(refunded["order"]["fulfillment_status"], "refunded_by_operator")
 
+        # 15. Faceted Marketplace sort/filter + Multi-Item Procurement Cart BOM checkout
+        code, sorted_cat = self._req("GET", "/api/catalog?sort=price_asc&max_hours=4")
+        self.assertEqual(code, 200)
+        prices = [x["quote"]["total_usd"] for x in sorted_cat["items"]]
+        self.assertEqual(prices, sorted(prices))
+
+        code, cart_ord = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "cart_items": [
+                    {
+                        "item_type": "kit",
+                        "kit_id": "water-filter-gravity-kit",
+                        "material": "PETG",
+                        "color": "signal",
+                        "quantity": 1,
+                    },
+                    {
+                        "item_type": "single",
+                        "model_id": model_id,
+                        "material": "PLA",
+                        "color": "cobalt",
+                        "quantity": 2,
+                    },
+                ],
+                "shipping_method": "usps_ground",
+                "machine_id": "ADOSIA-PRINTER-02",
+                "buyer_name": "Procurement Ops",
+                "shipping_zip": "33101",
+            },
+        )
+        self.assertEqual(code, 201)
+        c_oid = cart_ord["order"]["order_id"]
+        self.assertEqual(cart_ord["order"]["item_type"], "bundle")
+
+        code, c_paid = self._req("POST", f"/api/orders/{c_oid}/simulate-pay")
+        self.assertEqual(code, 200)
+        # 3 kit STLs + 1 single STL = 4 STL parts dispatched under one invoice
+        self.assertIn("4 parts", c_paid["order"]["print_job_id"])
+
+        with urlrequest.urlopen(f"{self.base_url}/api/orders/{c_oid}/packing-slip", timeout=5) as resp:
+            slip = resp.read().decode("utf-8")
+            self.assertIn("Wide Sediment Funnel", slip)
+            self.assertIn("Claude Bracket", slip)
+
 
 class TestCardanoCBORAndProviderSync(unittest.TestCase):
     def test_printer_datum_cbor_roundtrip_and_multi_provider_sync(self) -> None:

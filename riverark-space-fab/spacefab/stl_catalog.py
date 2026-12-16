@@ -431,6 +431,9 @@ class ModelCatalog:
         supports: bool = False,
         quantity: int = 1,
         shipping_method: str = "usps_ground",
+        max_price: Optional[float] = None,
+        max_hours: Optional[float] = None,
+        sort_by: str = "featured",
     ) -> Dict[str, Any]:
         kits = self.list_kits(
             material=material,
@@ -463,6 +466,10 @@ class ModelCatalog:
                 return False
             if cat_filter and cat_filter != "all" and str(item["category"]).lower() != cat_filter:
                 return False
+            if max_price is not None and float(item["quote"]["total_usd"]) > max_price:
+                return False
+            if max_hours is not None and float(item["quote"]["print_hours"]) > max_hours:
+                return False
             if query:
                 hay = " ".join(
                     [
@@ -470,6 +477,7 @@ class ModelCatalog:
                         str(item.get("category", "")),
                         str(item.get("tagline", "")),
                         str(item.get("description", "")),
+                        str(item.get("recommended_material", "")),
                         " ".join(item.get("tags") or []),
                         " ".join(p.get("name", "") for p in (item.get("parts") or [])),
                     ]
@@ -479,12 +487,27 @@ class ModelCatalog:
 
         f_kits = [k for k in kits if matches(k)]
         f_models = [m for m in models if matches(m)]
+        combined = f_kits + f_models
+
+        s = (sort_by or "featured").strip().lower()
+        if s == "price_asc":
+            combined.sort(key=lambda x: float(x["quote"]["total_usd"]))
+        elif s == "price_desc":
+            combined.sort(key=lambda x: float(x["quote"]["total_usd"]), reverse=True)
+        elif s == "fastest":
+            combined.sort(key=lambda x: float(x["quote"]["print_hours"]))
+        elif s == "name":
+            combined.sort(key=lambda x: str(x["name"]).lower())
+        else:
+            # Featured: kits first (highest part count first), then single models
+            combined.sort(key=lambda x: (0 if x["item_type"] == "kit" else 1, -int(x.get("part_count", 0)), str(x["name"])))
+
         return {
             "categories": all_cats,
             "kits": f_kits,
             "models": f_models,
-            "items": f_kits + f_models,
-            "total_count": len(f_kits) + len(f_models),
+            "items": combined,
+            "total_count": len(combined),
         }
 
     def get_model(self, model_id: str) -> ModelStats:

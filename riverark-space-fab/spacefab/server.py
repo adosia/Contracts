@@ -26,8 +26,8 @@ from .cardano_bond import (
 from .db import SpaceFabDB
 from .printer_bridge import dispatch_print_job, test_printer_connection
 from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
-from .shipping import carrier_tracking_url
-from .slicer import FILAMENT_COLORS, LAYER_HEIGHTS, MATERIALS, detect_installed_slicer, slice_stl_to_gcode
+from .shipping import carrier_tracking_url, get_shipping_price
+from .slicer import BASE_HANDLING_USD, FILAMENT_COLORS, LAYER_HEIGHTS, MATERIALS, detect_installed_slicer, slice_stl_to_gcode
 from .stl_catalog import ModelCatalog
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -62,6 +62,23 @@ class SpaceFabApp:
         return self.sandbox_riverark, True
 
     def create_order_and_invoice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
+        machine_id = str(payload.get("machine_id") or "").strip().upper()
+        buyer_name = str(payload.get("buyer_name") or "Community Buyer").strip()
+        shipping_address = str(payload.get("shipping_address") or "").strip()
+        shipping_zip = str(payload.get("shipping_zip") or "").strip()
+
+        raw_cart = payload.get("cart_items")
+        if isinstance(raw_cart, list) and len(raw_cart) > 0:
+            return self._create_cart_order(
+                cart_items=raw_cart,
+                shipping_method=shipping_method,
+                machine_id=machine_id,
+                buyer_name=buyer_name,
+                shipping_address=shipping_address,
+                shipping_zip=shipping_zip,
+            )
+
         item_type = str(payload.get("item_type") or ("kit" if payload.get("kit_id") else "single")).strip().lower()
         kit_id = str(payload.get("kit_id") or "").strip()
         model_id = str(payload.get("model_id") or kit_id).strip()
@@ -70,12 +87,7 @@ class SpaceFabApp:
         layer_height = str(payload.get("layer_height") or "0.20").strip()
         infill_pct = max(10, min(100, int(payload.get("infill_pct") or 20)))
         supports = bool(payload.get("supports", False))
-        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
         quantity = max(1, int(payload.get("quantity") or 1))
-        machine_id = str(payload.get("machine_id") or "").strip().upper()
-        buyer_name = str(payload.get("buyer_name") or "Community Buyer").strip()
-        shipping_address = str(payload.get("shipping_address") or "").strip()
-        shipping_zip = str(payload.get("shipping_zip") or "").strip()
 
         parts_list = []
         if item_type == "kit":
@@ -96,6 +108,7 @@ class SpaceFabApp:
                     "part_id": p["part_id"],
                     "name": p["name"],
                     "filename": p["filename"],
+                    "kit_id": kit["kit_id"],
                     "quantity": int(p["quantity"]) * quantity,
                     "role": p.get("role", ""),
                 }
@@ -118,13 +131,187 @@ class SpaceFabApp:
                     "part_id": model.model_id,
                     "name": model.name,
                     "filename": model.filename,
+                    "model_id": model.model_id,
                     "quantity": quantity,
                     "role": "Single printable part",
                 }
             ]
 
-        total_usd = float(quote["total_usd"])
+        return self._finalize_order(
+            item_type=item_type,
+            item_id=item_id,
+            item_name=item_name,
+            parts_list=parts_list,
+            material=material,
+            color=color,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            total_usd=float(quote["total_usd"]),
+            shipping_method=str(quote["shipping_method"]),
+            shipping_usd=float(quote["shipping_usd"]),
+            filament_grams=float(quote["filament_grams"]),
+            print_hours=float(quote["print_hours"]),
+            invoice_items=[
+                {
+                    "description": f"Adosia {'Kit' if item_type == 'kit' else '3D Print'}: {item_name} ({material} {layer_height}mm x{quantity})",
+                    "amount": float(quote["total_usd"]),
+                }
+            ],
+            machine_id=machine_id,
+            buyer_name=buyer_name,
+            shipping_address=shipping_address,
+            shipping_zip=shipping_zip,
+        )
 
+    def _create_cart_order(
+        self,
+        cart_items: list,
+        shipping_method: str,
+        machine_id: str,
+        buyer_name: str,
+        shipping_address: str,
+        shipping_zip: str,
+    ) -> Dict[str, Any]:
+        """Create a unified multi-item Procurement Cart order with combined single-box shipping."""
+        parts_list = []
+        total_grams = 0.0
+        total_hours = 0.0
+        total_print_usd = 0.0
+        total_qty = 0
+        line_names = []
+        first_mat = "PETG"
+        first_color = "signal"
+        first_lh = "0.20"
+        first_infill = 20
+        any_supports = False
+
+        for idx, line in enumerate(cart_items):
+            l_type = str(line.get("item_type") or ("kit" if line.get("kit_id") else "single")).lower()
+            l_mat = str(line.get("material") or "PETG").upper()
+            l_col = str(line.get("color") or "signal").lower()
+            l_lh = str(line.get("layer_height") or "0.20")
+            l_inf = max(10, min(100, int(line.get("infill_pct") or 20)))
+            l_sup = bool(line.get("supports", False))
+            l_qty = max(1, int(line.get("quantity") or 1))
+            if idx == 0:
+                first_mat, first_color, first_lh, first_infill = l_mat, l_col, l_lh, l_inf
+            any_supports = any_supports or l_sup
+            total_qty += l_qty
+
+            if l_type == "kit":
+                kid = str(line.get("kit_id") or line.get("model_id") or "").strip()
+                kit = self.catalog.get_kit(
+                    kid,
+                    material=l_mat,
+                    layer_height=l_lh,
+                    infill_pct=l_inf,
+                    supports=l_sup,
+                    quantity=l_qty,
+                    shipping_method=shipping_method,
+                )
+                q = kit["quote"]
+                # Charge material + machine - bundle discount (single handling + shipping across whole cart)
+                line_print = max(
+                    0.5,
+                    float(q["material_usd"]) + float(q["machine_usd"]) - float(q.get("bundle_discount_usd", 0.0)),
+                )
+                total_print_usd += line_print
+                total_grams += float(q["filament_grams"])
+                total_hours += float(q["print_hours"])
+                line_names.append(f"{l_qty}x {kit['name']}")
+                for p in kit["parts"]:
+                    parts_list.append(
+                        {
+                            "part_id": p["part_id"],
+                            "name": f"{p['name']} [{l_mat}/{l_col}]",
+                            "filename": p["filename"],
+                            "kit_id": kit["kit_id"],
+                            "quantity": int(p["quantity"]) * l_qty,
+                            "role": p.get("role", ""),
+                        }
+                    )
+            else:
+                mid = str(line.get("model_id") or "").strip()
+                model = self.catalog.get_model(mid)
+                q = model.quote(
+                    material=l_mat,
+                    quantity=l_qty,
+                    layer_height=l_lh,
+                    infill_pct=l_inf,
+                    supports=l_sup,
+                    shipping_method=shipping_method,
+                )
+                total_print_usd += float(q["material_usd"]) + float(q["machine_usd"])
+                total_grams += float(q["filament_grams"])
+                total_hours += float(q["print_hours"])
+                line_names.append(f"{l_qty}x {model.name}")
+                parts_list.append(
+                    {
+                        "part_id": model.model_id,
+                        "name": f"{model.name} [{l_mat}/{l_col}]",
+                        "filename": model.filename,
+                        "model_id": model.model_id,
+                        "quantity": l_qty,
+                        "role": "Single printable part",
+                    }
+                )
+
+        ship = get_shipping_price(shipping_method, total_grams)
+        shipping_usd = float(ship["price_usd"])
+        total_usd = round(total_print_usd + BASE_HANDLING_USD + shipping_usd, 2)
+        summary_name = (
+            line_names[0]
+            if len(line_names) == 1
+            else f"Procurement Order ({len(cart_items)} items: {', '.join(line_names[:2])}" + ("..." if len(line_names) > 2 else "") + ")"
+        )
+        return self._finalize_order(
+            item_type="bundle",
+            item_id=f"CART-{len(cart_items)}ITEMS",
+            item_name=summary_name[:120],
+            parts_list=parts_list,
+            material=first_mat,
+            color=first_color,
+            layer_height=first_lh,
+            infill_pct=first_infill,
+            supports=any_supports,
+            quantity=total_qty,
+            total_usd=total_usd,
+            shipping_method=ship["id"],
+            shipping_usd=shipping_usd,
+            filament_grams=round(total_grams, 1),
+            print_hours=round(total_hours, 2),
+            invoice_items=[{"description": f"Adosia {summary_name}"[:180], "amount": total_usd}],
+            machine_id=machine_id,
+            buyer_name=buyer_name,
+            shipping_address=shipping_address,
+            shipping_zip=shipping_zip,
+        )
+
+    def _finalize_order(
+        self,
+        item_type: str,
+        item_id: str,
+        item_name: str,
+        parts_list: list,
+        material: str,
+        color: str,
+        layer_height: str,
+        infill_pct: int,
+        supports: bool,
+        quantity: int,
+        total_usd: float,
+        shipping_method: str,
+        shipping_usd: float,
+        filament_grams: float,
+        print_hours: float,
+        invoice_items: list,
+        machine_id: str,
+        buyer_name: str,
+        shipping_address: str,
+        shipping_zip: str,
+    ) -> Dict[str, Any]:
         printer = self.db.get_printer(machine_id, include_secrets=True)
         if not printer:
             raise ValueError(f"Unknown printer machine_id: {machine_id}")
@@ -143,12 +330,7 @@ class SpaceFabApp:
         inv_resp = client.create_invoice(
             machine_id=machine_id,
             trade_no=trade_no,
-            items=[
-                {
-                    "description": f"Adosia {'Kit' if item_type == 'kit' else '3D Print'}: {item_name} ({material} {layer_height}mm x{quantity})",
-                    "amount": total_usd,
-                }
-            ],
+            items=invoice_items,
             currency="USD",
         )
         inv_data = inv_resp.get("data", inv_resp)
@@ -169,10 +351,10 @@ class SpaceFabApp:
             "supports": 1 if supports else 0,
             "quantity": quantity,
             "total_usd": total_usd,
-            "shipping_method": str(quote["shipping_method"]),
-            "shipping_usd": float(quote["shipping_usd"]),
-            "filament_grams": quote["filament_grams"],
-            "print_hours": quote["print_hours"],
+            "shipping_method": shipping_method,
+            "shipping_usd": shipping_usd,
+            "filament_grams": filament_grams,
+            "print_hours": print_hours,
             "machine_id": machine_id,
             "buyer_name": buyer_name,
             "shipping_address": shipping_address,
@@ -316,13 +498,17 @@ class SpaceFabApp:
         if not printer:
             raise KeyError("Printer not found.")
 
-        # Support multi-part Kit dispatch (dispatches every STL in the kit)
-        if order.get("item_type") == "kit":
+        # Support multi-part Kit AND multi-item Cart Bundle dispatch
+        if order.get("item_type") in ("kit", "bundle"):
             parts = json.loads(order.get("parts_json") or "[]")
-            stl_paths = [
-                self.catalog.get_kit_part_path(order["model_id"], p["filename"])
-                for p in parts
-            ]
+            stl_paths = []
+            for p in parts:
+                if p.get("kit_id"):
+                    stl_paths.append(self.catalog.get_kit_part_path(p["kit_id"], p["filename"]))
+                elif order.get("item_type") == "kit":
+                    stl_paths.append(self.catalog.get_kit_part_path(order["model_id"], p["filename"]))
+                else:
+                    stl_paths.append(self.catalog.get_model_path(p.get("model_id") or p["filename"]))
         else:
             stl_paths = [self.catalog.get_model_path(order["model_id"])]
 
@@ -629,6 +815,11 @@ def make_handler(app: SpaceFabApp):
                     supports = (qs.get("supports") or ["0"])[0].lower() in ("1", "true", "yes")
                     quantity = int((qs.get("quantity") or ["1"])[0])
                     shipping_method = (qs.get("shipping_method") or ["usps_ground"])[0]
+                    sort_by = (qs.get("sort") or ["featured"])[0]
+                    max_price_raw = (qs.get("max_price") or [""])[0].strip()
+                    max_hours_raw = (qs.get("max_hours") or [""])[0].strip()
+                    max_price = float(max_price_raw) if max_price_raw else None
+                    max_hours = float(max_hours_raw) if max_hours_raw else None
                     self._send_json(
                         200,
                         app.catalog.search_catalog(
@@ -641,6 +832,9 @@ def make_handler(app: SpaceFabApp):
                             supports=supports,
                             quantity=quantity,
                             shipping_method=shipping_method,
+                            max_price=max_price,
+                            max_hours=max_hours,
+                            sort_by=sort_by,
                         ),
                     )
                     return

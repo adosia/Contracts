@@ -3,46 +3,102 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Adosia Space Fab — On-Demand 3D Manufacturing</title>
+  <title>Adosia Space Fab — 3D Design Search &amp; Procurement Marketplace</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand-wrap">
+    <div class="brand-wrap" style="cursor:pointer" id="brandHome">
       <div class="brand-mark">A</div>
       <div>
         <div class="brand-title">Adosia Space Fab</div>
-        <div class="brand-sub">USD Checkout via riverArk &middot; ADA-Bonded Fulfillment Network</div>
+        <div class="brand-sub">Design Search &amp; On-Demand Procurement &middot; riverArk USD + Cardano ADA Bonds</div>
       </div>
     </div>
 
-    <nav class="nav-pills">
-      <button class="tab-btn active" data-tab="studio">Print Studio</button>
+    <nav class="nav-pills" id="buyerNav">
+      <button class="tab-btn active" data-tab="marketplace">Marketplace</button>
+      <button class="tab-btn" data-tab="studio">3D Print Studio</button>
+    </nav>
+
+    <nav class="nav-pills" id="operatorNav" style="display:none">
       <button class="tab-btn" data-tab="orders">Fulfillment &amp; Shipping</button>
       <button class="tab-btn" data-tab="fleet">Printer Fleet &amp; ADA Bonds</button>
     </nav>
 
     <div class="header-meta">
       <span id="slicerBadge" class="badge orange"><span class="dot"></span> Slicer Ready</span>
-      <span class="badge green"><span class="dot"></span> Strike USD &middot; Zero-MTL</span>
+      <button id="btnOpenCart" class="cart-trigger" type="button">
+        Cart <span id="cartBadgeCount" class="cart-count num">0</span>
+      </button>
+      <button id="btnModeToggle" class="btn btn-secondary btn-sm" type="button">Operator Portal</button>
     </div>
   </header>
 
   <div id="toast" class="toast"></div>
 
   <main>
-    <!-- TAB 1: PRINT STUDIO & CHECKOUT -->
-    <section id="tab-studio" class="tab-panel active">
-      <div class="catalog-bar">
+    <!-- ================================================================
+         TAB 1: DESIGN SEARCH & PROCUREMENT MARKETPLACE (DEFAULT HOME)
+         ================================================================ -->
+    <section id="tab-marketplace" class="tab-panel active">
+      <div class="market-hero">
+        <div>
+          <h2>AI-to-Atoms 3D Procurement Marketplace</h2>
+          <p>Browse multi-part preparedness kits &amp; functional 3D designs. Pay in USD with Cash App or Strike via <strong>riverArk</strong> &mdash; fulfilled by <strong>ADA-bonded</strong> local 3D printer operators.</p>
+          <div class="hero-stats">
+            <span id="heroCatalogStat" class="badge orange"><span class="dot"></span> Loading catalog...</span>
+            <span id="heroFleetStat" class="badge blue"><span class="dot"></span> Loading bonded printers...</span>
+            <span class="badge green"><span class="dot"></span> Zero-MTL Buyer Protection</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btnHeroUpload" class="btn btn-secondary" type="button">+ Upload Custom .STL</button>
+          <button id="btnHeroStudio" class="btn btn-cta" style="width:auto" type="button">Open 3D Print Studio</button>
+        </div>
+      </div>
+
+      <div class="filter-toolbar">
         <div class="search-wrap">
           <span class="search-icon">&#128269;</span>
-          <input id="catalogSearch" type="text" placeholder="Search doomsday kits, waterproof, battery, whistle, parts..." />
+          <input id="marketSearch" type="text" placeholder="Search doomsday kits, waterproof capsule, battery vault, whistle, parts..." />
         </div>
-        <div id="categoryChips" class="cat-chips"></div>
+        <select id="marketSort" class="filter-select">
+          <option value="featured">Sort: Featured Kits First</option>
+          <option value="price_asc">Price: Low to High</option>
+          <option value="price_desc">Price: High to Low</option>
+          <option value="fastest">Fastest Print Time</option>
+          <option value="name">Name: A &rarr; Z</option>
+        </select>
+        <select id="marketMaxPrice" class="filter-select">
+          <option value="">Any Budget</option>
+          <option value="18">Under $18 USD</option>
+          <option value="25">Under $25 USD</option>
+          <option value="40">Under $40 USD</option>
+        </select>
+        <select id="marketMaxHours" class="filter-select">
+          <option value="">Any Print Time</option>
+          <option value="3">Quick Print (&le; 3 hrs)</option>
+          <option value="6">Same-Day (&le; 6 hrs)</option>
+        </select>
+      </div>
+
+      <div id="marketCategoryChips" class="cat-chips"></div>
+
+      <div id="marketGrid" class="market-grid"></div>
+    </section>
+
+    <!-- ================================================================
+         TAB 2: 3D PRINT STUDIO & PART CONFIGURATOR
+         ================================================================ -->
+    <section id="tab-studio" class="tab-panel">
+      <div class="studio-crumb">
+        <button id="btnBackToMarket" class="btn btn-secondary btn-sm" type="button">&larr; Back to Marketplace</button>
+        <div style="font-size:0.8rem;color:var(--text-3)">Configure filament, slicer profile &amp; inspect every STL part in hardware WebGL</div>
       </div>
 
       <div class="studio-grid">
-        <!-- Left: 3D Print Bed Studio -->
+        <!-- Left: WebGL 3D Print Bed Studio -->
         <div class="studio-stage">
           <div class="stage-toolbar">
             <div class="stage-title-group">
@@ -79,17 +135,17 @@
         <!-- Right: Precision Print & Shipping Configurator -->
         <aside class="config-panel">
           <div>
-            <div class="section-label"><span>Material</span><span id="matLabel" class="val">PLA Matte</span></div>
+            <div class="section-label"><span>Material</span><span id="matLabel" class="val">PETG Tough</span></div>
             <div id="materialSeg" class="seg-group">
-              <button class="seg-btn active" data-mat="PLA" type="button">PLA</button>
-              <button class="seg-btn" data-mat="PETG" type="button">PETG</button>
+              <button class="seg-btn" data-mat="PLA" type="button">PLA</button>
+              <button class="seg-btn active" data-mat="PETG" type="button">PETG</button>
               <button class="seg-btn" data-mat="ABS" type="button">ABS</button>
               <button class="seg-btn" data-mat="TPU" type="button">TPU</button>
             </div>
           </div>
 
           <div>
-            <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Obsidian Black</span></div>
+            <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Signal Orange</span></div>
             <div id="swatchRow" class="swatch-row"></div>
           </div>
 
@@ -127,14 +183,21 @@
 
           <div id="priceSummary" class="price-summary"></div>
 
-          <button id="checkoutBtn" class="btn btn-cta" type="button">
-            Pay Non-Refundable USD via riverArk
-          </button>
+          <div style="display:grid;gap:8px">
+            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
+              + Add Configured Item to Procurement Cart
+            </button>
+            <button id="checkoutBtn" class="btn btn-cta" type="button">
+              Instant Buy with riverArk USD
+            </button>
+          </div>
         </aside>
       </div>
     </section>
 
-    <!-- TAB 2: FULFILLMENT & SHIPPING -->
+    <!-- ================================================================
+         TAB 3 (OPERATOR PORTAL): FULFILLMENT & SHIPPING
+         ================================================================ -->
     <section id="tab-orders" class="tab-panel">
       <div class="ops-grid">
         <div class="panel">
@@ -162,7 +225,9 @@
       </div>
     </section>
 
-    <!-- TAB 3: PRINTER FLEET & HARDWARE HOOKUP -->
+    <!-- ================================================================
+         TAB 4 (OPERATOR PORTAL): PRINTER FLEET & ADA BONDS
+         ================================================================ -->
     <section id="tab-fleet" class="tab-panel">
       <div class="ops-grid">
         <div style="display:flex;flex-direction:column;gap:20px">
@@ -299,6 +364,43 @@
       </div>
     </section>
   </main>
+
+  <!-- SLIDE-OVER MULTI-ITEM PROCUREMENT CART DRAWER -->
+  <div id="cartDrawerBackdrop" class="drawer-backdrop">
+    <aside class="cart-drawer">
+      <div class="drawer-head">
+        <h2>Procurement Cart (BOM)</h2>
+        <button id="btnCloseCart" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <div class="drawer-body">
+        <div id="cartItemsList"></div>
+        <div id="cartConfigSection" style="display:none;flex-direction:column;gap:12px">
+          <div>
+            <div class="section-label"><span>Combined Box Shipping</span><span id="cartWeightLbl" class="val num"></span></div>
+            <select id="cartShipSelect">
+              <option value="usps_ground">USPS Ground Advantage (3–5d)</option>
+              <option value="usps_priority">USPS Priority Mail (2–3d)</option>
+              <option value="ups_ground">UPS Ground (2–4d)</option>
+              <option value="local_pickup">Local Maker Pickup (Free)</option>
+            </select>
+          </div>
+          <div>
+            <div class="section-label"><span>Fulfillment Printer (ADA-Bonded)</span></div>
+            <select id="cartPrinterSelect"></select>
+          </div>
+          <div class="field-grid">
+            <input id="cartBuyerName" type="text" placeholder="Full Name" />
+            <input id="cartShippingZip" type="text" placeholder="ZIP Code" />
+            <input id="cartShippingAddress" class="field-full" type="text" placeholder="Street Address, City, State" />
+          </div>
+        </div>
+      </div>
+      <div class="drawer-foot">
+        <div id="cartSummaryBox" class="price-summary" style="margin-bottom:10px"></div>
+        <button id="btnCartCheckout" class="btn btn-cta" type="button">Checkout Cart with riverArk USD</button>
+      </div>
+    </aside>
+  </div>
 
   <!-- STRIPE-GRADE RIVERARK CHECKOUT SHEET -->
   <div id="checkoutModal" class="modal-backdrop">

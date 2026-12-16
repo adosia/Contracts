@@ -303,8 +303,8 @@
 
   function STLViewer(canvas) {
     this.canvas = canvas;
-    this.gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true }) ||
-              canvas.getContext('experimental-webgl', { antialias: true, alpha: false, depth: true });
+    this.gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true }) ||
+              canvas.getContext('experimental-webgl', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true });
     this.colorRgb = hexToRgb01('#f97316');
     this.wireframe = false;
     this.spinning = true;
@@ -547,6 +547,33 @@
       );
       gl.uniform1f(gl.getUniformLocation(this.meshProg, 'uAlpha'), 1.0);
       gl.drawArrays(gl.TRIANGLES, 0, this.meshInfo.vertexCount);
+    }
+  };
+
+  // Shared offscreen WebGL renderer for instant 3D Marketplace Card thumbnails
+  var _thumbViewer = null;
+  STLViewer.renderThumbnail = function (buffers, hexColor) {
+    try {
+      if (!_thumbViewer) {
+        var offCanvas = document.createElement('canvas');
+        offCanvas.width = 480;
+        offCanvas.height = 320;
+        // Override getBoundingClientRect so render() uses exact offscreen size
+        offCanvas.getBoundingClientRect = function () { return { width: 480, height: 320 }; };
+        _thumbViewer = new STLViewer(offCanvas);
+        _thumbViewer.setSpinning(false);
+        // Need preserveDrawingBuffer? Call toDataURL synchronously right after render()!
+      }
+      _thumbViewer.colorRgb = hexToRgb01(hexColor || '#f97316');
+      var info = buildMeshBuffers(buffers.map(parseRawSTL));
+      _thumbViewer._uploadMesh(info);
+      _thumbViewer.yaw = 0.72;
+      _thumbViewer.pitch = 0.50;
+      _thumbViewer.zoom = 1.08;
+      _thumbViewer.render();
+      return _thumbViewer.canvas.toDataURL('image/png');
+    } catch (_) {
+      return '';
     }
   };
 
