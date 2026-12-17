@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -283,6 +284,7 @@ class SpaceFabDB:
                     "price_multiplier": "REAL NOT NULL DEFAULT 1.0",
                     "turnaround_hours": "INTEGER NOT NULL DEFAULT 48",
                     "postal_code": "TEXT NOT NULL DEFAULT ''",
+                    "onchain_synced_at": "INTEGER NOT NULL DEFAULT 0",
                 },
             )
             self._ensure_columns(
@@ -443,6 +445,7 @@ class SpaceFabDB:
         row: sqlite3.Row,
         active_unshipped_usd: float,
         active_queue_hours: float = 0.0,
+        active_committed_royalty_ada: float = 0.0,
     ) -> Dict[str, Any]:
         d = dict(row)
         cap = compute_order_cap_usd(
@@ -477,6 +480,12 @@ class SpaceFabDB:
             rw_addr = f"addr1q9{d['operator_pkh'][:48]}royalty"
         d["royalty_wallet_address"] = rw_addr
         d["royalty_wallet_ada"] = round(float(d.get("royalty_wallet_ada", 125.0)), 2)
+        committed_roy = round(float(active_committed_royalty_ada or 0.0), 2)
+        d["committed_royalty_ada"] = committed_roy
+        d["available_royalty_ada"] = round(max(0.0, d["royalty_wallet_ada"] - committed_roy), 2)
+        onchain_ts = int(d.get("onchain_synced_at") or 0)
+        d["onchain_synced_at"] = onchain_ts
+        d["onchain_verified"] = onchain_ts > 0
         d["moonpay_topup_url"] = moonpay_ada_topup_url(rw_addr, default_usd=50)
         d["supported_materials"] = normalize_supported_materials(
             d.get("supported_materials_json"), allow_default=True
@@ -490,7 +499,10 @@ class SpaceFabDB:
     def _active_queue_stats(self, conn: sqlite3.Connection, machine_id: str) -> tuple:
         row = conn.execute(
             """
-            SELECT COALESCE(SUM(total_usd), 0.0), COALESCE(SUM(print_hours), 0.0)
+            SELECT
+                COALESCE(SUM(total_usd), 0.0),
+                COALESCE(SUM(print_hours), 0.0),
+                COALESCE(SUM(COALESCE(royalty_ada, 0.0) + COALESCE(oracle_fee_ada, 0.5) + 0.30), 0.0)
             FROM orders
             WHERE machine_id = ?
               AND payment_status = 'paid'
@@ -498,10 +510,10 @@ class SpaceFabDB:
             """,
             (machine_id,),
         ).fetchone()
-        return float(row[0] or 0.0), float(row[1] or 0.0)
+        return float(row[0] or 0.0), float(row[1] or 0.0), float(row[2] or 0.0)
 
     def _active_unshipped_usd(self, conn: sqlite3.Connection, machine_id: str) -> float:
-        usd, _ = self._active_queue_stats(conn, machine_id)
+        usd, _, _ = self._active_queue_stats(conn, machine_id)
         return usd
 
     def list_printers(self) -> List[Dict[str, Any]]:
@@ -511,8 +523,8 @@ class SpaceFabDB:
             ).fetchall()
             out = []
             for r in rows:
-                usd, hrs = self._active_queue_stats(conn, r["machine_id"])
-                out.append(self._enrich_printer(r, usd, hrs))
+                usd, hrs, roy_ada = self._active_queue_stats(conn, r["machine_id"])
+                out.append(self._enrich_printer(r, usd, hrs, roy_ada))
             return out
 
     def get_printer(self, machine_id: str, include_secrets: bool = False) -> Optional[Dict[str, Any]]:
@@ -522,8 +534,8 @@ class SpaceFabDB:
             ).fetchone()
             if not row:
                 return None
-            unshipped, q_hrs = self._active_queue_stats(conn, machine_id)
-            enriched = self._enrich_printer(row, unshipped, q_hrs)
+            unshipped, q_hrs, roy_ada = self._active_queue_stats(conn, machine_id)
+            enriched = self._enrich_printer(row, unshipped, q_hrs, roy_ada)
             if include_secrets:
                 enriched["riverark_api_key"] = row["riverark_api_key"]
                 enriched["printer_api_key"] = row["printer_api_key"]
@@ -736,8 +748,10 @@ class SpaceFabDB:
         shipping_usd: float = 0.0,
         print_hours: float = 2.0,
         sort_strategy: str = "best_value",
+        required_royalty_ada: float = 0.0,
+        require_onchain: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
-        """Rank Active eligible printers by Price/Cost + Delivery Time, enforcing dynamic bond-risk coverage.
+        """Rank Active eligible printers by Price/Cost + Delivery Time, enforcing bond AND Wallet B royalty solvency.
 
         Cheaper bids (price_multiplier < 1.0) and tighter turnaround SLAs (24h) score higher
         on price and delivery speed, while carrying higher ADA bond slash multipliers so
@@ -747,13 +761,27 @@ class SpaceFabDB:
         strat = str(sort_strategy or "best_value").strip().lower()
         if strat not in ("best_value", "cheapest", "fastest"):
             strat = "best_value"
+        must_verify_onchain = (
+            os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes")
+            if require_onchain is None
+            else bool(require_onchain)
+        )
+        needed_royalty_ada = round(max(0.0, float(required_royalty_ada or 0.0)) + 0.50 + 0.30, 2)
 
         eligible: List[Dict[str, Any]] = []
         for p in self.list_printers():
             if p["status"] != "Active":
                 continue
+            if must_verify_onchain and not p.get("onchain_verified"):
+                continue
             p_mats = set(p.get("supported_materials") or ALL_MATERIALS)
             if req_set and not req_set.issubset(p_mats):
+                continue
+
+            # Pre-job Royalty & Gas Wallet B solvency check: operator must hold enough unlocked
+            # ADA in Wallet B to cover committed + new designer royalties, oracle fee, and tx gas!
+            avail_royalty_ada = float(p.get("available_royalty_ada") or 0.0)
+            if required_royalty_ada > 0 and avail_royalty_ada < needed_royalty_ada:
                 continue
 
             pm = float(p.get("price_multiplier") or 1.0)
@@ -800,6 +828,8 @@ class SpaceFabDB:
                 "est_delivery_days": est_deliv_days,
                 "slash_multiplier": slash_mult,
                 "required_bond_usd": required_bond_usd,
+                "required_royalty_ada": needed_royalty_ada,
+                "available_royalty_ada": avail_royalty_ada,
                 "value_score": value_score,
             }
             eligible.append(enriched)
@@ -1207,6 +1237,84 @@ class SpaceFabDB:
             )
         return {"order": self.get_order(order_id)}
 
+    def apply_royalty_slash_attestation(
+        self,
+        machine_id: str,
+        order_id: str,
+        attestation: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Slash an operator's locked ADA bond when they ship without settling designer royalties on-chain.
+
+        Uses the exact Plutus V3 SlashToReprintBounty validator with backup_operator_pkh = designer_pkh:
+        pays 1.5x unpaid royalty directly to the cheated designer + 0.5x penalty to Cardano Treasury.
+        """
+        now = int(time.time())
+        req_bounty = int(attestation["bounty_lovelace"])
+        req_treasury = int(attestation["treasury_lovelace"])
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT bond_lovelace, status FROM printers WHERE machine_id = ?",
+                (machine_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            old_bond = int(row["bond_lovelace"])
+            actual_bounty = min(req_bounty, old_bond)
+            actual_treasury = min(req_treasury, old_bond - actual_bounty)
+            remaining = old_bond - actual_bounty - actual_treasury
+            new_status = (
+                "Inactive"
+                if remaining < int(MIN_BOND_ADA * LOVELACE_PER_ADA)
+                else row["status"]
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET bond_lovelace = ?,
+                    jobs_missed = jobs_missed + 1,
+                    attestation_nonce = ?,
+                    last_attestation_hash = ?,
+                    status = ?
+                WHERE machine_id = ?
+                """,
+                (
+                    remaining,
+                    int(attestation["nonce"]),
+                    str(attestation["order_hash"]),
+                    new_status,
+                    machine_id,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE orders
+                SET defect_status = 'royalty_slashed_from_bond'
+                WHERE order_id = ?
+                """,
+                (order_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO attestations (machine_id, order_id, kind, nonce, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    machine_id,
+                    order_id,
+                    "SlashUnpaidRoyalty",
+                    int(attestation["nonce"]),
+                    json.dumps(attestation),
+                    now,
+                ),
+            )
+        return {
+            "order": self.get_order(order_id),
+            "printer": self.get_printer(machine_id),
+            "attestation": attestation,
+            "designer_payout_ada": round(actual_bounty / LOVELACE_PER_ADA, 2),
+            "treasury_ada": round(actual_treasury / LOVELACE_PER_ADA, 2),
+        }
+
     def sync_onchain_printer_datum(self, datum: Dict[str, Any]) -> Dict[str, Any]:
         """Update or insert a printer's bond & CIP-68 reputation from decoded Cardano CBOR."""
         machine_id = str(datum["machine_id"]).strip().upper()
@@ -1227,7 +1335,7 @@ class SpaceFabDB:
                     SET operator_pkh = ?, region_code = ?, cip68_asset_id = ?,
                         bond_lovelace = ?, jobs_completed = ?, jobs_missed = ?,
                         attestation_nonce = ?, last_attestation_hash = ?,
-                        status = ?, cooldown_unlock_at = ?
+                        status = ?, cooldown_unlock_at = ?, onchain_synced_at = ?
                     WHERE machine_id = ?
                     """,
                     (
@@ -1241,6 +1349,7 @@ class SpaceFabDB:
                         datum.get("last_attestation_hash", ""),
                         datum["status"],
                         unlock_sec,
+                        now,
                         machine_id,
                     ),
                 )
@@ -1251,8 +1360,9 @@ class SpaceFabDB:
                         machine_id, display_name, region_code, operator_pkh,
                         stake_key_hash, cip68_asset_id, bond_lovelace,
                         jobs_completed, jobs_missed, attestation_nonce,
-                        last_attestation_hash, status, cooldown_unlock_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        last_attestation_hash, status, cooldown_unlock_at,
+                        onchain_synced_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -1268,6 +1378,7 @@ class SpaceFabDB:
                         datum.get("last_attestation_hash", ""),
                         datum["status"],
                         unlock_sec,
+                        now,
                         now,
                     ),
                 )
@@ -1651,6 +1762,8 @@ class SpaceFabDB:
         order = self.get_order(order_id)
         if not order:
             raise KeyError(f"Order not found: {order_id}")
+        if order.get("payment_status") != "paid":
+            raise ValueError("Only paid orders can open a dispute.")
         clean_kind = (kind or "print_defect").strip().lower()
         if clean_kind not in ("not_received", "print_defect", "design_defect", "transit_damage"):
             raise ValueError("kind must be not_received, print_defect, design_defect, or transit_damage.")
@@ -1995,8 +2108,8 @@ class SpaceFabDB:
                 ).fetchall()
             out = []
             for r in rows:
-                usd, hrs = self._active_queue_stats(conn, r["machine_id"])
-                out.append(self._enrich_printer(r, usd, hrs))
+                usd, hrs, roy_ada = self._active_queue_stats(conn, r["machine_id"])
+                out.append(self._enrich_printer(r, usd, hrs, roy_ada))
             return out
 
     def list_orders_for_operator(
@@ -2029,7 +2142,10 @@ class SpaceFabDB:
     # ------------------------------------------------------------------
 
     def list_open_pool_orders(self) -> List[Dict[str, Any]]:
-        """List all open jobs waiting in the Uber-style operator dispatch pool, sorted by payout & urgency."""
+        """List all open jobs waiting in the Uber-style operator dispatch pool, sorted by payout & urgency.
+
+        Buyer street address and full name are redacted until an operator claims the job.
+        """
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
@@ -2038,7 +2154,15 @@ class SpaceFabDB:
                 ORDER BY turnaround_hours ASC, total_usd DESC, created_at ASC
                 """
             ).fetchall()
-            return [dict(r) for r in rows]
+            sanitized: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                raw_zip = str(d.get("shipping_zip") or "").strip()
+                d["buyer_name"] = "Verified Buyer"
+                d["shipping_address"] = ""
+                d["shipping_zip"] = f"{raw_zip[:3]}**" if len(raw_zip) >= 3 else ""
+                sanitized.append(d)
+            return sanitized
 
     def release_order_to_pool(self, order_id: str, released_by_machine_id: str = "") -> Dict[str, Any]:
         """Allow an operator who cannot print a queued job to release it cleanly to the Uber Open Pool."""

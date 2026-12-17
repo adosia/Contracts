@@ -7,7 +7,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY spacefab/ ./spacefab/
 
-RUN mkdir -p /app/data /app/models
+RUN useradd --system --uid 10001 --create-home spacefab \
+  && mkdir -p /app/data /app/models \
+  && chown -R spacefab:spacefab /app
+
+USER spacefab
 
 EXPOSE 8787
 

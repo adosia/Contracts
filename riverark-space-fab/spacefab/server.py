@@ -5,17 +5,21 @@ from __future__ import annotations
 import base64
 import html
 import io
+import ipaddress
 import json
 import mimetypes
 import os
 import re
+import socket
+import threading
 import time
 import uuid
 import zipfile
+from collections import defaultdict, deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from .auth import AuthManager, OAUTH_STATE_COOKIE_NAME
@@ -54,6 +58,79 @@ MAX_ROYALTY_OUTPUTS_PER_TX = 20
 
 STATIC_DIR = Path(__file__).parent / "static"
 SHIP_DEADLINE_SECONDS = 72 * 3600  # 72 hours to hand off to carrier
+MAX_JSON_BYTES = 16 * 1024 * 1024   # 16 MB max JSON payload (supports multi-part kit uploads)
+MAX_STL_BYTES = 25 * 1024 * 1024    # 25 MB max raw STL upload
+MAX_ICON_BYTES = 1 * 1024 * 1024    # 1 MB max corner badge icon upload
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when an HTTP request body exceeds the endpoint byte limit."""
+
+
+class RateLimiter:
+    """Thread-safe in-memory per-IP sliding-window rate limiter."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._hits: Dict[Tuple[str, str], deque] = defaultdict(deque)
+
+    def check(self, bucket: str, client_ip: str, max_requests: int, window_seconds: int = 60) -> Tuple[bool, int]:
+        if max_requests <= 0:
+            return True, 0
+        now = time.monotonic()
+        cutoff = now - float(window_seconds)
+        key = (bucket, client_ip or "unknown")
+        with self._lock:
+            q = self._hits[key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= max_requests:
+                retry_after = max(1, int(window_seconds - (now - q[0])))
+                return False, retry_after
+            q.append(now)
+            return True, 0
+
+
+def validate_outbound_url(raw_url: str, *, allow_private_lan: bool = True, allow_bare_ip: bool = False) -> str:
+    """SSRF guard for operator-configured URLs (OctoPrint, Moonraker, Bambu LAN, Kupo, riverArk).
+
+    Always blocks non-HTTP(S) schemes and cloud metadata / link-local ranges (169.254.0.0/16, fe80::/10).
+    When ADOSIA_BLOCK_PRIVATE_NET=1 or allow_private_lan=False, also blocks loopback & RFC1918 LAN IPs.
+    """
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if allow_bare_ip and "://" not in url:
+        host = url.split(":", 1)[0].strip("[]")
+    else:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("Outbound endpoint must use http:// or https://.")
+        host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("Outbound endpoint hostname is required.")
+
+    block_private = (
+        os.environ.get("ADOSIA_BLOCK_PRIVATE_NET", "").strip().lower() in ("1", "true", "yes")
+    ) or (not allow_private_lan)
+
+    ips = []
+    try:
+        ips.append(ipaddress.ip_address(host))
+    except ValueError:
+        try:
+            for info in socket.getaddrinfo(host, None):
+                addr_str = info[4][0].split("%", 1)[0]
+                ips.append(ipaddress.ip_address(addr_str))
+        except Exception as exc:
+            raise ValueError(f"Could not resolve endpoint host '{host}': {exc}") from exc
+
+    for ip in ips:
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise ValueError(f"Blocked unsafe outbound target IP ({ip}). Cloud metadata and link-local addresses are forbidden.")
+        if block_private and (ip.is_private or ip.is_loopback or ip.is_reserved):
+            raise ValueError(f"Blocked private/loopback outbound target ({ip}) in production network mode.")
+    return url
 
 
 def build_cardano_royalty_plan(line_royalties: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -147,6 +224,7 @@ class SpaceFabApp:
         self.catalog = ModelCatalog(self.models_dir)
         self.db = SpaceFabDB(self.data_dir / "spacefab.sqlite3", ada_usd=ada_usd)
         self.auth = AuthManager(self.data_dir)
+        self.rate_limiter = RateLimiter()
         self.oracle = Ed25519ShippingOracle.load_or_create(self.data_dir / "oracle.ed25519.hex")
         self.sandbox_riverark = SandboxRiverArkClient(expiry_seconds=90)
 
@@ -466,6 +544,7 @@ class SpaceFabApp:
             if p:
                 return [{"printer": p, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
 
+        all_royalty_ada = round(sum(float(x.get("royalty_ada") or 0.0) for x in priced_lines), 2)
         single_eligible = self.db.filter_eligible_printers(
             all_mats,
             min_cap_usd=grand_total,
@@ -475,6 +554,7 @@ class SpaceFabApp:
             shipping_usd=ship_usd,
             print_hours=total_hours,
             sort_strategy=sort_strategy,
+            required_royalty_ada=all_royalty_ada,
         )
         if single_eligible:
             return [{"printer": single_eligible[0], "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
@@ -593,6 +673,7 @@ class SpaceFabApp:
             shipping_usd=ship_usd,
             print_hours=total_hours,
             sort_strategy=sort_strategy,
+            required_royalty_ada=royalty_plan["total_royalty_ada"],
         )
 
         shipment_plan: List[Dict[str, Any]] = []
@@ -868,11 +949,12 @@ class SpaceFabApp:
                 shipping_usd=shipping_usd,
                 print_hours=print_hours,
                 sort_strategy=sort_strategy,
+                required_royalty_ada=float(rplan["total_royalty_ada"]),
             )
             if not eligible:
                 raise ValueError(
                     f"No active ADA-bonded printer currently supports {', '.join(req_mats)} "
-                    f"with ${total_usd:.2f} available bond capacity."
+                    f"with ${total_usd:.2f} available bond capacity and sufficient Wallet B royalty ADA."
                 )
             machine_id = str(eligible[0]["machine_id"])
             printer = self.db.get_printer(machine_id, include_secrets=True)
@@ -884,12 +966,29 @@ class SpaceFabApp:
             raise ValueError(f"Unknown printer machine_id: {machine_id}")
         if printer["status"] != "Active":
             raise ValueError(f"Printer {machine_id} is currently {printer['status']} and not accepting orders.")
+        if (
+            os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes")
+            and not printer.get("onchain_verified")
+        ):
+            raise ValueError(
+                f"Printer {machine_id} does not have a verified on-chain Cardano ADA bond UTxO synced via Koios/Kupo."
+            )
         supported = set(printer.get("supported_materials") or [])
         missing_mats = [m for m in req_mats if m not in supported]
         if missing_mats:
             raise ValueError(
                 f"Printer {machine_id} only supports {', '.join(printer.get('supported_materials') or [])} "
                 f"and cannot print {', '.join(missing_mats)}. Choose a compatible printer or use Auto-Match."
+            )
+
+        # Validate operator's unlocked Wallet B ADA covers designer royalties + oracle fee + tx gas
+        req_roy_ada = round(max(0.0, float(rplan["total_royalty_ada"])) + DEFAULT_ORACLE_FEE_ADA + 0.30, 2)
+        avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
+        if float(rplan["total_royalty_ada"]) > 0 and avail_roy_ada < req_roy_ada:
+            raise ValueError(
+                f"Printer {machine_id} only has {avail_roy_ada:.2f} available ADA in Wallet B, "
+                f"but this job requires {req_roy_ada:.2f} ADA for designer royalties, oracle fee, and Cardano tx gas. "
+                "Top up Wallet B or choose another bonded printer."
             )
 
         pm = float(printer.get("price_multiplier") or 1.0)
@@ -1433,10 +1532,26 @@ class SpaceFabApp:
             raise KeyError(f"Printer not found: {mid}")
         if printer["status"] != "Active":
             raise ValueError(f"Printer {mid} is {printer['status']} and cannot claim open jobs.")
+        if (
+            os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes")
+            and not printer.get("onchain_verified")
+        ):
+            raise ValueError(
+                f"Printer {mid} does not have a verified on-chain Cardano ADA bond UTxO synced via Koios/Kupo."
+            )
 
         order_mat = str(order.get("material") or "PETG").upper()
         if order_mat not in set(printer.get("supported_materials") or []):
             raise ValueError(f"Printer {mid} does not support {order_mat}.")
+
+        order_roy_ada = round(max(0.0, float(order.get("royalty_ada") or 0.0)), 2)
+        needed_roy_ada = round(order_roy_ada + DEFAULT_ORACLE_FEE_ADA + 0.30, 2)
+        avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
+        if order_roy_ada > 0 and avail_roy_ada < needed_roy_ada:
+            raise ValueError(
+                f"Printer {mid} only has {avail_roy_ada:.2f} available ADA in Wallet B, "
+                f"but claiming this job requires {needed_roy_ada:.2f} ADA for designer royalties, oracle fee, and gas."
+            )
 
         pm = float(printer.get("price_multiplier") or 1.0)
         ta_hours = int(printer.get("turnaround_hours") or 48)
@@ -1609,6 +1724,48 @@ class SpaceFabApp:
             res["dispatch"] = dispatched["dispatch"]
         return res
 
+    def slash_unpaid_royalty(self, order_id: str) -> Dict[str, Any]:
+        """Enforce designer royalty payout from the operator's locked Plutus V3 ADA Bond UTxO.
+
+        If an operator prints/ships an order but refuses to broadcast RecordShipmentWithRoyalty
+        (or drains Wallet B), the oracle signs SlashToReprintBounty targeting designer_pkh:
+        pays 1.5x the unpaid royalty directly to the designer from the locked bond + 0.5x to Cardano Treasury.
+        """
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Only paid orders can trigger a royalty bond slash.")
+        royalty_ada = round(float(order.get("royalty_ada") or 0.0), 2)
+        if royalty_ada <= 0.0:
+            raise ValueError("This order has 0 ADA designer royalty due.")
+        printer = self.db.get_printer(order["machine_id"])
+        if not printer:
+            raise KeyError("Printer not found.")
+        designer_pkh = str(order.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH).strip()
+        if len(designer_pkh) != 56:
+            designer_pkh = DEFAULT_RA_DESIGNER_PKH
+        if designer_pkh == str(printer.get("operator_pkh") or "").strip():
+            raise ValueError("Operator and designer share the same PKH; self-slash is not applicable.")
+
+        designer_payout_ada = max(2.0, round(royalty_ada * 1.5, 2))
+        treasury_ada = max(1.0, round(royalty_ada * 0.5, 2))
+        next_nonce = int(printer["attestation_nonce"]) + 1
+        order_hash = hash32(f"{order_id}|UNPAID_ROYALTY|{designer_pkh}|{royalty_ada:.2f}")
+        attestation = self.oracle.sign_reprint_bounty(
+            machine_id=printer["machine_id"],
+            nonce=next_nonce,
+            bounty_lovelace=int(round(designer_payout_ada * LOVELACE_PER_ADA)),
+            treasury_lovelace=int(round(treasury_ada * LOVELACE_PER_ADA)),
+            backup_operator_pkh_hex=designer_pkh,
+            order_hash=order_hash,
+        )
+        return self.db.apply_royalty_slash_attestation(
+            machine_id=printer["machine_id"],
+            order_id=order_id,
+            attestation=attestation,
+        )
+
     def self_refund_order(self, order_id: str, refund_reference: str) -> Dict[str, Any]:
         """Honest escape hatch: operator refunds buyer directly from their own Strike account
         before the deadline to avoid a 2x ADA bond slash."""
@@ -1761,9 +1918,51 @@ def make_handler(app: SpaceFabApp):
                 return False
             return True
 
+        def _send_security_headers(self, extra_csp: Optional[str] = None) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+            if extra_csp:
+                self.send_header("Content-Security-Policy", extra_csp)
+
+        def _client_ip(self) -> str:
+            xff = (self.headers.get("X-Forwarded-For") or "").strip()
+            if xff:
+                return xff.split(",", 1)[0].strip()
+            return str(self.client_address[0] if self.client_address else "unknown")
+
+        def _check_rate_limit(self, bucket: str, default_limit: int) -> bool:
+            env_name = f"ADOSIA_RATE_LIMIT_{bucket.upper()}"
+            raw_lim = os.environ.get(env_name, "").strip()
+            limit = int(raw_lim) if raw_lim.isdigit() else default_limit
+            ok, retry = app.rate_limiter.check(bucket, self._client_ip(), max_requests=limit, window_seconds=60)
+            if not ok:
+                self._send_json(
+                    429,
+                    {"error": f"Too many requests. Please retry in {retry} seconds."},
+                    extra_headers=[("Retry-After", str(retry))],
+                )
+                return False
+            return True
+
+        def _check_csrf_origin(self) -> bool:
+            # Defense-in-depth alongside SameSite=Lax: verify Origin matches Host on cookie-auth POSTs
+            cookie_hdr = self.headers.get("Cookie") or ""
+            origin_hdr = (self.headers.get("Origin") or "").strip()
+            if not origin_hdr or "adosia_session=" not in cookie_hdr:
+                return True
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            origin_host = (urlparse(origin_hdr).netloc or "").strip().lower()
+            if host_hdr and origin_host and origin_host != host_hdr:
+                self._send_json(403, {"error": "Cross-origin POST blocked by CSRF protection."})
+                return False
+            return True
+
         def _send_html(self, code: int, body: str) -> None:
             raw = body.encode("utf-8")
             self.send_response(code)
+            self._send_security_headers()
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
@@ -1778,6 +1977,7 @@ def make_handler(app: SpaceFabApp):
         ) -> None:
             raw = json.dumps(data).encode("utf-8")
             self.send_response(code)
+            self._send_security_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
@@ -1792,16 +1992,30 @@ def make_handler(app: SpaceFabApp):
             extra_headers: Optional[List[tuple]] = None,
         ) -> None:
             self.send_response(302)
+            self._send_security_headers()
             self.send_header("Location", location)
             self.send_header("Cache-Control", "no-store")
             for k, v in (extra_headers or []):
                 self.send_header(k, v)
             self.end_headers()
 
-        def _read_json(self) -> Dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+        def _read_body(self, max_bytes: int) -> bytes:
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+            if length < 0:
+                raise ValueError("Invalid negative Content-Length.")
+            if length > max_bytes:
+                raise PayloadTooLargeError(
+                    f"Request body ({length} bytes) exceeds maximum allowed size ({max_bytes} bytes)."
+                )
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _read_json(self, max_bytes: int = MAX_JSON_BYTES) -> Dict[str, Any]:
+            raw = self._read_body(max_bytes)
+            return json.loads(raw.decode("utf-8")) if raw else {}
 
         def _serve_static(self, rel_path: str) -> None:
             clean = rel_path.lstrip("/") or "index.html"
@@ -1812,6 +2026,7 @@ def make_handler(app: SpaceFabApp):
             data = target.read_bytes()
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             self.send_response(HTTPStatus.OK)
+            self._send_security_headers()
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -1938,14 +2153,26 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/api/health" or path == "/api/config":
                     detected = detect_installed_slicer()
+                    printers_now = app.db.list_printers()
                     self._send_json(
                         200,
                         {
                             "ok": True,
+                            "env": (os.environ.get("ADOSIA_ENV") or "development").strip().lower(),
                             "oracle_vkey": app.oracle.vkey_hex,
                             "ada_usd": app.ada_usd,
                             "models_dir": str(app.models_dir),
                             "operator_auth_enabled": bool(os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()),
+                            "require_auth": os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes"),
+                            "require_onchain_bond": os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes"),
+                            "block_private_net": os.environ.get("ADOSIA_BLOCK_PRIVATE_NET", "").strip().lower() in ("1", "true", "yes"),
+                            "google_oauth_live": app.auth.google_live,
+                            "smtp_live": app.auth.smtp_live,
+                            "stripe_live": bool(os.environ.get("STRIPE_SECRET_KEY", "").strip()),
+                            "cardano_provider": (os.environ.get("CARDANO_PROVIDER") or "koios").strip().lower(),
+                            "cardano_network": (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower(),
+                            "active_printers": sum(1 for p in printers_now if p.get("status") == "Active"),
+                            "onchain_verified_printers": sum(1 for p in printers_now if p.get("onchain_verified")),
                             "slicer_engine": detected["engine"] if detected else "analytical",
                             "materials": MATERIALS,
                             "colors": FILAMENT_COLORS,
@@ -2008,6 +2235,7 @@ def make_handler(app: SpaceFabApp):
                     data = t_path.read_bytes()
                     ctype = mimetypes.guess_type(t_path.name)[0] or "image/png"
                     self.send_response(200)
+                    self._send_security_headers(extra_csp="default-src 'none'; sandbox")
                     self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(data)))
                     self.send_header("Cache-Control", "public, max-age=86400")
@@ -2021,6 +2249,7 @@ def make_handler(app: SpaceFabApp):
                     data = i_path.read_bytes()
                     ctype = mimetypes.guess_type(i_path.name)[0] or "image/png"
                     self.send_response(200)
+                    self._send_security_headers(extra_csp="default-src 'none'; sandbox")
                     self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(data)))
                     self.send_header("Cache-Control", "public, max-age=86400")
@@ -2109,9 +2338,13 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/api/orders":
                     mid = (qs.get("machine_id") or [None])[0]
+                    if not self._require_operator(target_machine_id=mid):
+                        return
                     scope = (qs.get("scope") or ["all"])[0].strip().lower()
                     user = self._current_user()
                     if scope == "mine" and user and not mid:
+                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=True)
+                    elif user and not self._has_admin_token() and not mid:
                         orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=True)
                     else:
                         orders = app.db.list_orders(machine_id=mid)
@@ -2132,32 +2365,41 @@ def make_handler(app: SpaceFabApp):
 
                 m_slip = re.match(r"^/api/orders/([^/]+)/packing-slip$", path)
                 if m_slip:
+                    if not self._require_operator(order_id=m_slip.group(1)):
+                        return
                     order = app.db.get_order(m_slip.group(1))
                     if not order:
                         self._send_html(404, "<h1>Order not found</h1>")
                         return
                     host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
-                    track_url = f"http://{host_hdr}/track/{order['order_id']}"
+                    scheme = "https" if self._is_secure_request() else "http"
+                    track_url = f"{scheme}://{host_hdr}/track/{order['order_id']}"
                     self._send_html(200, render_packing_slip_html(order, track_url))
                     return
 
                 m_label = re.match(r"^/api/orders/([^/]+)/shipping-label$", path)
                 if m_label:
+                    if not self._require_operator(order_id=m_label.group(1)):
+                        return
                     order = app.db.get_order(m_label.group(1))
                     if not order:
                         self._send_html(404, "<h1>Order not found</h1>")
                         return
                     printer = app.db.get_printer(order["machine_id"]) or {}
                     host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
-                    track_url = f"http://{host_hdr}/track/{order['order_id']}"
+                    scheme = "https" if self._is_secure_request() else "http"
+                    track_url = f"{scheme}://{host_hdr}/track/{order['order_id']}"
                     self._send_html(200, render_shipping_label_html(order, printer, track_url))
                     return
 
                 m_bundle = re.match(r"^/api/orders/([^/]+)/stl-bundle$", path)
                 if m_bundle:
                     oid = m_bundle.group(1)
+                    if not self._require_operator(order_id=oid):
+                        return
                     zip_bytes = app.build_order_stl_bundle_zip(oid)
                     self.send_response(200)
+                    self._send_security_headers()
                     self.send_header("Content-Type", "application/zip")
                     self.send_header("Content-Disposition", f'attachment; filename="{oid}-stl-bundle.zip"')
                     self.send_header("Content-Length", str(len(zip_bytes)))
@@ -2195,6 +2437,14 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
+                if not self._check_csrf_origin():
+                    return
+                if path.startswith("/api/auth/"):
+                    if not self._check_rate_limit("auth", 30):
+                        return
+                elif not self._check_rate_limit("write", 180):
+                    return
+
                 # Unified Auth routes (Google OAuth / Dev Google / Magic Links / Role Upgrade / CIP-30 Wallet Binding)
                 if path == "/api/auth/magic-link":
                     body = self._read_json()
@@ -2225,11 +2475,13 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/auth/dev-google":
-                    allow_dev = (not app.auth.google_live) or (
-                        os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes")
+                    is_prod = (os.environ.get("ADOSIA_ENV") or "").strip().lower() == "production"
+                    allow_dev = (not is_prod) and (
+                        (not app.auth.google_live)
+                        or (os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes"))
                     )
                     if not allow_dev:
-                        self._send_json(403, {"error": "Dev Google sign-in is disabled when live Google OAuth is active."})
+                        self._send_json(403, {"error": "Dev Google sign-in is disabled in production or when live Google OAuth is active."})
                         return
                     body = self._read_json()
                     email = str(body.get("email") or "").strip().lower()
@@ -2340,26 +2592,24 @@ def make_handler(app: SpaceFabApp):
                 if path == "/api/designer/preflight":
                     ctype = (self.headers.get("Content-Type") or "").lower()
                     if "application/json" in ctype:
-                        body = self._read_json()
+                        body = self._read_json(max_bytes=MAX_STL_BYTES)
                         raw = base64.b64decode(str(body.get("stl_base64") or ""))
                         fname = str(body.get("filename") or "design.stl")
                     else:
                         fname = (qs.get("filename") or [self.headers.get("X-Filename") or "design.stl"])[0]
-                        length = int(self.headers.get("Content-Length") or 0)
-                        raw = self.rfile.read(length)
+                        raw = self._read_body(MAX_STL_BYTES)
                     self._send_json(200, validate_stl_preflight(raw, fname))
                     return
 
                 if path == "/api/icons/upload":
                     ctype = (self.headers.get("Content-Type") or "").lower()
                     if "application/json" in ctype:
-                        body = self._read_json()
+                        body = self._read_json(max_bytes=MAX_ICON_BYTES * 2)
                         raw = base64.b64decode(str(body.get("icon_base64") or ""))
                         fname = str(body.get("filename") or "badge.png")
                     else:
                         fname = (qs.get("filename") or [self.headers.get("X-Filename") or "badge.png"])[0]
-                        length = int(self.headers.get("Content-Length") or 0)
-                        raw = self.rfile.read(length)
+                        raw = self._read_body(MAX_ICON_BYTES)
                     saved = app.catalog.save_badge_icon(fname, raw)
                     user = self._current_user()
                     if user:
@@ -2460,6 +2710,8 @@ def make_handler(app: SpaceFabApp):
                     network = str(body.get("network") or os.environ.get("CARDANO_NETWORK") or "preprod").lower()
                     api_key = str(body.get("api_key") or "").strip() or None
                     endpoint_url = str(body.get("endpoint_url") or "").strip() or None
+                    if endpoint_url:
+                        validate_outbound_url(endpoint_url, allow_private_lan=True)
                     utxos = fetch_bond_utxos(
                         script_addr,
                         provider=provider,
@@ -2476,8 +2728,7 @@ def make_handler(app: SpaceFabApp):
                     if not self._require_operator():
                         return
                     filename = (qs.get("filename") or [self.headers.get("X-Filename") or "custom-model.stl"])[0]
-                    length = int(self.headers.get("Content-Length") or 0)
-                    raw = self.rfile.read(length)
+                    raw = self._read_body(MAX_STL_BYTES)
                     stats = app.catalog.save_uploaded_stl(filename, raw)
                     self._send_json(201, {"model": stats.to_dict()})
                     return
@@ -2486,9 +2737,13 @@ def make_handler(app: SpaceFabApp):
                     if not self._require_operator():
                         return
                     body = self._read_json()
+                    drv = str(body.get("printer_driver") or "sim").strip().lower()
+                    ep = str(body.get("printer_endpoint") or "").strip()
+                    if ep and drv not in ("sim", "manual"):
+                        validate_outbound_url(ep, allow_private_lan=True, allow_bare_ip=(drv == "bambu"))
                     probe = test_printer_connection(
-                        driver=str(body.get("printer_driver") or "sim"),
-                        endpoint=str(body.get("printer_endpoint") or ""),
+                        driver=drv,
+                        endpoint=ep,
                         api_key=str(body.get("printer_api_key") or ""),
                         bambu_serial=str(body.get("bambu_serial") or ""),
                         bambu_access_code=str(body.get("bambu_access_code") or ""),
@@ -2503,9 +2758,13 @@ def make_handler(app: SpaceFabApp):
                     printer = app.db.get_printer(m_test.group(1), include_secrets=True)
                     if not printer:
                         raise KeyError(f"Printer not found: {m_test.group(1)}")
+                    drv = str(printer.get("printer_driver") or "sim").strip().lower()
+                    ep = str(printer.get("printer_endpoint") or "").strip()
+                    if ep and drv not in ("sim", "manual"):
+                        validate_outbound_url(ep, allow_private_lan=True, allow_bare_ip=(drv == "bambu"))
                     probe = test_printer_connection(
-                        driver=str(printer.get("printer_driver") or "sim"),
-                        endpoint=str(printer.get("printer_endpoint") or ""),
+                        driver=drv,
+                        endpoint=ep,
                         api_key=str(printer.get("printer_api_key") or ""),
                         bambu_serial=str(printer.get("bambu_serial") or ""),
                         bambu_access_code=str(printer.get("bambu_access_code") or ""),
@@ -2526,9 +2785,11 @@ def make_handler(app: SpaceFabApp):
                             body["royalty_wallet_address"] = user["cardano_address"]
                     ping_result = None
                     if body.get("riverark_api_key"):
+                        ra_base = str(body.get("riverark_base_url") or "https://ark.riverark.io").strip()
+                        validate_outbound_url(ra_base, allow_private_lan=False)
                         client = RiverArkClient(
                             api_key=body["riverark_api_key"],
-                            base_url=body.get("riverark_base_url") or "https://ark.riverark.io",
+                            base_url=ra_base,
                         )
                         ping_result = client.verify_abilities()
                         if not ping_result["ok"]:
@@ -2645,6 +2906,14 @@ def make_handler(app: SpaceFabApp):
                     if not self._require_operator(order_id=m_slash.group(1)):
                         return
                     res = app.slash_missed_order(m_slash.group(1))
+                    self._send_json(200, res)
+                    return
+
+                m_rslash = re.match(r"^/api/orders/([^/]+)/slash-royalty$", path)
+                if m_rslash:
+                    if not self._require_operator(order_id=m_rslash.group(1)):
+                        return
+                    res = app.slash_unpaid_royalty(m_rslash.group(1))
                     self._send_json(200, res)
                     return
 
@@ -2786,6 +3055,8 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 self._send_json(404, {"error": f"Unknown endpoint: {path}"})
+            except PayloadTooLargeError as exc:
+                self._send_json(413, {"error": str(exc)})
             except (ValueError,) as exc:
                 self._send_json(400, {"error": str(exc)})
             except (FileNotFoundError, KeyError) as exc:

@@ -859,19 +859,25 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertTrue(pf["fits_bed"])
         self.assertEqual(pf["open_edges"], 0)
 
-        # 2. Upload custom corner badge icon & publish multi-part kit with 4.0 ADA royalty
-        svg_icon = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="#f97316"/></svg>'
+        # 2. Upload custom raster PNG corner badge icon & publish multi-part kit with 4.0 ADA royalty
+        png_icon = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
+            b"\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
         code, icon_res = self._req(
             "POST",
-            "/api/icons/upload?filename=wolf-badge.svg",
-            body=svg_icon,
+            "/api/icons/upload?filename=wolf-badge.png",
+            body=png_icon,
             headers={"Content-Type": "application/octet-stream"},
         )
         self.assertEqual(code, 201)
         self.assertTrue(icon_res["icon_url"].startswith("/api/icons/"))
         with urlrequest.urlopen(f"http://127.0.0.1:{self.port}{icon_res['icon_url']}", timeout=5) as iresp:
             self.assertEqual(iresp.status, 200)
-            self.assertIn(b"<svg", iresp.read())
+            self.assertEqual(iresp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("sandbox", iresp.headers.get("Content-Security-Policy") or "")
+            self.assertTrue(iresp.read().startswith(b"\x89PNG\r\n\x1a\n"))
 
         b64_cube = base64.b64encode(ASCII_CUBE_STL).decode("ascii")
         code, pub = self._req(
@@ -1627,6 +1633,204 @@ class TestCompetitiveBiddingAndUberJobPool(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(reclaimed["order"]["machine_id"], "ADOSIA-PRINTER-01")
         self.assertEqual(reclaimed["order"]["payment_status"], "paid")
+
+
+class TestSecurityAndRoyaltySolvency(unittest.TestCase):
+    """Verify security hardening (XSS/SSRF/PII/CSRF/prod-auth) and pre-job Wallet B + bond-backed royalties."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.server = run_server(
+            host="127.0.0.1",
+            port=0,
+            data_dir=root / "data",
+            models_dir=root / "models",
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def _req(self, method: str, path: str, body=None, headers=None):
+        data = None
+        hdrs = dict(headers or {})
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        elif isinstance(body, (bytes, bytearray)):
+            data = bytes(body)
+        req = urlrequest.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urlrequest.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8")), dict(resp.headers)
+        except urlerror.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="ignore")
+            parsed = json.loads(raw) if raw.startswith("{") else {"raw": raw}
+            return exc.code, parsed, dict(exc.headers)
+
+    def test_security_hardening_and_prejob_royalty_solvency(self) -> None:
+        # 1. Security headers on API responses
+        code, health, hdrs = self._req("GET", "/api/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertIn("active_printers", health)
+
+        # 2. Stored XSS prevention: SVG upload and spoofed PNG bytes must be rejected (400)
+        svg_xss = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'
+        code, err, _ = self._req(
+            "POST",
+            "/api/icons/upload?filename=evil.svg",
+            body=svg_xss,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("SVG", err.get("error", ""))
+
+        code, err2, _ = self._req(
+            "POST",
+            "/api/icons/upload?filename=fake.png",
+            body=b"<html><script>alert(1)</script></html>",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code, 400)
+
+        # 3. SSRF protection: cloud metadata IP (169.254.169.254) blocked on printer test & Cardano sync
+        code, ssrf1, _ = self._req(
+            "POST",
+            "/api/printers/test-connection",
+            body={"printer_driver": "octoprint", "printer_endpoint": "http://169.254.169.254/latest/meta-data/"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("Blocked", ssrf1.get("error", ""))
+
+        code, ssrf2, _ = self._req(
+            "POST",
+            "/api/cardano/sync",
+            body={"provider": "kupo", "endpoint_url": "http://169.254.169.254/"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("Blocked", ssrf2.get("error", ""))
+
+        # 4. Pre-job Wallet B royalty solvency gate & bond-backed unpaid royalty slash
+        code, reg, _ = self._req(
+            "POST",
+            "/api/printers",
+            body={
+                "machine_id": "LOW-WALLETB-01",
+                "display_name": "Low Wallet B Node",
+                "region_code": "US-EAST",
+                "operator_pkh": "ab" * 28,
+                "bond_ada": 600,
+                "royalty_wallet_ada": 1.0,
+                "supported_materials": ["PLA", "PETG"],
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(reg["printer"]["available_royalty_ada"], 1.0)
+
+        # Direct order to LOW-WALLETB-01 must fail because kit royalty + oracle + gas > 1.0 ADA
+        code, blocked_ord, _ = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "machine_id": "LOW-WALLETB-01",
+                "buyer_name": "Alice Secret",
+                "shipping_address": "123 Hidden Lane",
+                "shipping_zip": "78702",
+            },
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("Wallet B", blocked_ord.get("error", ""))
+
+        # Open Pool order redacts buyer PII & rejects claim from underfunded Wallet B printer
+        code, pool_ord, _ = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "machine_id": "POOL",
+                "buyer_name": "Alice Secret",
+                "shipping_address": "123 Hidden Lane",
+                "shipping_zip": "78702",
+            },
+        )
+        self.assertEqual(code, 201)
+        p_oid = pool_ord["order"]["order_id"]
+
+        code, pool_list, _ = self._req("GET", "/api/orders/pool")
+        self.assertEqual(code, 200)
+        entry = next(o for o in pool_list["orders"] if o["order_id"] == p_oid)
+        self.assertEqual(entry["buyer_name"], "Verified Buyer")
+        self.assertEqual(entry["shipping_address"], "")
+        self.assertEqual(entry["shipping_zip"], "787**")
+
+        # Unpaid dispute must be rejected (400)
+        code, bad_disp, _ = self._req(
+            "POST",
+            f"/api/orders/{p_oid}/dispute",
+            body={"kind": "print_defect", "reason": "Never paid"},
+        )
+        self.assertEqual(code, 400)
+
+        # Claim by LOW-WALLETB-01 blocked until Wallet B is topped up
+        code, bad_claim, _ = self._req("POST", f"/api/orders/{p_oid}/claim", body={"machine_id": "LOW-WALLETB-01"})
+        self.assertEqual(code, 400)
+        self.assertIn("Wallet B", bad_claim.get("error", ""))
+
+        code, topup, _ = self._req("POST", "/api/printers/LOW-WALLETB-01/royalty-topup", body={"added_ada": 25.0})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(topup["printer"]["available_royalty_ada"], 26.0)
+
+        code, ok_claim, _ = self._req("POST", f"/api/orders/{p_oid}/claim", body={"machine_id": "LOW-WALLETB-01"})
+        self.assertEqual(code, 200)
+        code, paid, _ = self._req("POST", f"/api/orders/{p_oid}/pay-card", body={"card_method": "visa"})
+        self.assertEqual(code, 200)
+
+        # Slash unpaid royalty from operator's locked ADA bond -> 1.5x to designer_pkh + 0.5x to Cardano Treasury
+        code, rslash, _ = self._req("POST", f"/api/orders/{p_oid}/slash-royalty")
+        self.assertEqual(code, 200)
+        self.assertGreater(rslash["designer_payout_ada"], 0)
+        self.assertGreater(rslash["treasury_ada"], 0)
+        self.assertLess(rslash["printer"]["bond_ada"], 600.0)
+        self.assertEqual(rslash["order"]["defect_status"], "royalty_slashed_from_bond")
+
+        # 5. Production mode locks down /api/auth/dev-google (403) and ADOSIA_REQUIRE_AUTH locks down /api/orders (401)
+        import os
+
+        prev_env = os.environ.get("ADOSIA_ENV")
+        prev_req = os.environ.get("ADOSIA_REQUIRE_AUTH")
+        try:
+            os.environ["ADOSIA_ENV"] = "production"
+            os.environ["ADOSIA_REQUIRE_AUTH"] = "1"
+            code, dev_blocked, _ = self._req(
+                "POST",
+                "/api/auth/dev-google",
+                body={"email": "attacker@example.com", "intended_role": "operator"},
+            )
+            self.assertEqual(code, 403)
+
+            code, pii_blocked, _ = self._req("GET", "/api/orders")
+            self.assertEqual(code, 401)
+        finally:
+            if prev_env is None:
+                os.environ.pop("ADOSIA_ENV", None)
+            else:
+                os.environ["ADOSIA_ENV"] = prev_env
+            if prev_req is None:
+                os.environ.pop("ADOSIA_REQUIRE_AUTH", None)
+            else:
+                os.environ["ADOSIA_REQUIRE_AUTH"] = prev_req
 
 
 if __name__ == "__main__":

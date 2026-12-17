@@ -1209,14 +1209,27 @@ class ModelCatalog:
         return self.get_kit(kit_id, material=manifest["recommended_material"])
 
     def save_badge_icon(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
-        """Store an uploaded designer/operator corner badge icon (PNG/JPG/WebP/SVG, <= 1 MB)."""
+        """Store an uploaded designer/operator corner badge icon (raster PNG/JPG/WebP only, <= 1 MB).
+
+        SVG uploads are blocked to eliminate stored XSS; raster magic bytes are verified.
+        """
         if not raw_bytes or len(raw_bytes) < 16:
             raise ValueError("Uploaded icon file is empty.")
         if len(raw_bytes) > 1024 * 1024:
             raise ValueError("Icon file must be 1 MB or smaller.")
         ext = Path(filename or "icon.png").suffix.lower()
-        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg"):
-            raise ValueError("Icon must be a .png, .jpg, .webp, or .svg image.")
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            raise ValueError("Icon must be a raster .png, .jpg, or .webp image (SVG is blocked for security).")
+        # Verify true raster magic bytes to prevent polyglot/HTML/SVG spoofing
+        is_png = raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        is_jpg = raw_bytes.startswith(b"\xff\xd8\xff")
+        is_webp = len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
+        if ext == ".png" and not is_png:
+            raise ValueError("Invalid PNG image header.")
+        if ext in (".jpg", ".jpeg") and not is_jpg:
+            raise ValueError("Invalid JPEG image header.")
+        if ext == ".webp" and not is_webp:
+            raise ValueError("Invalid WebP image header.")
         slug = sanitize_slug(Path(filename or "badge").stem)[:32]
         digest = hashlib.sha256(raw_bytes).hexdigest()[:10]
         safe_name = f"{slug}-{digest}{ext}"
