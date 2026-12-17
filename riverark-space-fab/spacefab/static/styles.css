@@ -3813,6 +3813,319 @@ details.co-adv-drawer {
   gap: 8px;
 }
 
+/* ==========================================================================
+   UNIFIED AUTHENTICATION, ACCOUNT MENU, ROLE BANNERS & CIP-30 WALLET SHEET
+   ========================================================================== */
+
+.acct-wrap {
+  position: relative;
+}
+.acct-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.acct-pill:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.acct-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.acct-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.acct-name {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 248px;
+  background: #10131c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.6);
+  z-index: 90;
+}
+.acct-dd-head {
+  padding: 10px 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 4px;
+}
+.acct-dd-head strong {
+  display: block;
+  font-size: 0.86rem;
+  color: #fff;
+}
+.acct-dd-head span {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--text-3);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acct-dd-roles {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+}
+.acct-role-chip {
+  font-size: 0.65rem;
+  font-weight: 760;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(249, 115, 22, 0.16);
+  color: #fdba74;
+  border: 1px solid rgba(249, 115, 22, 0.35);
+}
+.acct-dd-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 0.81rem;
+  font-weight: 600;
+  padding: 9px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.acct-dd-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+.acct-dd-item.danger { color: #fca5a5; }
+.acct-dd-item.danger:hover { background: rgba(239, 68, 68, 0.14); color: #fecaca; }
+.acct-dd-sep {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 6px;
+}
+
+.role-auth-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  font-size: 0.82rem;
+  color: #cbd5e1;
+}
+.role-auth-banner.signed-in {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+.role-auth-banner strong { color: #fff; }
+.role-auth-banner .rab-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.auth-sheet {
+  max-width: 430px;
+  text-align: left;
+}
+.auth-lead {
+  margin: 0 0 14px;
+  font-size: 0.82rem;
+  line-height: 1.48;
+  color: #52525b;
+}
+.auth-role-pick {
+  margin-bottom: 12px;
+}
+.auth-role-pick select {
+  width: 100%;
+  background: #ffffff;
+  color: #09090b;
+  border: 1px solid #d4d4d8;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.btn-google {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 44px;
+  border-radius: 11px;
+  background: #ffffff;
+  color: #09090b;
+  border: 1px solid #d4d4d8;
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+  transition: all 0.14s ease;
+}
+.btn-google:hover {
+  background: #f4f4f5;
+  border-color: #a1a1aa;
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 12px;
+  font-size: 0.72rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #71717a;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #e4e4e7;
+}
+.auth-dev-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+}
+.auth-dev-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #9a3412;
+  margin-bottom: 8px;
+}
+.auth-magic-result {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.auth-magic-result a {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: #059669;
+  color: #ffffff;
+  font-weight: 700;
+  text-decoration: none;
+}
+.btn-icon-light {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid #e4e4e7;
+  background: #f4f4f5;
+  color: #18181b;
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.btn-icon-light:hover { background: #e4e4e7; }
+
+.my-orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 60vh;
+  overflow-y: auto;
+  text-align: left;
+}
+.my-order-row {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fafafa;
+  border: 1px solid #e4e4e7;
+  color: #18181b;
+  font-size: 0.82rem;
+}
+.my-order-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.my-order-meta {
+  font-size: 0.75rem;
+  color: #52525b;
+  margin-top: 4px;
+}
+.cip30-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+.cip30-btn {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #d4d4d8;
+  background: #fafafa;
+  color: #09090b;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.14s ease;
+}
+.cip30-btn:hover {
+  border-color: #f97316;
+  background: #fff7ed;
+}
+
 
 
 

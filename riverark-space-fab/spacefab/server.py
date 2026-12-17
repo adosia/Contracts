@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
+from .auth import AuthManager, OAUTH_STATE_COOKIE_NAME
 from .cardano_bond import (
     DEFAULT_ADA_USD,
     LOVELACE_PER_ADA,
@@ -145,6 +146,7 @@ class SpaceFabApp:
 
         self.catalog = ModelCatalog(self.models_dir)
         self.db = SpaceFabDB(self.data_dir / "spacefab.sqlite3", ada_usd=ada_usd)
+        self.auth = AuthManager(self.data_dir)
         self.oracle = Ed25519ShippingOracle.load_or_create(self.data_dir / "oracle.ed25519.hex")
         self.sandbox_riverark = SandboxRiverArkClient(expiry_seconds=90)
 
@@ -162,6 +164,7 @@ class SpaceFabApp:
         shipping_address = str(payload.get("shipping_address") or "").strip()
         shipping_zip = str(payload.get("shipping_zip") or "").strip()
         buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
+        buyer_user_id = str(payload.get("buyer_user_id") or "").strip()
 
         raw_cart = payload.get("cart_items")
         if isinstance(raw_cart, list) and len(raw_cart) > 0:
@@ -173,6 +176,7 @@ class SpaceFabApp:
                 shipping_address=shipping_address,
                 shipping_zip=shipping_zip,
                 buyer_region=buyer_region,
+                buyer_user_id=buyer_user_id,
             )
 
         item_type = str(payload.get("item_type") or ("kit" if payload.get("kit_id") else "single")).strip().lower()
@@ -305,6 +309,7 @@ class SpaceFabApp:
             shipping_address=shipping_address,
             shipping_zip=shipping_zip,
             buyer_region=buyer_region,
+            buyer_user_id=buyer_user_id,
             designer_handle=designer_handle,
             designer_address=designer_address,
             designer_pkh=designer_pkh,
@@ -604,6 +609,7 @@ class SpaceFabApp:
         shipping_address: str,
         shipping_zip: str,
         buyer_region: str = "US",
+        buyer_user_id: str = "",
     ) -> Dict[str, Any]:
         """Create unified or auto-split multi-operator cart orders with aggregated chunked designer royalties."""
         priced_lines = self._price_cart_lines(cart_items, shipping_method=shipping_method, buyer_region=buyer_region)
@@ -671,6 +677,7 @@ class SpaceFabApp:
                 shipping_address=shipping_address,
                 shipping_zip=shipping_zip,
                 buyer_region=buyer_region,
+                buyer_user_id=buyer_user_id,
                 designer_handle=str(top_designer["designer_handle"]),
                 designer_address=str(top_designer["designer_address"]),
                 designer_pkh=str(top_designer["designer_pkh"]),
@@ -709,6 +716,7 @@ class SpaceFabApp:
         shipping_address: str,
         shipping_zip: str,
         buyer_region: str = "US",
+        buyer_user_id: str = "",
         designer_handle: str = DEFAULT_RA_DESIGNER_HANDLE,
         designer_address: str = DEFAULT_RA_DESIGNER_ADDR,
         designer_pkh: str = DEFAULT_RA_DESIGNER_PKH,
@@ -800,6 +808,7 @@ class SpaceFabApp:
             "shipping_address": shipping_address,
             "shipping_zip": shipping_zip,
             "buyer_region": buyer_region,
+            "buyer_user_id": buyer_user_id,
             "trade_no": trade_no,
             "invoice_ref": str(inv_data.get("reference") or ""),
             "bolt11": str(meta.get("bolt11_invoice") or ""),
@@ -1341,10 +1350,39 @@ def make_handler(app: SpaceFabApp):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-        def _is_operator_authorized(self) -> bool:
+        def _is_secure_request(self) -> bool:
+            proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+            return proto == "https"
+
+        def _request_origin(self) -> str:
+            scheme = "https" if self._is_secure_request() else "http"
+            host_hdr = (self.headers.get("Host") or "127.0.0.1:8787").strip()
+            return f"{scheme}://{host_hdr}"
+
+        def _current_user(self) -> Optional[Dict[str, Any]]:
+            cookie_hdr = self.headers.get("Cookie") or ""
+            uid = app.auth.extract_session_user_id(cookie_hdr)
+            if not uid:
+                return None
+            return app.db.get_user(uid)
+
+        def _require_signed_in(self) -> Optional[Dict[str, Any]]:
+            user = self._current_user()
+            if user:
+                return user
+            self._send_json(
+                401,
+                {
+                    "error": "Please sign in with Google or Email to continue.",
+                    "auth_required": True,
+                },
+            )
+            return None
+
+        def _has_admin_token(self) -> bool:
             required = os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()
             if not required:
-                return True
+                return False
             hdr = (self.headers.get("X-Operator-Token") or "").strip()
             if not hdr:
                 auth = (self.headers.get("Authorization") or "").strip()
@@ -1352,17 +1390,71 @@ def make_handler(app: SpaceFabApp):
                     hdr = auth[7:].strip()
             return bool(hdr) and hdr == required
 
-        def _require_operator(self) -> bool:
-            if self._is_operator_authorized():
+        def _require_operator(
+            self,
+            target_machine_id: Optional[str] = None,
+            order_id: Optional[str] = None,
+        ) -> bool:
+            # 1. Explicit Admin / CLI daemon token always passes
+            if self._has_admin_token():
                 return True
-            self._send_json(
-                401,
-                {
-                    "error": "Operator authentication required. Set X-Operator-Token (ADOSIA_ADMIN_TOKEN).",
-                    "auth_required": True,
-                },
+
+            # Resolve target printer for multi-tenant ownership enforcement
+            resolved_mid = (target_machine_id or "").strip().upper()
+            if not resolved_mid and order_id:
+                ord_row = app.db.get_order(order_id)
+                if ord_row:
+                    resolved_mid = str(ord_row.get("machine_id") or "").strip().upper()
+
+            # 2. Signed-in user session check + strict multi-tenant printer ownership
+            user = self._current_user()
+            if user is not None:
+                if "operator" not in user.get("roles", []):
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Operator role required. Enable Operator access in your account menu.",
+                            "role_required": "operator",
+                        },
+                    )
+                    return False
+                if resolved_mid and not app.db.printer_owned_by(resolved_mid, user["user_id"]):
+                    self._send_json(
+                        403,
+                        {
+                            "error": f"Forbidden: printer {resolved_mid} belongs to another operator account.",
+                        },
+                    )
+                    return False
+                return True
+
+            # 3. Anonymous caller: block access to any printer owned by a registered operator
+            if resolved_mid:
+                target_printer = app.db.get_printer(resolved_mid)
+                if target_printer and str(target_printer.get("owner_user_id") or "").strip():
+                    self._send_json(
+                        401,
+                        {
+                            "error": f"Sign in as the owner of {resolved_mid} to manage this printer.",
+                            "auth_required": True,
+                        },
+                    )
+                    return False
+
+            # 4. In strict production auth mode, require login or admin token
+            strict = bool(os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()) or (
+                os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes")
             )
-            return False
+            if strict:
+                self._send_json(
+                    401,
+                    {
+                        "error": "Operator authentication required. Sign in with Google/Email or pass X-Operator-Token.",
+                        "auth_required": True,
+                    },
+                )
+                return False
+            return True
 
         def _send_html(self, code: int, body: str) -> None:
             raw = body.encode("utf-8")
@@ -1373,14 +1465,33 @@ def make_handler(app: SpaceFabApp):
             self.end_headers()
             self.wfile.write(raw)
 
-        def _send_json(self, code: int, data: Dict[str, Any]) -> None:
+        def _send_json(
+            self,
+            code: int,
+            data: Dict[str, Any],
+            extra_headers: Optional[List[tuple]] = None,
+        ) -> None:
             raw = json.dumps(data).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
+
+        def _send_redirect(
+            self,
+            location: str,
+            extra_headers: Optional[List[tuple]] = None,
+        ) -> None:
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
+            self.end_headers()
 
         def _read_json(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
@@ -1407,6 +1518,119 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
+                if path == "/api/auth/me":
+                    user = self._current_user()
+                    self._send_json(
+                        200,
+                        {
+                            "authenticated": user is not None,
+                            "user": user,
+                            "providers": {
+                                "google_live": app.auth.google_live,
+                                "smtp_live": app.auth.smtp_live,
+                            },
+                            "require_auth": (
+                                os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower()
+                                in ("1", "true", "yes")
+                            ),
+                        },
+                    )
+                    return
+
+                if path == "/api/auth/google":
+                    if not app.auth.google_live:
+                        self._send_json(
+                            400,
+                            {
+                                "error": "Google OAuth credentials are not configured yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Use Dev Google Sign-In or Email Magic Link in local mode.",
+                                "google_live": False,
+                            },
+                        )
+                        return
+                    role = (qs.get("role") or ["buyer"])[0].strip().lower()
+                    if role not in ("buyer", "designer", "operator"):
+                        role = "buyer"
+                    redirect_uri = f"{self._request_origin()}/api/auth/google/callback"
+                    auth_url, state_cookie = app.auth.build_google_auth_url(
+                        redirect_uri=redirect_uri,
+                        intended_role=role,
+                    )
+                    self._send_redirect(auth_url, extra_headers=[("Set-Cookie", state_cookie)])
+                    return
+
+                if path == "/api/auth/google/callback":
+                    code = (qs.get("code") or [""])[0].strip()
+                    state_param = (qs.get("state") or [""])[0].strip()
+                    err_param = (qs.get("error") or [""])[0].strip()
+                    if err_param:
+                        self._send_redirect(f"/?auth_error={err_param}")
+                        return
+                    redirect_uri = f"{self._request_origin()}/api/auth/google/callback"
+                    profile, role = app.auth.verify_google_callback(
+                        code=code,
+                        state_param=state_param,
+                        cookie_header=self.headers.get("Cookie") or "",
+                        redirect_uri=redirect_uri,
+                    )
+                    grant = [role] if role in ("designer", "operator") else []
+                    user = app.db.upsert_user_by_email(
+                        email=str(profile.get("email") or ""),
+                        display_name=str(profile.get("name") or ""),
+                        avatar_url=str(profile.get("picture") or ""),
+                        auth_provider="google",
+                        grant_roles=grant,
+                    )
+                    sess_cookie = app.auth.make_session_cookie(
+                        user["user_id"], secure=self._is_secure_request()
+                    )
+                    clear_state = f"{OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+                    dest = "/?tab=designer" if role == "designer" else ("/?tab=orders" if role == "operator" else "/")
+                    self._send_redirect(
+                        dest,
+                        extra_headers=[("Set-Cookie", sess_cookie), ("Set-Cookie", clear_state)],
+                    )
+                    return
+
+                if path == "/api/auth/magic-verify":
+                    raw_tok = (qs.get("token") or [""])[0].strip()
+                    if not raw_tok:
+                        self._send_json(400, {"error": "Missing sign-in token."})
+                        return
+                    try:
+                        res = app.db.consume_magic_link(app.auth.hash_magic_token(raw_tok))
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
+                    user = res["user"]
+                    role = res["intended_role"]
+                    sess_cookie = app.auth.make_session_cookie(
+                        user["user_id"], secure=self._is_secure_request()
+                    )
+                    wants_json = (
+                        (qs.get("json") or [""])[0] == "1"
+                        or "application/json" in (self.headers.get("Accept") or "").lower()
+                    )
+                    if wants_json:
+                        self._send_json(
+                            200,
+                            {"authenticated": True, "user": user, "intended_role": role},
+                            extra_headers=[("Set-Cookie", sess_cookie)],
+                        )
+                    else:
+                        dest = "/?tab=designer" if role == "designer" else ("/?tab=orders" if role == "operator" else "/")
+                        self._send_redirect(dest, extra_headers=[("Set-Cookie", sess_cookie)])
+                    return
+
+                if path == "/api/my-orders":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    orders = app.db.list_orders_for_buyer(user["user_id"])
+                    for o in orders:
+                        o["tracking_url"] = carrier_tracking_url(o.get("carrier", ""), o.get("tracking_number", ""))
+                    self._send_json(200, {"orders": orders, "user": user})
+                    return
+
                 if path == "/api/health" or path == "/api/config":
                     detected = detect_installed_slicer()
                     self._send_json(
@@ -1544,10 +1768,16 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/printers":
+                    scope = (qs.get("scope") or ["all"])[0].strip().lower()
+                    user = self._current_user()
+                    if scope == "mine" and user:
+                        printers_list = app.db.list_printers_for_operator(user["user_id"], include_shared_demo=True)
+                    else:
+                        printers_list = app.db.list_printers()
                     self._send_json(
                         200,
                         {
-                            "printers": app.db.list_printers(),
+                            "printers": printers_list,
                             "ada_usd": app.ada_usd,
                             "oracle_vkey": app.oracle.vkey_hex,
                         },
@@ -1556,7 +1786,12 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/api/orders":
                     mid = (qs.get("machine_id") or [None])[0]
-                    orders = app.db.list_orders(machine_id=mid)
+                    scope = (qs.get("scope") or ["all"])[0].strip().lower()
+                    user = self._current_user()
+                    if scope == "mine" and user and not mid:
+                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=True)
+                    else:
+                        orders = app.db.list_orders(machine_id=mid)
                     for o in orders:
                         o["tracking_url"] = carrier_tracking_url(o.get("carrier", ""), o.get("tracking_number", ""))
                     self._send_json(200, {"orders": orders})
@@ -1637,6 +1872,109 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
+                # Unified Auth routes (Google OAuth / Dev Google / Magic Links / Role Upgrade / CIP-30 Wallet Binding)
+                if path == "/api/auth/magic-link":
+                    body = self._read_json()
+                    email = str(body.get("email") or "").strip().lower()
+                    display_name = str(body.get("display_name") or "").strip()
+                    intended_role = str(body.get("intended_role") or "buyer").strip().lower()
+                    raw_tok, tok_hash = app.auth.generate_magic_token()
+                    app.db.create_magic_link(
+                        token_hash=tok_hash,
+                        email=email,
+                        display_name=display_name,
+                        intended_role=intended_role,
+                    )
+                    verify_url = f"{self._request_origin()}/api/auth/magic-verify?token={raw_tok}"
+                    sent = False
+                    if app.auth.smtp_live:
+                        sent = app.auth.send_magic_email(email, verify_url)
+                    self._send_json(
+                        200,
+                        {
+                            "sent_via_email": sent,
+                            "email": email,
+                            "intended_role": intended_role,
+                            "expires_in_seconds": 900,
+                            "dev_verify_url": "" if sent else verify_url,
+                        },
+                    )
+                    return
+
+                if path == "/api/auth/dev-google":
+                    allow_dev = (not app.auth.google_live) or (
+                        os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes")
+                    )
+                    if not allow_dev:
+                        self._send_json(403, {"error": "Dev Google sign-in is disabled when live Google OAuth is active."})
+                        return
+                    body = self._read_json()
+                    email = str(body.get("email") or "").strip().lower()
+                    display_name = str(body.get("display_name") or "").strip()
+                    intended_role = str(body.get("intended_role") or "buyer").strip().lower()
+                    grant = [intended_role] if intended_role in ("designer", "operator") else []
+                    user = app.db.upsert_user_by_email(
+                        email=email,
+                        display_name=display_name,
+                        auth_provider="google_dev",
+                        grant_roles=grant,
+                    )
+                    sess_cookie = app.auth.make_session_cookie(
+                        user["user_id"], secure=self._is_secure_request()
+                    )
+                    self._send_json(
+                        200,
+                        {"authenticated": True, "user": user},
+                        extra_headers=[("Set-Cookie", sess_cookie)],
+                    )
+                    return
+
+                if path == "/api/auth/logout":
+                    self._send_json(
+                        200,
+                        {"ok": True, "authenticated": False},
+                        extra_headers=[("Set-Cookie", app.auth.clear_session_cookie())],
+                    )
+                    return
+
+                if path == "/api/auth/enable-role":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    role = str(body.get("role") or "").strip().lower()
+                    updated = app.db.grant_user_role(user["user_id"], role)
+                    self._send_json(200, {"user": updated})
+                    return
+
+                if path == "/api/auth/wallet-challenge":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    self._send_json(200, app.auth.create_wallet_challenge(user["user_id"]))
+                    return
+
+                if path == "/api/auth/wallet-link":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    ctok = str(body.get("challenge_token") or "").strip()
+                    if ctok:
+                        verified = app.auth.verify_token(ctok)
+                        if not verified or verified.get("uid") != user["user_id"]:
+                            self._send_json(400, {"error": "Invalid or expired wallet challenge token."})
+                            return
+                    updated = app.db.link_user_cardano_wallet(
+                        user_id=user["user_id"],
+                        cardano_address=str(body.get("cardano_address") or ""),
+                        operator_pkh=str(body.get("operator_pkh") or ""),
+                        default_designer_handle=body.get("default_designer_handle"),
+                        grant_operator=bool(body.get("grant_operator", True)),
+                    )
+                    self._send_json(200, {"user": updated})
+                    return
+
                 # Public buyer routes (cart quote, checkout, Visa/Stripe card pay, invoice renewal)
                 if path == "/api/cart/quote":
                     body = self._read_json()
@@ -1645,6 +1983,11 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/api/orders":
                     body = self._read_json()
+                    user = self._current_user()
+                    if user:
+                        body["buyer_user_id"] = user["user_id"]
+                        if not str(body.get("buyer_name") or "").strip():
+                            body["buyer_name"] = user.get("display_name") or "Community Buyer"
                     self._send_json(201, app.create_order_and_invoice(body))
                     return
 
@@ -1686,6 +2029,21 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/api/designer/publish":
                     body = self._read_json()
+                    user = self._current_user()
+                    strict_auth = os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes")
+                    if strict_auth and not user:
+                        self._send_json(
+                            401,
+                            {"error": "Sign in with Google or Email to publish designs.", "auth_required": True},
+                        )
+                        return
+                    if user:
+                        if "designer" not in user.get("roles", []):
+                            user = app.db.grant_user_role(user["user_id"], "designer")
+                        if not str(body.get("designer_handle") or "").strip() and user.get("default_designer_handle"):
+                            body["designer_handle"] = user["default_designer_handle"]
+                        if not str(body.get("designer_address") or "").strip() and user.get("cardano_address"):
+                            body["designer_address"] = user["cardano_address"]
                     pub_type = str(body.get("publish_type") or "single").lower()
                     tags = body.get("tags")
                     if isinstance(tags, str):
@@ -1796,7 +2154,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_test = re.match(r"^/api/printers/([^/]+)/test-connection$", path)
                 if m_test:
-                    if not self._require_operator():
+                    if not self._require_operator(target_machine_id=m_test.group(1)):
                         return
                     printer = app.db.get_printer(m_test.group(1), include_secrets=True)
                     if not printer:
@@ -1812,9 +2170,16 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/printers":
-                    if not self._require_operator():
-                        return
                     body = self._read_json()
+                    if not self._require_operator(target_machine_id=str(body.get("machine_id") or "")):
+                        return
+                    user = self._current_user()
+                    if user:
+                        body["owner_user_id"] = user["user_id"]
+                        if not str(body.get("operator_pkh") or "").strip() and user.get("operator_pkh"):
+                            body["operator_pkh"] = user["operator_pkh"]
+                        if not str(body.get("royalty_wallet_address") or "").strip() and user.get("cardano_address"):
+                            body["royalty_wallet_address"] = user["cardano_address"]
                     ping_result = None
                     if body.get("riverark_api_key"):
                         client = RiverArkClient(
@@ -1837,7 +2202,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_topup = re.match(r"^/api/printers/([^/]+)/topup$", path)
                 if m_topup:
-                    if not self._require_operator():
+                    if not self._require_operator(target_machine_id=m_topup.group(1)):
                         return
                     body = self._read_json()
                     printer = app.db.topup_printer_bond(m_topup.group(1), float(body.get("added_ada") or 0))
@@ -1846,7 +2211,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_rtopup = re.match(r"^/api/printers/([^/]+)/royalty-topup$", path)
                 if m_rtopup:
-                    if not self._require_operator():
+                    if not self._require_operator(target_machine_id=m_rtopup.group(1)):
                         return
                     body = self._read_json()
                     printer = app.db.topup_royalty_wallet(m_rtopup.group(1), float(body.get("added_ada") or 0))
@@ -1855,7 +2220,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_mats = re.match(r"^/api/printers/([^/]+)/materials$", path)
                 if m_mats:
-                    if not self._require_operator():
+                    if not self._require_operator(target_machine_id=m_mats.group(1)):
                         return
                     body = self._read_json()
                     printer = app.db.update_printer_materials(
@@ -1867,7 +2232,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_cd = re.match(r"^/api/printers/([^/]+)/cooldown$", path)
                 if m_cd:
-                    if not self._require_operator():
+                    if not self._require_operator(target_machine_id=m_cd.group(1)):
                         return
                     printer = app.db.request_cooldown(m_cd.group(1))
                     self._send_json(200, {"printer": printer})
@@ -1875,7 +2240,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_disp = re.match(r"^/api/orders/([^/]+)/dispatch$", path)
                 if m_disp:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_disp.group(1)):
                         return
                     body = self._read_json()
                     self._send_json(
@@ -1886,7 +2251,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_ship = re.match(r"^/api/orders/([^/]+)/ship$", path)
                 if m_ship:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_ship.group(1)):
                         return
                     body = self._read_json()
                     res = app.ship_order_and_attest(
@@ -1899,7 +2264,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_slash = re.match(r"^/api/orders/([^/]+)/slash$", path)
                 if m_slash:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_slash.group(1)):
                         return
                     res = app.slash_missed_order(m_slash.group(1))
                     self._send_json(200, res)
@@ -1907,7 +2272,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_rescue = re.match(r"^/api/orders/([^/]+)/rescue$", path)
                 if m_rescue:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_rescue.group(1)):
                         return
                     body = self._read_json()
                     res = app.rescue_order_to_backup(
@@ -1919,7 +2284,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_refund = re.match(r"^/api/orders/([^/]+)/self-refund$", path)
                 if m_refund:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_refund.group(1)):
                         return
                     body = self._read_json()
                     res = app.self_refund_order(
@@ -1987,21 +2352,21 @@ def make_handler(app: SpaceFabApp):
 
                 m_swap = re.match(r"^/api/orders/([^/]+)/kit-swap$", path)
                 if m_swap:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_swap.group(1)):
                         return
                     self._send_json(200, app.db.issue_operator_kit_swap(m_swap.group(1)))
                     return
 
                 m_v2 = re.match(r"^/api/orders/([^/]+)/v2-reprint$", path)
                 if m_v2:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_v2.group(1)):
                         return
                     self._send_json(200, app.db.queue_v2_reprint(m_v2.group(1)))
                     return
 
                 m_cstatus = re.match(r"^/api/orders/([^/]+)/carrier-status$", path)
                 if m_cstatus:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_cstatus.group(1)):
                         return
                     body = self._read_json()
                     self._send_json(
@@ -2029,7 +2394,7 @@ def make_handler(app: SpaceFabApp):
 
                 m_dres = re.match(r"^/api/orders/([^/]+)/dispute/resolve$", path)
                 if m_dres:
-                    if not self._require_operator():
+                    if not self._require_operator(order_id=m_dres.group(1)):
                         return
                     body = self._read_json()
                     self._send_json(

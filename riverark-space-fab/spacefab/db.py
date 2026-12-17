@@ -150,6 +150,30 @@ CREATE TABLE IF NOT EXISTS design_status (
     first_print_bounty_ada REAL NOT NULL DEFAULT 5.0,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    auth_provider TEXT NOT NULL DEFAULT 'magic_link',
+    roles_json TEXT NOT NULL DEFAULT '["buyer"]',
+    default_designer_handle TEXT NOT NULL DEFAULT '',
+    cardano_address TEXT NOT NULL DEFAULT '',
+    operator_pkh TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    last_login_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS magic_links (
+    token_hash TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    intended_role TEXT NOT NULL DEFAULT 'buyer',
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+);
 """
 
 
@@ -183,6 +207,7 @@ class SpaceFabDB:
                     "royalty_wallet_address": "TEXT NOT NULL DEFAULT ''",
                     "royalty_wallet_ada": "REAL NOT NULL DEFAULT 125.0",
                     "supported_materials_json": 'TEXT NOT NULL DEFAULT \'["PLA","PETG","ABS","ASA","TPU"]\'',
+                    "owner_user_id": "TEXT NOT NULL DEFAULT ''",
                 },
             )
             self._ensure_columns(
@@ -217,6 +242,7 @@ class SpaceFabDB:
                     "buyer_region": "TEXT NOT NULL DEFAULT 'US'",
                     "royalty_splits_json": "TEXT NOT NULL DEFAULT '[]'",
                     "royalty_tx_chunks_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "buyer_user_id": "TEXT NOT NULL DEFAULT ''",
                 },
             )
 
@@ -416,6 +442,7 @@ class SpaceFabDB:
         accepts_card = 1 if data.get("accepts_card", True) else 0
         royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
         royalty_wallet_ada = float(data.get("royalty_wallet_ada", 125.0))
+        owner_user_id = str(data.get("owner_user_id") or "").strip()
         raw_mats = data.get("supported_materials")
         if raw_mats is not None:
             supported_mats = normalize_supported_materials(raw_mats, allow_default=False)
@@ -442,7 +469,8 @@ class SpaceFabDB:
                         stripe_account_id = CASE WHEN ? != '' THEN ? ELSE stripe_account_id END,
                         accepts_card = ?,
                         royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END,
-                        supported_materials_json = ?
+                        supported_materials_json = ?,
+                        owner_user_id = CASE WHEN ? != '' THEN ? ELSE owner_user_id END
                     WHERE machine_id = ?
                     """,
                     (
@@ -468,6 +496,8 @@ class SpaceFabDB:
                         royalty_wallet_address,
                         royalty_wallet_address,
                         supported_mats_json,
+                        owner_user_id,
+                        owner_user_id,
                         machine_id,
                     ),
                 )
@@ -481,8 +511,8 @@ class SpaceFabDB:
                         printer_model, printer_endpoint, printer_api_key,
                         bambu_serial, bambu_access_code, stripe_account_id,
                         accepts_card, royalty_wallet_address, royalty_wallet_ada,
-                        supported_materials_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        supported_materials_json, owner_user_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -505,6 +535,7 @@ class SpaceFabDB:
                         royalty_wallet_address,
                         royalty_wallet_ada,
                         supported_mats_json,
+                        owner_user_id,
                         now,
                     ),
                 )
@@ -637,6 +668,7 @@ class SpaceFabDB:
         row_data.setdefault("buyer_region", "US")
         row_data.setdefault("royalty_splits_json", "[]")
         row_data.setdefault("royalty_tx_chunks_json", "[]")
+        row_data.setdefault("buyer_user_id", "")
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -645,7 +677,7 @@ class SpaceFabDB:
                     layer_height, infill_pct, supports, quantity,
                     total_usd, shipping_method, shipping_usd,
                     filament_grams, print_hours, machine_id,
-                    buyer_name, shipping_address, shipping_zip, buyer_region,
+                    buyer_name, shipping_address, shipping_zip, buyer_region, buyer_user_id,
                     trade_no, invoice_ref, bolt11,
                     provider_invoice_id, quote_expiration, quote_expires_at,
                     sandbox, payment_status, fulfillment_status,
@@ -659,7 +691,7 @@ class SpaceFabDB:
                     :layer_height, :infill_pct, :supports, :quantity,
                     :total_usd, :shipping_method, :shipping_usd,
                     :filament_grams, :print_hours, :machine_id,
-                    :buyer_name, :shipping_address, :shipping_zip, :buyer_region,
+                    :buyer_name, :shipping_address, :shipping_zip, :buyer_region, :buyer_user_id,
                     :trade_no, :invoice_ref, :bolt11,
                     :provider_invoice_id, :quote_expiration, :quote_expires_at,
                     :sandbox, :payment_status, :fulfillment_status,
@@ -1453,3 +1485,289 @@ class SpaceFabDB:
                 "bond_slashed": False,
             }
         raise ValueError("action must be 'free_reprint', 'kit_swap', or 'quarantine_cad'.")
+
+    # ------------------------------------------------------------------
+    # Unified Accounts, Magic Links & Multi-Tenant Role Isolation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _enrich_user(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        raw_roles = d.pop("roles_json", '["buyer"]')
+        try:
+            roles = [str(r).strip().lower() for r in json.loads(raw_roles) if str(r).strip()]
+        except Exception:
+            roles = ["buyer"]
+        if "buyer" not in roles:
+            roles.insert(0, "buyer")
+        d["roles"] = roles
+        return d
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        uid = (user_id or "").strip()
+        if not uid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE user_id = ?", (uid,)).fetchone()
+            return self._enrich_user(row) if row else None
+
+    def upsert_user_by_email(
+        self,
+        email: str,
+        display_name: str = "",
+        avatar_url: str = "",
+        auth_provider: str = "magic_link",
+        grant_roles: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        import uuid
+
+        clean_email = (email or "").strip().lower()
+        if not clean_email or "@" not in clean_email:
+            raise ValueError("Valid email address is required.")
+        now = int(time.time())
+        allowed_roles = {"buyer", "designer", "operator"}
+        requested = [
+            str(r).strip().lower()
+            for r in (grant_roles or [])
+            if str(r).strip().lower() in allowed_roles
+        ]
+        fallback_name = clean_email.split("@", 1)[0].replace(".", " ").replace("_", " ").title()
+        clean_name = (display_name or "").strip()[:80] or fallback_name
+        default_handle = "@" + "".join(
+            ch for ch in clean_email.split("@", 1)[0].lower() if ch.isalnum() or ch in ("_", "-")
+        )[:28]
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM users WHERE email = ?", (clean_email,)
+            ).fetchone()
+            if existing:
+                user = self._enrich_user(existing)
+                roles = list(user["roles"])
+                for r in requested:
+                    if r not in roles:
+                        roles.append(r)
+                new_name = (display_name or "").strip()[:80] or user["display_name"] or clean_name
+                new_avatar = (avatar_url or "").strip() or user["avatar_url"]
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET display_name = ?, avatar_url = ?, auth_provider = ?,
+                        roles_json = ?, last_login_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (
+                        new_name,
+                        new_avatar,
+                        auth_provider or user["auth_provider"],
+                        json.dumps(roles),
+                        now,
+                        user["user_id"],
+                    ),
+                )
+                uid = user["user_id"]
+            else:
+                uid = f"usr_{uuid.uuid4().hex[:16]}"
+                roles = ["buyer"]
+                for r in requested:
+                    if r not in roles:
+                        roles.append(r)
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        user_id, email, display_name, avatar_url, auth_provider,
+                        roles_json, default_designer_handle, cardano_address, operator_pkh,
+                        created_at, last_login_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)
+                    """,
+                    (
+                        uid,
+                        clean_email,
+                        clean_name,
+                        (avatar_url or "").strip(),
+                        auth_provider or "magic_link",
+                        json.dumps(roles),
+                        default_handle,
+                        now,
+                        now,
+                    ),
+                )
+        return self.get_user(uid)  # type: ignore[return-value]
+
+    def grant_user_role(self, user_id: str, role: str) -> Dict[str, Any]:
+        clean_role = (role or "").strip().lower()
+        if clean_role not in ("buyer", "designer", "operator"):
+            raise ValueError("role must be 'buyer', 'designer', or 'operator'.")
+        user = self.get_user(user_id)
+        if not user:
+            raise KeyError(f"User not found: {user_id}")
+        roles = list(user["roles"])
+        if clean_role not in roles:
+            roles.append(clean_role)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET roles_json = ? WHERE user_id = ?",
+                (json.dumps(roles), user_id),
+            )
+        return self.get_user(user_id)  # type: ignore[return-value]
+
+    def link_user_cardano_wallet(
+        self,
+        user_id: str,
+        cardano_address: str,
+        operator_pkh: str = "",
+        default_designer_handle: Optional[str] = None,
+        grant_operator: bool = True,
+    ) -> Dict[str, Any]:
+        user = self.get_user(user_id)
+        if not user:
+            raise KeyError(f"User not found: {user_id}")
+        addr = (cardano_address or "").strip()
+        if not addr or not (addr.startswith("addr1") or addr.startswith("addr_test1")):
+            raise ValueError("Enter a valid Cardano address (addr1... or addr_test1...).")
+        pkh = (operator_pkh or "").strip()
+        if not pkh:
+            import hashlib
+
+            pkh = hashlib.blake2b(addr.encode("utf-8"), digest_size=28).hexdigest()
+        roles = list(user["roles"])
+        if grant_operator and "operator" not in roles:
+            roles.append("operator")
+        handle = (
+            (default_designer_handle or "").strip()[:40]
+            if default_designer_handle is not None
+            else user.get("default_designer_handle", "")
+        )
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET cardano_address = ?, operator_pkh = ?, default_designer_handle = ?, roles_json = ?
+                WHERE user_id = ?
+                """,
+                (addr, pkh, handle, json.dumps(roles), user_id),
+            )
+        return self.get_user(user_id)  # type: ignore[return-value]
+
+    def create_magic_link(
+        self,
+        token_hash: str,
+        email: str,
+        display_name: str = "",
+        intended_role: str = "buyer",
+        ttl_seconds: int = 900,
+    ) -> Dict[str, Any]:
+        clean_email = (email or "").strip().lower()
+        if not clean_email or "@" not in clean_email:
+            raise ValueError("Valid email address is required.")
+        role = (intended_role or "buyer").strip().lower()
+        if role not in ("buyer", "designer", "operator"):
+            role = "buyer"
+        now = int(time.time())
+        expires_at = now + max(60, int(ttl_seconds))
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO magic_links (token_hash, email, display_name, intended_role, expires_at, used_at, created_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (token_hash, clean_email, (display_name or "").strip()[:80], role, expires_at, now),
+            )
+        return {"email": clean_email, "intended_role": role, "expires_at": expires_at}
+
+    def consume_magic_link(self, token_hash: str) -> Dict[str, Any]:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM magic_links WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+            if not row:
+                raise ValueError("Invalid sign-in link.")
+            if row["used_at"] is not None:
+                raise ValueError("Sign-in link has already been used.")
+            if int(row["expires_at"]) < now:
+                raise ValueError("Sign-in link has expired. Please request a new one.")
+            cur = conn.execute(
+                "UPDATE magic_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL",
+                (now, token_hash),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("Sign-in link has already been used.")
+            email = str(row["email"])
+            display_name = str(row["display_name"] or "")
+            intended_role = str(row["intended_role"] or "buyer")
+
+        grant = [intended_role] if intended_role in ("designer", "operator") else []
+        user = self.upsert_user_by_email(
+            email=email,
+            display_name=display_name,
+            auth_provider="magic_link",
+            grant_roles=grant,
+        )
+        return {"user": user, "intended_role": intended_role}
+
+    def list_orders_for_buyer(self, user_id: str) -> List[Dict[str, Any]]:
+        uid = (user_id or "").strip()
+        if not uid:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM orders WHERE buyer_user_id = ? ORDER BY created_at DESC",
+                (uid,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_printers_for_operator(
+        self, user_id: str, include_shared_demo: bool = True
+    ) -> List[Dict[str, Any]]:
+        uid = (user_id or "").strip()
+        if not uid:
+            return []
+        with self._lock, self._connect() as conn:
+            if include_shared_demo:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM printers
+                    WHERE owner_user_id = ? OR owner_user_id = ''
+                    ORDER BY (owner_user_id = ?) DESC, bond_lovelace DESC, jobs_completed DESC
+                    """,
+                    (uid, uid),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM printers
+                    WHERE owner_user_id = ?
+                    ORDER BY bond_lovelace DESC, jobs_completed DESC
+                    """,
+                    (uid,),
+                ).fetchall()
+            return [
+                self._enrich_printer(r, self._active_unshipped_usd(conn, r["machine_id"]))
+                for r in rows
+            ]
+
+    def list_orders_for_operator(
+        self, user_id: str, include_shared_demo: bool = True
+    ) -> List[Dict[str, Any]]:
+        printers = self.list_printers_for_operator(user_id, include_shared_demo=include_shared_demo)
+        mids = [p["machine_id"] for p in printers]
+        if not mids:
+            return []
+        placeholders = ",".join("?" for _ in mids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM orders WHERE machine_id IN ({placeholders}) ORDER BY created_at DESC",
+                tuple(mids),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def printer_owned_by(self, machine_id: str, user_id: str) -> bool:
+        """Returns True if printer is an unowned demo node or owned by user_id; False if owned by another operator."""
+        p = self.get_printer(machine_id)
+        if not p:
+            return True
+        owner = str(p.get("owner_user_id") or "").strip()
+        if not owner:
+            return True
+        return owner == (user_id or "").strip()

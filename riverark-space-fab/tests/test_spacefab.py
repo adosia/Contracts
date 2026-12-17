@@ -1227,5 +1227,223 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
             mock_srv.server_close()
 
 
+class TestUnifiedAuthAndMultiTenantIsolation(unittest.TestCase):
+    """Verify Google/Email magic-link sessions, CIP-30 wallet binding, buyer order history, and multi-tenant isolation."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.server = run_server(
+            host="127.0.0.1",
+            port=0,
+            data_dir=root / "data",
+            models_dir=root / "models",
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def _req(self, method: str, path: str, body=None, cookie: str = "", headers=None):
+        data = None
+        hdrs = dict(headers or {})
+        if cookie:
+            hdrs["Cookie"] = cookie
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        req = urlrequest.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urlrequest.urlopen(req, timeout=10) as resp:
+                sc = resp.headers.get("Set-Cookie") or ""
+                return resp.status, json.loads(resp.read().decode("utf-8")), sc
+        except urlerror.HTTPError as exc:
+            sc = exc.headers.get("Set-Cookie") or ""
+            return exc.code, json.loads(exc.read().decode("utf-8")), sc
+
+    @staticmethod
+    def _cookie_pair(set_cookie_hdr: str) -> str:
+        return (set_cookie_hdr or "").split(";", 1)[0].strip()
+
+    def test_magic_link_single_use_buyer_orders_and_operator_isolation(self) -> None:
+        # 1. Anonymous session check
+        code, me0, _ = self._req("GET", "/api/auth/me")
+        self.assertEqual(code, 200)
+        self.assertFalse(me0["authenticated"])
+
+        # 2. Operator A signs in via Passwordless Email Magic Link (intended_role=operator)
+        code, ml, _ = self._req(
+            "POST",
+            "/api/auth/magic-link",
+            body={"email": "op_alpha@adosia.io", "display_name": "Alpha Print Lab", "intended_role": "operator"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(ml["dev_verify_url"])
+        verify_path = ml["dev_verify_url"].split(f"127.0.0.1:{self.port}", 1)[1] + "&json=1"
+
+        code, v1, sc_alpha = self._req("GET", verify_path)
+        self.assertEqual(code, 200)
+        self.assertTrue(v1["authenticated"])
+        self.assertIn("operator", v1["user"]["roles"])
+        self.assertIn("HttpOnly", sc_alpha)
+        cookie_alpha = self._cookie_pair(sc_alpha)
+
+        # Single-use check: replaying same magic link fails with 400
+        code, replay, _ = self._req("GET", verify_path)
+        self.assertEqual(code, 400)
+        self.assertIn("used", replay["error"].lower())
+
+        # Session cookie authenticates GET /api/auth/me
+        code, me_alpha, _ = self._req("GET", "/api/auth/me", cookie=cookie_alpha)
+        self.assertEqual(code, 200)
+        self.assertTrue(me_alpha["authenticated"])
+        self.assertEqual(me_alpha["user"]["email"], "op_alpha@adosia.io")
+
+        # 3. Operator A links CIP-30 Cardano wallet via signed challenge
+        code, ch, _ = self._req("POST", "/api/auth/wallet-challenge", cookie=cookie_alpha)
+        self.assertEqual(code, 200)
+        self.assertTrue(ch["challenge_token"])
+
+        code, wl, _ = self._req(
+            "POST",
+            "/api/auth/wallet-link",
+            cookie=cookie_alpha,
+            body={
+                "cardano_address": "addr1q9alphaoperatorpayout0000000000000000000000000000000",
+                "challenge_token": ch["challenge_token"],
+                "default_designer_handle": "@alphalab",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(wl["user"]["default_designer_handle"], "@alphalab")
+        self.assertTrue(wl["user"]["operator_pkh"])
+
+        # 4. Operator A registers a dedicated printer node (auto-owned by Operator A)
+        code, reg_a, _ = self._req(
+            "POST",
+            "/api/printers",
+            cookie=cookie_alpha,
+            body={
+                "machine_id": "OP-ALPHA-X1C",
+                "display_name": "Alpha Private X1C",
+                "region_code": "US-EAST",
+                "bond_ada": 600,
+                "supported_materials": ["PLA", "PETG", "ABS", "ASA"],
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(reg_a["printer"]["owner_user_id"], me_alpha["user"]["user_id"])
+
+        # 5. Operator B signs in via Dev Google -> cannot mutate Operator A's private printer (403)!
+        code, gb, sc_beta = self._req(
+            "POST",
+            "/api/auth/dev-google",
+            body={"email": "op_beta@gmail.com", "display_name": "Beta Maker", "intended_role": "operator"},
+        )
+        self.assertEqual(code, 200)
+        cookie_beta = self._cookie_pair(sc_beta)
+
+        code, blocked_mats, _ = self._req(
+            "POST",
+            "/api/printers/OP-ALPHA-X1C/materials",
+            cookie=cookie_beta,
+            body={"supported_materials": ["PLA"]},
+        )
+        self.assertEqual(code, 403)
+        self.assertIn("another operator", blocked_mats["error"].lower())
+
+        code, blocked_topup, _ = self._req(
+            "POST",
+            "/api/printers/OP-ALPHA-X1C/topup",
+            cookie=cookie_beta,
+            body={"added_ada": 50},
+        )
+        self.assertEqual(code, 403)
+
+        # Anonymous caller also blocked (401) from mutating Operator A's owned printer
+        code, anon_blocked, _ = self._req(
+            "POST",
+            "/api/printers/OP-ALPHA-X1C/materials",
+            body={"supported_materials": ["PLA"]},
+        )
+        self.assertEqual(code, 401)
+
+        # Multi-tenant scope=mine hides OP-ALPHA-X1C from Operator B, shows it to Operator A
+        code, beta_fleet, _ = self._req("GET", "/api/printers?scope=mine", cookie=cookie_beta)
+        self.assertEqual(code, 200)
+        self.assertNotIn("OP-ALPHA-X1C", [p["machine_id"] for p in beta_fleet["printers"]])
+
+        code, alpha_fleet, _ = self._req("GET", "/api/printers?scope=mine", cookie=cookie_alpha)
+        self.assertEqual(code, 200)
+        self.assertIn("OP-ALPHA-X1C", [p["machine_id"] for p in alpha_fleet["printers"]])
+
+        # Operator A succeeds mutating their own printer (200)
+        code, ok_mats, _ = self._req(
+            "POST",
+            "/api/printers/OP-ALPHA-X1C/materials",
+            cookie=cookie_alpha,
+            body={"supported_materials": ["PLA", "PETG", "ASA", "TPU"]},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("TPU", ok_mats["printer"]["supported_materials"])
+
+        # 6. Signed-in Buyer places order -> GET /api/my-orders returns it; buyer without operator role gets 403 on operator endpoints
+        code, buyer_login, sc_buyer = self._req(
+            "POST",
+            "/api/auth/dev-google",
+            body={"email": "shopper@gmail.com", "display_name": "Jane Buyer", "intended_role": "buyer"},
+        )
+        self.assertEqual(code, 200)
+        cookie_buyer = self._cookie_pair(sc_buyer)
+
+        code, role_denied, _ = self._req(
+            "POST",
+            "/api/printers/ADOSIA-PRINTER-01/topup",
+            cookie=cookie_buyer,
+            body={"added_ada": 10},
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(role_denied.get("role_required"), "operator")
+
+        code, buyer_order, _ = self._req(
+            "POST",
+            "/api/orders",
+            cookie=cookie_buyer,
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "machine_id": "OP-ALPHA-X1C",
+                "shipping_zip": "10001",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(buyer_order["order"]["buyer_name"], "Jane Buyer")
+
+        code, my_ords, _ = self._req("GET", "/api/my-orders", cookie=cookie_buyer)
+        self.assertEqual(code, 200)
+        self.assertEqual(len(my_ords["orders"]), 1)
+        self.assertEqual(my_ords["orders"][0]["order_id"], buyer_order["order"]["order_id"])
+
+        # Role upgrade via POST /api/auth/enable-role
+        code, upgraded, _ = self._req(
+            "POST",
+            "/api/auth/enable-role",
+            cookie=cookie_buyer,
+            body={"role": "designer"},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("designer", upgraded["user"]["roles"])
+
+        # Logout clears cookie
+        code, out, sc_clear = self._req("POST", "/api/auth/logout", cookie=cookie_buyer)
+        self.assertEqual(code, 200)
+        self.assertIn("Max-Age=0", sc_clear)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -62,6 +62,9 @@
     quoteTotalSec: 60,
     designerMode: 'single',  // 'single' | 'kit'
     designerFiles: [],       // [{ file, base64, preflight, name, quantity, role }]
+    authUser: null,
+    authProviders: { google_live: false, smtp_live: false },
+    operatorPrinters: [],
   };
 
   function loadCartFromStorage() {
@@ -1954,6 +1957,16 @@
   async function loadPrinters() {
     var data = await api('/api/printers');
     state.printers = data.printers || [];
+    if (state.authUser) {
+      try {
+        var mine = await api('/api/printers?scope=mine');
+        state.operatorPrinters = mine.printers || [];
+      } catch (_) {
+        state.operatorPrinters = state.printers;
+      }
+    } else {
+      state.operatorPrinters = state.printers;
+    }
     document.getElementById('oracleVkey').textContent = data.oracle_vkey || '';
     var activePrinters = state.printers.filter(function (p) { return p.status === 'Active'; });
     var totalBond = activePrinters.reduce(function (acc, p) { return acc + (p.bond_ada || 0); }, 0);
@@ -2096,7 +2109,8 @@
   function renderFleetList() {
     var wrap = document.getElementById('fleetList');
     wrap.innerHTML = '';
-    state.printers.forEach(function (p) {
+    var fleetNodes = state.authUser ? state.operatorPrinters : state.printers;
+    fleetNodes.forEach(function (p) {
       var pMats = p.supported_materials || ALL_MATERIALS;
       var matToggleBtns = ALL_MATERIALS.map(function (m) {
         var on = pMats.indexOf(m) !== -1;
@@ -2577,7 +2591,8 @@
   // ---------------------------------------------------------------------------
 
   async function loadOrdersAndAttestations() {
-    var [ordData, attData] = await Promise.all([api('/api/orders'), api('/api/attestations')]);
+    var ordersUrl = state.authUser ? '/api/orders?scope=mine' : '/api/orders';
+    var [ordData, attData] = await Promise.all([api(ordersUrl), api('/api/attestations')]);
     state.orders = ordData.orders || [];
     state.attestations = attData.attestations || [];
     document.getElementById('oracleVkey').textContent = attData.oracle_vkey || '';
@@ -2896,12 +2911,431 @@
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Unified Authentication, Account Menu, Role Banners & CIP-30 Wallet Binding
+  // ---------------------------------------------------------------------------
+
+  function openAuthModal(intendedRole) {
+    var sel = document.getElementById('authIntendedRole');
+    if (sel && intendedRole) sel.value = intendedRole;
+    document.getElementById('magicResultBox').style.display = 'none';
+    document.getElementById('devGoogleBox').style.display = 'none';
+    document.getElementById('authModal').classList.add('open');
+  }
+
+  function closeAuthModal() {
+    document.getElementById('authModal').classList.remove('open');
+  }
+
+  function closeAccountDropdown() {
+    var dd = document.getElementById('accountDropdown');
+    var btn = document.getElementById('btnAccountMenu');
+    if (dd) dd.style.display = 'none';
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function prefillFormsFromUser(u) {
+    if (!u) return;
+    var bName = document.getElementById('buyerName');
+    if (bName && !bName.value.trim() && u.display_name) bName.value = u.display_name;
+    var cbName = document.getElementById('cartBuyerName');
+    if (cbName && !cbName.value.trim() && u.display_name) cbName.value = u.display_name;
+    var dHandle = document.getElementById('desHandle');
+    if (dHandle && (!dHandle.value.trim() || dHandle.value.trim() === 'Community Designer') && u.default_designer_handle) {
+      dHandle.value = u.default_designer_handle;
+    }
+    var dAddr = document.getElementById('desAddress');
+    if (dAddr && !dAddr.value.trim() && u.cardano_address) dAddr.value = u.cardano_address;
+    var pForm = document.getElementById('printerForm');
+    if (pForm && u.cardano_address) {
+      var pRoy = pForm.querySelector('input[name="royalty_wallet_address"]');
+      if (pRoy && !pRoy.value.trim()) pRoy.value = u.cardano_address;
+    }
+  }
+
+  function renderAuthUI() {
+    var u = state.authUser;
+    var btnOpen = document.getElementById('btnOpenAuth');
+    var acctWrap = document.getElementById('accountMenuWrap');
+    var gLbl = document.getElementById('btnGoogleSignInLbl');
+    if (gLbl) {
+      gLbl.textContent = state.authProviders.google_live
+        ? 'Continue with Google'
+        : 'Continue with Google (Local Dev)';
+    }
+
+    if (u) {
+      if (btnOpen) btnOpen.style.display = 'none';
+      if (acctWrap) acctWrap.style.display = 'block';
+      var av = document.getElementById('acctAvatar');
+      if (av) {
+        if (u.avatar_url) {
+          av.innerHTML = '<img src="' + escapeHtml(u.avatar_url) + '" alt="" />';
+        } else {
+          av.textContent = (u.display_name || u.email || 'A').charAt(0).toUpperCase();
+        }
+      }
+      var lbl = document.getElementById('acctLabel');
+      if (lbl) lbl.textContent = (u.display_name || u.email || 'Account').split(' ')[0];
+      var ddName = document.getElementById('acctDdName');
+      if (ddName) ddName.textContent = u.display_name || 'Adosia Member';
+      var ddEmail = document.getElementById('acctDdEmail');
+      if (ddEmail) ddEmail.textContent = u.email || '';
+      var ddRoles = document.getElementById('acctDdRoles');
+      if (ddRoles) {
+        ddRoles.innerHTML = (u.roles || ['buyer']).map(function (r) {
+          return '<span class="acct-role-chip">' + escapeHtml(r) + '</span>';
+        }).join('');
+      }
+      prefillFormsFromUser(u);
+    } else {
+      if (btnOpen) btnOpen.style.display = 'inline-flex';
+      if (acctWrap) acctWrap.style.display = 'none';
+      closeAccountDropdown();
+    }
+
+    // Designer Studio Auth Banner
+    var desBanner = document.getElementById('designerAuthBanner');
+    if (desBanner) {
+      if (u) {
+        desBanner.className = 'role-auth-banner signed-in';
+        desBanner.innerHTML =
+          '<div>Signed in as <strong>' + escapeHtml(u.display_name || u.email) + '</strong> (' +
+            escapeHtml(u.default_designer_handle || '@creator') + ')' +
+            (u.cardano_address
+              ? ' &middot; Payout wallet <code class="mono">' + escapeHtml(u.cardano_address.slice(0, 14)) + '...</code>'
+              : ' &middot; No Cardano payout address linked yet') +
+          '</div>' +
+          '<div class="rab-actions">' +
+            '<button class="btn btn-secondary btn-sm" type="button" id="btnDesLinkWallet">' +
+              (u.cardano_address ? 'Update Cardano Wallet' : 'Link Cardano Wallet') +
+            '</button>' +
+          '</div>';
+        var bDesW = document.getElementById('btnDesLinkWallet');
+        if (bDesW) bDesW.addEventListener('click', openWalletModal);
+      } else {
+        desBanner.className = 'role-auth-banner';
+        desBanner.innerHTML =
+          '<div><strong>Sign in to claim your Creator Profile</strong> - auto-fill your handle &amp; Cardano ADA royalty address across sessions.</div>' +
+          '<div class="rab-actions"><button class="btn btn-cta btn-sm" type="button" id="btnDesSignIn">Sign In with Google / Email</button></div>';
+        var bDesS = document.getElementById('btnDesSignIn');
+        if (bDesS) bDesS.addEventListener('click', function () { openAuthModal('designer'); });
+      }
+    }
+
+    // Operator Portal Auth Banner
+    var opBanner = document.getElementById('operatorAuthBanner');
+    if (opBanner) {
+      if (u) {
+        var hasOp = (u.roles || []).indexOf('operator') !== -1;
+        opBanner.className = 'role-auth-banner signed-in';
+        opBanner.innerHTML =
+          '<div><strong>Operator Account:</strong> ' + escapeHtml(u.display_name || u.email) +
+            (hasOp ? ' &middot; Multi-tenant isolation active (showing your fleet &amp; orders)' : ' &middot; Enable Operator role to register &amp; manage your printers') +
+            (u.cardano_address ? ' &middot; CIP-30 <code class="mono">' + escapeHtml(u.cardano_address.slice(0, 14)) + '...</code>' : '') +
+          '</div>' +
+          '<div class="rab-actions">' +
+            (!hasOp ? '<button class="btn btn-cta btn-sm" type="button" id="btnEnableOpRole">Enable Operator Access</button>' : '') +
+            '<button class="btn btn-secondary btn-sm" type="button" id="btnOpLinkWallet">' +
+              (u.cardano_address ? 'Cardano Wallet Linked' : 'Connect Cardano Wallet') +
+            '</button>' +
+          '</div>';
+        var bEnOp = document.getElementById('btnEnableOpRole');
+        if (bEnOp) {
+          bEnOp.addEventListener('click', async function () {
+            try {
+              var res = await api('/api/auth/enable-role', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ role: 'operator' }),
+              });
+              state.authUser = res.user;
+              renderAuthUI();
+              loadPrinters();
+              loadOrdersAndAttestations();
+              toast('Operator access enabled for your account.', 'ok');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+        }
+        var bOpW = document.getElementById('btnOpLinkWallet');
+        if (bOpW) bOpW.addEventListener('click', openWalletModal);
+      } else {
+        opBanner.className = 'role-auth-banner';
+        opBanner.innerHTML =
+          '<div><strong>Operator Sign-In:</strong> Sign in with Google or Email to isolate your printers &amp; bind your Cardano ADA Bond wallet.</div>' +
+          '<div class="rab-actions"><button class="btn btn-cta btn-sm" type="button" id="btnOpSignIn">Operator Sign In</button></div>';
+        var bOpS = document.getElementById('btnOpSignIn');
+        if (bOpS) bOpS.addEventListener('click', function () { openAuthModal('operator'); });
+      }
+    }
+  }
+
+  async function loadAuthSession() {
+    try {
+      var res = await api('/api/auth/me');
+      state.authUser = res.authenticated ? res.user : null;
+      state.authProviders = res.providers || { google_live: false, smtp_live: false };
+    } catch (_) {
+      state.authUser = null;
+    }
+    renderAuthUI();
+  }
+
+  async function openMyOrdersModal() {
+    closeAccountDropdown();
+    var modal = document.getElementById('myOrdersModal');
+    var list = document.getElementById('myOrdersList');
+    modal.classList.add('open');
+    list.innerHTML = '<div style="padding:18px 0;color:#71717a;font-size:0.84rem">Loading your orders...</div>';
+    try {
+      var res = await api('/api/my-orders');
+      var orders = res.orders || [];
+      if (!orders.length) {
+        list.innerHTML = '<div style="padding:18px 0;color:#71717a;font-size:0.84rem">No orders placed under this account yet. Any order you place while signed in appears here automatically.</div>';
+        return;
+      }
+      list.innerHTML = orders.map(function (o) {
+        return '<div class="my-order-row">' +
+          '<div class="my-order-top">' +
+            '<span>' + escapeHtml(o.model_name) + ' (&times;' + o.quantity + ')</span>' +
+            '<span class="num">$' + Number(o.total_usd || 0).toFixed(2) + '</span>' +
+          '</div>' +
+          '<div class="my-order-meta">' +
+            '<span class="mono">' + escapeHtml(o.order_id) + '</span> &middot; ' +
+            escapeHtml(o.material) + ' &middot; ' +
+            escapeHtml(o.payment_status) + ' / ' + escapeHtml(o.fulfillment_status) +
+            ' &middot; <a href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener" style="color:#ea580c;font-weight:700">Track Order &rarr;</a>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    } catch (err) {
+      list.innerHTML = '<div style="padding:14px;color:#b91c1c;font-size:0.84rem">' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  function openWalletModal() {
+    closeAccountDropdown();
+    if (!state.authUser) {
+      toast('Sign in first to link a Cardano wallet to your account.', 'err');
+      openAuthModal('operator');
+      return;
+    }
+    var modal = document.getElementById('walletModal');
+    var wrap = document.getElementById('cip30DetectedWrap');
+    var addrInp = document.getElementById('walletAddrInput');
+    var handleInp = document.getElementById('walletHandleInput');
+    if (addrInp) addrInp.value = state.authUser.cardano_address || '';
+    if (handleInp) handleInp.value = state.authUser.default_designer_handle || '';
+
+    var known = ['lace', 'eternl', 'vespr', 'yoroi', 'nami', 'flint'];
+    var found = [];
+    if (window.cardano) {
+      known.forEach(function (k) {
+        if (window.cardano[k] && typeof window.cardano[k].enable === 'function') {
+          found.push({ id: k, name: (window.cardano[k].name || k).toUpperCase() });
+        }
+      });
+    }
+    if (found.length) {
+      wrap.innerHTML = found.map(function (w) {
+        return '<button class="cip30-btn" type="button" data-cip30="' + escapeHtml(w.id) + '">Connect ' + escapeHtml(w.name) + '</button>';
+      }).join('');
+      wrap.querySelectorAll('[data-cip30]').forEach(function (btn) {
+        btn.addEventListener('click', function () { connectCip30Wallet(btn.dataset.cip30); });
+      });
+    } else {
+      wrap.innerHTML = '<div style="grid-column:1/-1;font-size:0.78rem;color:#52525b;padding:8px 10px;background:#f4f4f5;border-radius:10px">No browser CIP-30 extension (Lace, Eternl, Vespr, Yoroi) detected in this window. Paste your Cardano address below to bind it now.</div>';
+    }
+    modal.classList.add('open');
+  }
+
+  async function connectCip30Wallet(walletKey) {
+    try {
+      var walletApi = await window.cardano[walletKey].enable();
+      var ch = await api('/api/auth/wallet-challenge', { method: 'POST' });
+      var changeAddr = '';
+      try {
+        var used = await walletApi.getUsedAddresses();
+        changeAddr = (used && used[0]) || (await walletApi.getChangeAddress()) || '';
+      } catch (_) {}
+      // CIP-30 returns CBOR hex address; if user also enters bech32 addr1..., prefer bech32
+      var existing = document.getElementById('walletAddrInput').value.trim();
+      var bech32Addr = existing && (existing.indexOf('addr1') === 0 || existing.indexOf('addr_test1') === 0)
+        ? existing
+        : '';
+      if (!bech32Addr) {
+        toast(walletKey.toUpperCase() + ' connected! Paste your bech32 addr1... address below to complete binding.', 'ok');
+        document.getElementById('walletAddrInput').focus();
+        return;
+      }
+      var res = await api('/api/auth/wallet-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardano_address: bech32Addr,
+          challenge_token: ch.challenge_token,
+          default_designer_handle: document.getElementById('walletHandleInput').value.trim(),
+          grant_operator: true,
+        }),
+      });
+      state.authUser = res.user;
+      renderAuthUI();
+      document.getElementById('walletModal').classList.remove('open');
+      toast('Linked ' + walletKey.toUpperCase() + ' Cardano wallet to your account!', 'ok');
+      loadPrinters();
+    } catch (err) {
+      toast('Wallet connect failed: ' + err.message, 'err');
+    }
+  }
+
+  document.getElementById('btnOpenAuth').addEventListener('click', function () { openAuthModal('buyer'); });
+  document.getElementById('btnCloseAuthModal').addEventListener('click', closeAuthModal);
+  document.getElementById('authModal').addEventListener('click', function (e) {
+    if (e.target === e.currentTarget) closeAuthModal();
+  });
+
+  document.getElementById('btnGoogleSignIn').addEventListener('click', function () {
+    var role = document.getElementById('authIntendedRole').value || 'buyer';
+    if (state.authProviders.google_live) {
+      window.location.href = '/api/auth/google?role=' + encodeURIComponent(role);
+    } else {
+      var box = document.getElementById('devGoogleBox');
+      box.style.display = box.style.display === 'none' ? 'block' : 'none';
+      var inp = document.getElementById('devGoogleEmail');
+      if (inp && box.style.display === 'block') inp.focus();
+    }
+  });
+
+  document.getElementById('btnDevGoogleSubmit').addEventListener('click', async function () {
+    var email = document.getElementById('devGoogleEmail').value.trim();
+    var name = document.getElementById('devGoogleName').value.trim();
+    var role = document.getElementById('authIntendedRole').value || 'buyer';
+    if (!email) { toast('Enter an email for local Google sign-in.', 'err'); return; }
+    try {
+      var res = await api('/api/auth/dev-google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email, display_name: name, intended_role: role }),
+      });
+      state.authUser = res.user;
+      renderAuthUI();
+      closeAuthModal();
+      toast('Signed in as ' + (res.user.display_name || res.user.email) + '!', 'ok');
+      loadPrinters();
+      if (role === 'designer') switchTab('designer');
+      else if (role === 'operator') switchTab('orders');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  document.getElementById('magicLinkForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var email = document.getElementById('magicEmail').value.trim();
+    var name = document.getElementById('magicName').value.trim();
+    var role = document.getElementById('authIntendedRole').value || 'buyer';
+    var box = document.getElementById('magicResultBox');
+    try {
+      var res = await api('/api/auth/magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email, display_name: name, intended_role: role }),
+      });
+      box.style.display = 'block';
+      if (res.sent_via_email) {
+        box.innerHTML = '<strong>Sign-in link sent to ' + escapeHtml(res.email) + '!</strong> Check your inbox (expires in 15 minutes).';
+      } else {
+        box.innerHTML =
+          '<strong>Local Dev Magic Link Ready for ' + escapeHtml(res.email) + ':</strong><br/>' +
+          '<a href="' + escapeHtml(res.dev_verify_url) + '">Click to Sign In Instantly &rarr;</a>';
+      }
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  document.getElementById('btnAccountMenu').addEventListener('click', function (e) {
+    e.stopPropagation();
+    var dd = document.getElementById('accountDropdown');
+    var open = dd.style.display === 'none';
+    dd.style.display = open ? 'block' : 'none';
+    this.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.addEventListener('click', function (e) {
+    var wrap = document.getElementById('accountMenuWrap');
+    if (wrap && !wrap.contains(e.target)) closeAccountDropdown();
+  });
+
+  document.getElementById('btnMenuMyOrders').addEventListener('click', openMyOrdersModal);
+  document.getElementById('btnMenuDesigner').addEventListener('click', function () {
+    closeAccountDropdown();
+    switchTab('designer');
+  });
+  document.getElementById('btnMenuOperator').addEventListener('click', function () {
+    closeAccountDropdown();
+    switchTab('orders');
+  });
+  document.getElementById('btnMenuWallet').addEventListener('click', openWalletModal);
+  document.getElementById('btnConnectWallet').addEventListener('click', openWalletModal);
+
+  document.getElementById('btnMenuLogout').addEventListener('click', async function () {
+    closeAccountDropdown();
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+      state.authUser = null;
+      renderAuthUI();
+      loadPrinters();
+      if (state.mode === 'operator') loadOrdersAndAttestations();
+      toast('Signed out.', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  document.getElementById('btnCloseMyOrders').addEventListener('click', function () {
+    document.getElementById('myOrdersModal').classList.remove('open');
+  });
+  document.getElementById('myOrdersModal').addEventListener('click', function (e) {
+    if (e.target === e.currentTarget) document.getElementById('myOrdersModal').classList.remove('open');
+  });
+
+  document.getElementById('btnCloseWalletModal').addEventListener('click', function () {
+    document.getElementById('walletModal').classList.remove('open');
+  });
+  document.getElementById('walletModal').addEventListener('click', function (e) {
+    if (e.target === e.currentTarget) document.getElementById('walletModal').classList.remove('open');
+  });
+
+  document.getElementById('walletManualForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    try {
+      var res = await api('/api/auth/wallet-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardano_address: document.getElementById('walletAddrInput').value.trim(),
+          default_designer_handle: document.getElementById('walletHandleInput').value.trim(),
+          grant_operator: true,
+        }),
+      });
+      state.authUser = res.user;
+      renderAuthUI();
+      document.getElementById('walletModal').classList.remove('open');
+      toast('Cardano wallet saved & Operator role enabled!', 'ok');
+      loadPrinters();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
   // Boot
   renderSwatches();
   syncMaterialButtons();
   renderCartBadge();
-  loadCatalog();
-  loadPrinters();
+  loadAuthSession().then(function () {
+    loadCatalog();
+    loadPrinters();
+    try {
+      var params = new URLSearchParams(window.location.search);
+      var reqTab = params.get('tab');
+      if (reqTab && ['marketplace', 'studio', 'designer', 'orders', 'fleet'].indexOf(reqTab) !== -1) {
+        switchTab(reqTab);
+        window.history.replaceState({}, '', '/');
+      }
+    } catch (_) {}
+  });
 
   // Lightweight catalog watcher (1 item per check every 12s so 3,000+ models stay feather-light)
   var lastKnownTotal = null;

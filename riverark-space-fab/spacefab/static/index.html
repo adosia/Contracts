@@ -51,6 +51,26 @@
           <span id="cartBadgeCount" class="cart-count num">0</span>
         </button>
         <button id="btnModeToggle" class="btn btn-secondary btn-sm mode-toggle" type="button">Operator Portal</button>
+        <button id="btnOpenAuth" class="btn btn-secondary btn-sm auth-trigger" type="button">Sign In</button>
+        <div id="accountMenuWrap" class="acct-wrap" style="display:none">
+          <button id="btnAccountMenu" class="acct-pill" type="button" aria-haspopup="true" aria-expanded="false">
+            <span id="acctAvatar" class="acct-avatar">A</span>
+            <span id="acctLabel" class="acct-name">Account</span>
+          </button>
+          <div id="accountDropdown" class="acct-dropdown" style="display:none">
+            <div class="acct-dd-head">
+              <strong id="acctDdName">User</strong>
+              <span id="acctDdEmail">user@example.com</span>
+              <div id="acctDdRoles" class="acct-dd-roles"></div>
+            </div>
+            <button id="btnMenuMyOrders" class="acct-dd-item" type="button">My Orders</button>
+            <button id="btnMenuDesigner" class="acct-dd-item" type="button">Designer Studio</button>
+            <button id="btnMenuOperator" class="acct-dd-item" type="button">Operator Portal</button>
+            <button id="btnMenuWallet" class="acct-dd-item" type="button">Link Cardano Wallet (CIP-30)</button>
+            <div class="acct-dd-sep"></div>
+            <button id="btnMenuLogout" class="acct-dd-item danger" type="button">Sign Out</button>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -472,6 +492,8 @@
         </div>
       </div>
 
+      <div id="designerAuthBanner" class="role-auth-banner"></div>
+
       <div class="ops-grid">
         <div class="panel">
           <form id="designerForm" class="des-form">
@@ -641,6 +663,7 @@
          TAB 4 (OPERATOR PORTAL): FULFILLMENT & SHIPPING
          ================================================================ -->
     <section id="tab-orders" class="tab-panel">
+      <div id="operatorAuthBanner" class="role-auth-banner"></div>
       <div class="ops-kpi-strip">
         <div class="kpi-card">
           <span class="kpi-label">TOTAL ORDERS</span>
@@ -751,7 +774,10 @@
                 <h2>Active ADA-Bonded Printer Nodes</h2>
                 <p>Wallet A holds your yield-earning ADA Bond on Cardano; Wallet B is your separate Royalty &amp; Gas Wallet (toppable via direct ADA transfer or MoonPay) that pays per-print designer royalties &amp; Cardano tx fees.</p>
               </div>
-              <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">Operator Key</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button id="btnConnectWallet" class="btn btn-cta btn-sm" type="button">Connect Cardano Wallet</button>
+                <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">Operator Key</button>
+              </div>
             </div>
             <div id="fleetList"></div>
           </div>
@@ -1149,6 +1175,112 @@
           <button id="btnReceiptDone" class="btn pay-ln btn-sm" type="button">Continue Browsing Marketplace</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       UNIFIED SIGN-IN SHEET (GOOGLE OAUTH + PASSWORDLESS MAGIC LINK)
+       ================================================================ -->
+  <div id="authModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="pay-sheet auth-sheet">
+      <div class="pay-sheet-head">
+        <div class="pay-brand">
+          <img class="pay-brand-icon" src="/assets/adosia-icon.png" alt="Adosia" />
+          <div class="pay-brand-copy">
+            <img class="pay-brand-wordmark" src="/assets/adosia-wordmark-dark.png" alt="Adosia" />
+            <span id="authModalTitle" class="pay-brand-sub">Sign in to Space Fab</span>
+          </div>
+        </div>
+        <button id="btnCloseAuthModal" class="btn-icon-light" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <p class="auth-lead">One account for Shopping, Designer Studio &amp; Operator Portal. Guest checkout is always available.</p>
+
+      <div class="auth-role-pick">
+        <label class="co-lbl" for="authIntendedRole">Sign in as</label>
+        <select id="authIntendedRole">
+          <option value="buyer">Shopper (Save Orders &amp; Pre-Fill Checkout)</option>
+          <option value="designer">Designer (Publish STLs &amp; Track Royalties)</option>
+          <option value="operator">Printer Operator (Manage My Bonded Fleet)</option>
+        </select>
+      </div>
+
+      <button id="btnGoogleSignIn" class="btn-google" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>
+        <span id="btnGoogleSignInLbl">Continue with Google</span>
+      </button>
+
+      <div id="devGoogleBox" class="auth-dev-box" style="display:none">
+        <div class="auth-dev-title">Local Dev Mode (set GOOGLE_CLIENT_ID &amp; GOOGLE_CLIENT_SECRET for live OAuth)</div>
+        <div class="co-form">
+          <input id="devGoogleEmail" type="email" placeholder="you@gmail.com" />
+          <input id="devGoogleName" type="text" placeholder="Display Name (e.g. Kyle Solomon)" />
+          <button id="btnDevGoogleSubmit" class="btn btn-cta btn-sm" type="button">Complete Local Google Sign-In</button>
+        </div>
+      </div>
+
+      <div class="auth-divider"><span>or sign in with email</span></div>
+
+      <form id="magicLinkForm" class="co-form">
+        <div>
+          <label class="co-lbl" for="magicEmail">Email Address</label>
+          <input id="magicEmail" type="email" placeholder="you@domain.com" required />
+        </div>
+        <div>
+          <label class="co-lbl" for="magicName">Name (optional)</label>
+          <input id="magicName" type="text" placeholder="Your name or studio" />
+        </div>
+        <button id="btnSendMagic" class="btn pay-strike" type="submit">Send One-Click Sign-In Link</button>
+      </form>
+
+      <div id="magicResultBox" class="auth-magic-result" style="display:none"></div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       MY ORDERS MODAL (SIGNED-IN BUYER ORDER HISTORY)
+       ================================================================ -->
+  <div id="myOrdersModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="myOrdersTitle">
+    <div class="pay-sheet" style="max-width:560px">
+      <div class="pay-sheet-head">
+        <div>
+          <h3 id="myOrdersTitle" style="margin:0;font-size:1.1rem;color:#09090b">My Orders</h3>
+          <span style="font-size:0.78rem;color:#71717a">Orders linked to your signed-in account</span>
+        </div>
+        <button id="btnCloseMyOrders" class="btn-icon-light" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="myOrdersList" class="my-orders-list"></div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       CARDANO WALLET (CIP-30) LINK MODAL
+       ================================================================ -->
+  <div id="walletModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="walletModalTitle">
+    <div class="pay-sheet" style="max-width:460px">
+      <div class="pay-sheet-head">
+        <div>
+          <h3 id="walletModalTitle" style="margin:0;font-size:1.08rem;color:#09090b">Link Cardano Wallet (CIP-30)</h3>
+          <span style="font-size:0.78rem;color:#71717a">Used for Operator ADA Bonds &amp; Designer ADA Royalties</span>
+        </div>
+        <button id="btnCloseWalletModal" class="btn-icon-light" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="cip30DetectedWrap" class="cip30-grid"></div>
+
+      <div class="auth-divider"><span>or enter your Cardano address</span></div>
+
+      <form id="walletManualForm" class="co-form">
+        <div>
+          <label class="co-lbl" for="walletAddrInput">Cardano Payout / Operator Address</label>
+          <input id="walletAddrInput" type="text" placeholder="addr1q... or addr_test1..." required />
+        </div>
+        <div>
+          <label class="co-lbl" for="walletHandleInput">Default Designer Handle (optional)</label>
+          <input id="walletHandleInput" type="text" placeholder="@yourhandle" />
+        </div>
+        <button class="btn btn-cta" type="submit">Save Linked Cardano Address</button>
+      </form>
     </div>
   </div>
 
