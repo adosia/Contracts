@@ -423,55 +423,17 @@
           </div>
         </div>
 
-        <!-- Tab 2: Verification Pipeline & Dual Reviews -->
+        <!-- Tab 2: Verification Pipeline & Buyer Reviews (Consumer-Facing Only) -->
         <div id="pdpPanel-reviews" class="pdp-tab-panel">
           <div id="studioVerificationPanel" class="studio-verify-panel pdp-verify-clean">
             <div class="sv-head">
               <div>
-                <div class="kit-inspector-label">VERIFICATION STATUS &amp; PRINTABILITY REVIEWS</div>
+                <div class="kit-inspector-label">VERIFICATION STATUS &amp; REVIEWS</div>
                 <div id="svSummaryLine" class="sv-summary">Checking verification history...</div>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button id="btnLogBenchTest" class="btn btn-secondary btn-sm" type="button">Log Operator Test-Print</button>
-                <button id="btnFlagCadDefect" class="btn btn-danger btn-sm" type="button">Flag CAD Defect</button>
               </div>
             </div>
             <div id="svChecklist" class="sv-checklist"></div>
             <div id="svExtraNotes" class="sv-extra" style="display:none"></div>
-
-            <!-- Inline Operator Bench Test Form -->
-            <form id="benchTestForm" class="inline-action-form" style="display:none">
-              <div class="iaf-title">Log Physical Operator Bench Test (Promotes to Print-Tested)</div>
-              <div class="field-grid">
-                <div>
-                  <label class="f-lbl">Print Quality (1-5)</label>
-                  <select id="btPrintScore"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Fair</option><option value="2">2 - Rough</option><option value="1">1 - Failed</option></select>
-                </div>
-                <div>
-                  <label class="f-lbl">Fit &amp; Tolerance (1-5)</label>
-                  <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
-                </div>
-                <div class="field-full">
-                  <label class="f-lbl">Slicer / Fit Notes</label>
-                  <input id="btNotes" type="text" placeholder="e.g. Printed cleanly in PETG at 0.20mm, threads engage smoothly, no supports needed." />
-                </div>
-              </div>
-              <div style="display:flex;gap:8px;margin-top:8px">
-                <button class="btn btn-green btn-sm" type="submit">Submit Bench Test (+5 ADA Bounty)</button>
-                <button id="btnCancelBenchTest" class="btn btn-secondary btn-sm" type="button">Cancel</button>
-              </div>
-            </form>
-
-            <!-- Inline CAD Defect Quarantine Form (Bond-Safe) -->
-            <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none">
-              <div class="iaf-title">Flag CAD / Tolerance Defect (Auto-Quarantines Design - Operator Bond Protected)</div>
-              <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue for the v2 fix..." required />
-              <div style="display:flex;gap:8px;margin-top:8px">
-                <button class="btn btn-danger btn-sm" type="submit">Quarantine Design for v2 Fix (No Slash)</button>
-                <button id="btnCancelCadDefect" class="btn btn-secondary btn-sm" type="button">Cancel</button>
-              </div>
-            </form>
-
             <div id="svReviewsList" class="sv-reviews"></div>
           </div>
         </div>
@@ -674,18 +636,70 @@
           <div id="ordersList"></div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Cardano Plutus V3 Oracle Feed</h2>
-              <p>Byte-verified Ed25519 attestations with Designer ADA Royalty outputs &amp; metadata label <code>6810</code>.</p>
+        <div style="display:flex;flex-direction:column;gap:20px">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Operator Bench QC &amp; First-Print Bounties</h2>
+                <p>Verify CAD-Checked Beta designs on your bench to promote them to <strong>Print-Tested</strong> (+5 ADA bounty) or quarantine defective CAD files without slashing your bond.</p>
+              </div>
             </div>
+            <div class="field-grid" style="margin-bottom:10px">
+              <div class="field-full">
+                <label class="f-lbl">Target Design / Kit</label>
+                <select id="opQcDesignSelect"></select>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <button id="btnLogBenchTest" class="btn btn-secondary btn-sm" type="button">Log Operator Test-Print</button>
+              <button id="btnFlagCadDefect" class="btn btn-danger btn-sm" type="button">Flag CAD Defect</button>
+            </div>
+
+            <form id="benchTestForm" class="inline-action-form" style="display:none">
+              <div class="iaf-title">Log Physical Operator Bench Test (Promotes to Print-Tested)</div>
+              <div class="field-grid">
+                <div>
+                  <label class="f-lbl">Print Quality (1-5)</label>
+                  <select id="btPrintScore"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Fair</option><option value="2">2 - Rough</option><option value="1">1 - Failed</option></select>
+                </div>
+                <div>
+                  <label class="f-lbl">Fit &amp; Tolerance (1-5)</label>
+                  <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">Slicer / Fit Notes</label>
+                  <input id="btNotes" type="text" placeholder="e.g. Printed cleanly in PETG at 0.20mm, threads engage smoothly, no supports needed." />
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <button class="btn btn-green btn-sm" type="submit">Submit Bench Test (+5 ADA Bounty)</button>
+                <button id="btnCancelBenchTest" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+              </div>
+            </form>
+
+            <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none">
+              <div class="iaf-title">Flag CAD / Tolerance Defect (Auto-Quarantines Design - Operator Bond Protected)</div>
+              <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue for the v2 fix..." required />
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <button class="btn btn-danger btn-sm" type="submit">Quarantine Design for v2 Fix (No Slash)</button>
+                <button id="btnCancelCadDefect" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+              </div>
+            </form>
           </div>
-          <div class="oracle-key-box">
-            <span class="oracle-key-lbl">Oracle Ed25519 vkey</span>
-            <span id="oracleVkey" class="mono"></span>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Cardano Plutus V3 Oracle Feed</h2>
+                <p>Byte-verified Ed25519 attestations with Designer ADA Royalty outputs &amp; metadata label <code>6810</code>.</p>
+              </div>
+            </div>
+            <div class="oracle-key-box">
+              <span class="oracle-key-lbl">Oracle Ed25519 vkey</span>
+              <span id="oracleVkey" class="mono"></span>
+            </div>
+            <div id="attestationsList"></div>
           </div>
-          <div id="attestationsList"></div>
         </div>
       </div>
     </section>

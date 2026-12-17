@@ -906,13 +906,22 @@ class ModelCatalog:
         models = [_attach_ver(m) for m in models]
 
         all_items_full = kits + models
-        cat_counter = Counter(str(x["category"]) for x in all_items_full)
-        ver_counter = Counter(str(x["verification"]["tier"]) for x in all_items_full)
+        type_filter = (item_type or "all").strip().lower()
+        if type_filter in ("kit", "kits"):
+            cat_pool = kits
+        elif type_filter in ("single", "singles", "model"):
+            cat_pool = models
+        elif type_filter == "ra":
+            cat_pool = [x for x in all_items_full if x.get("is_ra_official")]
+        else:
+            cat_pool = all_items_full
+
+        cat_counter = Counter(str(x["category"]) for x in cat_pool)
+        ver_counter = Counter(str(x["verification"]["tier"]) for x in cat_pool)
         all_cats = [c for c, _ in cat_counter.most_common()]
 
         query = (q or "").strip().lower()
         cat_filter = (category or "").strip().lower()
-        type_filter = (item_type or "all").strip().lower()
         v_filter = (verification_filter or "all").strip().lower()
 
         def matches(item: Dict[str, Any]) -> bool:

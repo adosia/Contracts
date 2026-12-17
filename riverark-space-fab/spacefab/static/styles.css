@@ -1120,6 +1120,10 @@ select {
   padding-right: 30px;
   cursor: pointer;
 }
+select option {
+  background-color: #10131c;
+  color: #f8fafc;
+}
 input:focus, select:focus {
   border-color: rgba(249, 115, 22, 0.7);
   box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.13);

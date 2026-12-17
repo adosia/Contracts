@@ -232,7 +232,14 @@
 
   document.querySelectorAll('#marketTypeSeg .type-seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      state.typeFilter = btn.dataset.type || 'all';
+      var nextType = btn.dataset.type || 'all';
+      if (state.typeFilter !== nextType) {
+        state.typeFilter = nextType;
+        // Kit and single-part category taxonomies differ; reset category so switching type never lands on 0 items
+        state.categoryFilter = 'all';
+        var catSel = document.getElementById('marketCategorySelect');
+        if (catSel) catSel.value = 'all';
+      }
       state.page = 1;
       syncSearchChrome();
       loadCatalog();
@@ -383,6 +390,21 @@
         opt.textContent = cat + ' (' + (state.categoryCounts[cat] || 0) + ')';
         if (state.categoryFilter === cat) opt.selected = true;
         sel.appendChild(opt);
+      });
+    }
+
+    var opSel = document.getElementById('opQcDesignSelect');
+    if (opSel) {
+      var prevOp = opSel.value;
+      var pool = state.stripItems.length ? state.stripItems : state.items;
+      opSel.innerHTML = '';
+      pool.forEach(function (it) {
+        var k = itemKey(it);
+        var opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = it.name + ' [' + (it.item_type === 'kit' ? 'KIT' : 'PART') + ']';
+        if (k === prevOp || (!prevOp && k === state.selectedKey)) opt.selected = true;
+        opSel.appendChild(opt);
       });
     }
 
@@ -1519,7 +1541,7 @@
 
       var rWrap = document.getElementById('svReviewsList');
       if (!reviews.length) {
-        rWrap.innerHTML = '<div style="font-size:0.78rem;color:var(--text-3)">No physical bench tests or buyer reviews yet. Bonded operators can claim the ' + v.first_print_bounty_ada + ' ADA First-Print Test Bounty above.</div>';
+        rWrap.innerHTML = '<div style="font-size:0.78rem;color:var(--text-3)">No customer reviews yet. Backed by our 0%-fee Free Replacement Guarantee.</div>';
       } else {
         rWrap.innerHTML = reviews.slice(0, 5).map(function (r) {
           return (
@@ -1534,12 +1556,19 @@
                 '<span class="num" style="font-size:0.74rem;color:var(--text-2)">Print ' + r.print_score + '/5 &middot; Fit ' + r.fit_score + '/5 &middot; ' + escapeHtml(r.material_used) + '</span>' +
               '</div>' +
               (r.notes ? '<div style="margin-top:5px;color:var(--text-2)">' + escapeHtml(r.notes) + '</div>' : '') +
-              (r.bounty_ada > 0 ? '<div style="margin-top:4px;font-size:0.72rem;color:#6ee7b7">First-Print Verification Bounty awarded: ' + r.bounty_ada + ' ADA</div>' : '') +
+              (r.bounty_ada > 0 ? '<div style="margin-top:4px;font-size:0.72rem;color:#6ee7b7">Verified physical print test passed</div>' : '') +
             '</div>'
           );
         }).join('');
       }
     } catch (_) {}
+  }
+
+  function getOperatorQcTargetKey() {
+    var opSel = document.getElementById('opQcDesignSelect');
+    if (opSel && opSel.value) return opSel.value;
+    var item = currentItem();
+    return item ? itemKey(item) : '';
   }
 
   document.getElementById('btnLogBenchTest').addEventListener('click', function () {
@@ -1555,16 +1584,17 @@
   });
   document.getElementById('benchTestForm').addEventListener('submit', async function (ev) {
     ev.preventDefault();
-    var item = currentItem();
-    if (!item) return;
+    var targetKey = getOperatorQcTargetKey();
+    if (!targetKey) return;
+    var activeOp = state.printers.find(function (p) { return p.status === 'Active'; });
     try {
       var res = await api('/api/designs/reviews', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          design_key: itemKey(item),
+          design_key: targetKey,
           reviewer_role: 'operator',
-          reviewer_name: state.selectedPrinterId || 'Bonded Operator',
+          reviewer_name: (activeOp && activeOp.machine_id) || 'Bonded Operator',
           print_score: parseInt(document.getElementById('btPrintScore').value, 10) || 5,
           fit_score: parseInt(document.getElementById('btFitScore').value, 10) || 5,
           worked: parseInt(document.getElementById('btFitScore').value, 10) >= 4,
@@ -1580,7 +1610,6 @@
         'ok'
       );
       await loadCatalog();
-      renderSelectedItem(false);
     } catch (e) { toast(e.message, 'err'); }
   });
 
@@ -1594,25 +1623,25 @@
   });
   document.getElementById('cadDefectForm').addEventListener('submit', async function (ev) {
     ev.preventDefault();
-    var item = currentItem();
-    if (!item) return;
+    var targetKey = getOperatorQcTargetKey();
+    if (!targetKey) return;
     var reason = document.getElementById('cdReason').value.trim();
     if (!reason) return;
+    var activeOp = state.printers.find(function (p) { return p.status === 'Active'; });
     try {
       await api('/api/designs/quarantine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          design_key: itemKey(item),
+          design_key: targetKey,
           reason: reason,
-          flagged_by: state.selectedPrinterId || 'Operator Bench QC',
+          flagged_by: (activeOp && activeOp.machine_id) || 'Operator Bench QC',
         }),
       });
       document.getElementById('cadDefectForm').style.display = 'none';
       document.getElementById('cdReason').value = '';
       toast('Design quarantined for v2 CAD revision (Operator ADA bond protected - zero slash).', 'ok');
       await loadCatalog();
-      renderSelectedItem(false);
     } catch (e) { toast(e.message, 'err'); }
   });
 
