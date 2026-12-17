@@ -187,6 +187,7 @@
     state.maxHours = '';
     state.page = 1;
     document.getElementById('marketSearch').value = '';
+    document.getElementById('marketCategorySelect').value = 'all';
     document.getElementById('marketVerification').value = 'all';
     document.getElementById('marketSort').value = 'featured';
     document.getElementById('marketMaxPrice').value = '';
@@ -220,6 +221,12 @@
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadCatalog, 180);
   });
+  document.getElementById('marketCategorySelect').addEventListener('change', function (e) {
+    state.categoryFilter = e.target.value || 'all';
+    state.typeFilter = 'all';
+    state.page = 1;
+    loadCatalog();
+  });
   document.getElementById('marketVerification').addEventListener('change', function (e) {
     state.verificationFilter = e.target.value;
     state.page = 1;
@@ -242,6 +249,18 @@
   });
 
   function renderCategoryChips() {
+    var sel = document.getElementById('marketCategorySelect');
+    if (sel) {
+      sel.innerHTML = '<option value="all">All ' + state.categories.length + ' Categories</option>';
+      state.categories.forEach(function (cat) {
+        var opt = document.createElement('option');
+        opt.value = cat;
+        opt.textContent = cat + ' (' + (state.categoryCounts[cat] || 0) + ')';
+        if (state.categoryFilter === cat) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+
     var wrap = document.getElementById('marketCategoryChips');
     wrap.innerHTML = '';
     var chips = [
@@ -249,8 +268,8 @@
       { label: 'Multi-Part Kits (' + state.catalogKitsCount + ')', cat: 'all', type: 'kit' },
       { label: 'Single Parts (' + state.catalogSinglesCount.toLocaleString() + ')', cat: 'all', type: 'single' },
     ];
-    // Show top 12 categories by volume so the filter bar stays sleek even with 35+ categories
-    state.categories.slice(0, 12).forEach(function (cat) {
+    // Show top 9 categories as fast pills; all 36+ are accessible in the All Categories dropdown
+    state.categories.slice(0, 9).forEach(function (cat) {
       var cnt = state.categoryCounts[cat] || 0;
       chips.push({ label: cat + (cnt ? ' (' + cnt + ')' : ''), cat: cat, type: 'all' });
     });
@@ -317,40 +336,50 @@
     bar.innerHTML = '';
     if (state.totalPages <= 1) return;
 
+    function goPage(p) {
+      state.page = Math.max(1, Math.min(state.totalPages, p));
+      loadCatalog();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
     var prev = document.createElement('button');
     prev.type = 'button';
-    prev.className = 'btn btn-secondary btn-sm';
-    prev.textContent = '← Previous';
+    prev.className = 'page-btn';
+    prev.textContent = '← Prev';
     prev.disabled = state.page <= 1;
-    prev.style.opacity = state.page <= 1 ? '0.45' : '1';
-    prev.addEventListener('click', function () {
-      if (state.page > 1) {
-        state.page--;
-        loadCatalog();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+    prev.addEventListener('click', function () { goPage(state.page - 1); });
+    bar.appendChild(prev);
+
+    var pages = [];
+    var cur = state.page, last = state.totalPages;
+    pages.push(1);
+    if (cur > 3) pages.push('...');
+    for (var p = Math.max(2, cur - 1); p <= Math.min(last - 1, cur + 1); p++) pages.push(p);
+    if (cur < last - 2) pages.push('...');
+    if (last > 1) pages.push(last);
+
+    pages.forEach(function (tok) {
+      if (tok === '...') {
+        var dots = document.createElement('span');
+        dots.className = 'page-meta';
+        dots.textContent = '...';
+        bar.appendChild(dots);
+      } else {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'page-btn num' + (tok === cur ? ' active' : '');
+        b.textContent = String(tok);
+        b.addEventListener('click', function () { goPage(tok); });
+        bar.appendChild(b);
       }
     });
-
-    var meta = document.createElement('span');
-    meta.className = 'page-meta num';
-    meta.textContent = 'Page ' + state.page + ' of ' + state.totalPages + ' (' + state.filteredTotalCount.toLocaleString() + ' matching)';
 
     var next = document.createElement('button');
     next.type = 'button';
-    next.className = 'btn btn-secondary btn-sm';
+    next.className = 'page-btn';
     next.textContent = 'Next →';
     next.disabled = state.page >= state.totalPages;
-    next.style.opacity = state.page >= state.totalPages ? '0.45' : '1';
-    next.addEventListener('click', function () {
-      if (state.page < state.totalPages) {
-        state.page++;
-        loadCatalog();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    });
-
-    bar.appendChild(prev);
-    bar.appendChild(meta);
+    next.addEventListener('click', function () { goPage(state.page + 1); });
     bar.appendChild(next);
   }
 
@@ -417,21 +446,19 @@
         ? escapeHtml(item.tagline || item.description)
         : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' &times; ' + item.size_y_mm + ' &times; ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm&sup3;)');
 
-      var royaltyTag = (item.royalty_ada && item.royalty_ada > 0)
-        ? '<span class="spec-pill" style="color:#93c5fd">' + item.royalty_ada + ' ADA Royalty</span>'
-        : '';
       var matSpec = '<span class="spec-pill">' + escapeHtml(item.recommended_material || state.material) + '</span>';
       var isQuarantined = item.verification && item.verification.quarantined;
+      var isPngThumb = Boolean(preThumb && preThumb.indexOf('/api/thumbs/') === 0);
 
       card.innerHTML =
-        '<div class="thumb-stage">' +
-          '<img loading="lazy" alt="' + escapeHtml(item.name) + '" style="display:' + (preThumb ? 'block' : 'none') + '" src="' + escapeHtml(preThumb) + '" />' +
+        '<div class="thumb-stage' + (isPngThumb ? ' has-png' : '') + '">' +
+          '<img class="' + (isPngThumb ? 'png-thumb' : '') + '" loading="lazy" alt="' + escapeHtml(item.name) + '" style="display:' + (preThumb ? 'block' : 'none') + '" src="' + escapeHtml(preThumb) + '" />' +
           '<div class="thumb-placeholder" style="display:' + (preThumb ? 'none' : 'grid') + '">Rendering 3D preview...</div>' +
           '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
           '<div class="thumb-hover-pill">Inspect in 3D Studio &rarr;</div>' +
         '</div>' +
         '<div class="product-body">' +
-          '<div class="product-cat">' + escapeHtml(item.category) + ' &middot; ' + escapeHtml(item.designer_handle || 'RiverArk Official') + '</div>' +
+          '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           '<div class="product-specs num">' +
@@ -439,7 +466,6 @@
             '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
             '<span class="spec-pill">' + q.print_hours + ' hrs</span>' +
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
-            royaltyTag +
           '</div>' +
           '<div class="product-footer">' +
             '<div class="product-price num">$' + q.total_usd.toFixed(2) + '<small>USD</small></div>' +
@@ -459,7 +485,8 @@
       card.querySelector('.thumb-stage').addEventListener('click', openInStudio);
       card.querySelector('.product-title').addEventListener('click', openInStudio);
       card.querySelector('[data-inspect]').addEventListener('click', openInStudio);
-      card.querySelector('[data-addcart]').addEventListener('click', function () {
+      var addBtn = card.querySelector('[data-addcart]');
+      addBtn.addEventListener('click', function () {
         addToCart({
           item_type: item.item_type,
           kit_id: isKit ? item.kit_id : '',
@@ -478,6 +505,8 @@
           part_count: isKit ? item.part_count : 1,
           thumb_url: preThumb,
         });
+        addBtn.textContent = 'Added ✓';
+        setTimeout(function () { if (addBtn.isConnected) addBtn.textContent = '+ Cart'; }, 1200);
       });
 
       grid.appendChild(card);
@@ -541,8 +570,9 @@
       var lineUsd = round2(c.unit_print_usd * c.quantity);
       var thumbKey = c.item_type + ':' + c.model_id;
       var thumbSrc = c.thumb_url || THUMB_CACHE[thumbKey] || '';
+      var isPng = Boolean(thumbSrc && thumbSrc.indexOf('/api/thumbs/') === 0);
       var thumbHtml = thumbSrc
-        ? '<img class="cart-thumb" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(c.name) + '" />'
+        ? '<img class="cart-thumb' + (isPng ? ' png-thumb' : '') + '" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(c.name) + '" />'
         : '<img class="cart-thumb" src="/assets/adosia-icon.png" alt="Adosia" style="padding:10px;opacity:0.65" />';
 
       var row = document.createElement('div');
@@ -984,36 +1014,41 @@
 
     // Quarantine & Mandatory Fit-Check Confirmation
     var qAlert = document.getElementById('quarantineAlert');
+    var betaPill = document.getElementById('betaNoticePill');
     var fitWrap = document.getElementById('fitCheckWrap');
     var fitLbl = document.getElementById('fitCheckLabel');
     var fitInp = document.getElementById('fitCheckInput');
     var coBtn = document.getElementById('checkoutBtn');
+    var qCoBtn = document.getElementById('btnQuickCheckout');
     var addCartBtn = document.getElementById('btnAddStudioToCart');
+
+    var livePriceEl = document.getElementById('configLivePrice');
+    if (livePriceEl) {
+      livePriceEl.innerHTML = '$' + q.total_usd.toFixed(2) + ' <small>USD</small>';
+    }
 
     if (ver.quarantined) {
       qAlert.style.display = 'block';
       qAlert.innerHTML = '<strong>Quarantined for CAD Revision (v' + (ver.revision_version || 1) + '):</strong> ' +
         escapeHtml(ver.quarantine_reason || 'Tolerance/fit defect flagged.') +
         ' Ordering is paused until a fixed v2 STL is verified (operator bonds unaffected).';
-      coBtn.disabled = true;
-      coBtn.style.opacity = '0.45';
-      addCartBtn.disabled = true;
-      addCartBtn.style.opacity = '0.45';
+      if (betaPill) betaPill.style.display = 'none';
+      coBtn.disabled = true; coBtn.style.opacity = '0.45';
+      if (qCoBtn) { qCoBtn.disabled = true; qCoBtn.style.opacity = '0.45'; }
+      addCartBtn.disabled = true; addCartBtn.style.opacity = '0.45';
     } else {
       qAlert.style.display = 'none';
-      coBtn.disabled = false;
-      coBtn.style.opacity = '1';
-      addCartBtn.disabled = false;
-      addCartBtn.style.opacity = '1';
+      if (betaPill) betaPill.style.display = (ver.tier === 'CAD_CHECKED') ? 'block' : 'none';
+      coBtn.disabled = false; coBtn.style.opacity = '1';
+      if (qCoBtn) { qCoBtn.disabled = false; qCoBtn.style.opacity = '1'; }
+      addCartBtn.disabled = false; addCartBtn.style.opacity = '1';
     }
 
     var promptMsg = item.fit_check_prompt || '';
-    if (!promptMsg && ver.tier === 'CAD_CHECKED') {
-      promptMsg = 'CAD-Checked Beta part (not yet physically test-printed). I understand defects are resolved via 0%-fee v2 replacement reprint or same-operator swap.';
-    }
     if (promptMsg && !ver.quarantined) {
       fitWrap.style.display = 'flex';
       fitLbl.textContent = promptMsg;
+      if (fitInp) fitInp.checked = false;
     } else {
       fitWrap.style.display = 'none';
       if (fitInp) fitInp.checked = true;
@@ -1204,11 +1239,21 @@
     } catch (_) {}
   }
 
-  document.getElementById('btnLogBenchTest').addEventListener('click', async function () {
+  document.getElementById('btnLogBenchTest').addEventListener('click', function () {
+    document.getElementById('cadDefectForm').style.display = 'none';
+    var f = document.getElementById('benchTestForm');
+    f.style.display = f.style.display === 'none' ? 'block' : 'none';
+    if (f.style.display === 'block') {
+      document.getElementById('btNotes').value = 'Printed cleanly in ' + state.material + ' at ' + state.layerHeight + 'mm, fit & clearances verified on bench.';
+    }
+  });
+  document.getElementById('btnCancelBenchTest').addEventListener('click', function () {
+    document.getElementById('benchTestForm').style.display = 'none';
+  });
+  document.getElementById('benchTestForm').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
     var item = currentItem();
     if (!item) return;
-    var notes = window.prompt('Operator bench test notes (threads, tolerances, brim/supports):', 'Printed cleanly in ' + state.material + ' at ' + state.layerHeight + 'mm, threads & fit verified on bench.');
-    if (notes === null) return;
     try {
       var res = await api('/api/designs/reviews', {
         method: 'POST',
@@ -1217,14 +1262,15 @@
           design_key: itemKey(item),
           reviewer_role: 'operator',
           reviewer_name: state.selectedPrinterId || 'Bonded Operator',
-          print_score: 5,
-          fit_score: 5,
-          worked: true,
+          print_score: parseInt(document.getElementById('btPrintScore').value, 10) || 5,
+          fit_score: parseInt(document.getElementById('btFitScore').value, 10) || 5,
+          worked: parseInt(document.getElementById('btFitScore').value, 10) >= 4,
           material_used: state.material,
           layer_height: state.layerHeight,
-          notes: notes,
+          notes: document.getElementById('btNotes').value.trim(),
         }),
       });
+      document.getElementById('benchTestForm').style.display = 'none';
       toast(
         'Promoted to ' + res.verification.tier_label +
         (res.first_print_bounty_awarded_ada ? ' (+' + res.first_print_bounty_awarded_ada + ' ADA First-Print Bounty!)' : ''),
@@ -1235,10 +1281,19 @@
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  document.getElementById('btnFlagCadDefect').addEventListener('click', async function () {
+  document.getElementById('btnFlagCadDefect').addEventListener('click', function () {
+    document.getElementById('benchTestForm').style.display = 'none';
+    var f = document.getElementById('cadDefectForm');
+    f.style.display = f.style.display === 'none' ? 'block' : 'none';
+  });
+  document.getElementById('btnCancelCadDefect').addEventListener('click', function () {
+    document.getElementById('cadDefectForm').style.display = 'none';
+  });
+  document.getElementById('cadDefectForm').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
     var item = currentItem();
     if (!item) return;
-    var reason = window.prompt('Describe the CAD / tolerance defect (auto-quarantines design WITHOUT slashing operator bond):', 'Thread clearance too tight - needs +0.3mm radial tolerance in v2.');
+    var reason = document.getElementById('cdReason').value.trim();
     if (!reason) return;
     try {
       await api('/api/designs/quarantine', {
@@ -1250,6 +1305,8 @@
           flagged_by: state.selectedPrinterId || 'Operator Bench QC',
         }),
       });
+      document.getElementById('cadDefectForm').style.display = 'none';
+      document.getElementById('cdReason').value = '';
       toast('Design quarantined for v2 CAD revision (Operator ADA bond protected - zero slash).', 'ok');
       await loadCatalog();
       renderSelectedItem(false);
@@ -1774,7 +1831,30 @@
   document.getElementById('tabRailCard').addEventListener('click', function () { setCheckoutRail('card'); });
   document.getElementById('tabRailRiverark').addEventListener('click', function () { setCheckoutRail('riverark'); });
 
+  document.getElementById('btnQuickCheckout').addEventListener('click', function () {
+    document.getElementById('checkoutBtn').click();
+  });
+
+  function showOrderReceipt(order) {
+    clearInterval(state.pollTimer);
+    clearInterval(state.tickTimer);
+    document.getElementById('checkoutActiveView').style.display = 'none';
+    document.getElementById('checkoutReceiptView').style.display = 'block';
+    document.getElementById('receiptMeta').textContent =
+      order.model_name + ' · Paid via ' + (order.payment_rail === 'stripe_card' ? 'Visa / Apple Pay' : 'riverArk USD');
+    document.getElementById('receiptDetails').innerHTML =
+      '<div><span>Order ID</span><strong class="mono">' + escapeHtml(order.order_id) + '</strong></div>' +
+      '<div><span>Total Paid</span><strong class="num">$' + Number(order.total_usd || 0).toFixed(2) + ' USD</strong></div>' +
+      '<div><span>Bonded Printer Node</span><strong>' + escapeHtml(order.machine_id) + '</strong></div>' +
+      '<div><span>Print Queue Status</span><strong>' + escapeHtml(order.print_job_id || order.fulfillment_status || 'Queued') + '</strong></div>';
+    document.getElementById('btnReceiptTrack').href = '/track/' + encodeURIComponent(order.order_id);
+    document.getElementById('btnReceiptSlip').href = '/api/orders/' + encodeURIComponent(order.order_id) + '/packing-slip';
+  }
+  document.getElementById('btnReceiptDone').addEventListener('click', closeCheckoutModal);
+
   function openCheckoutModal(resp) {
+    document.getElementById('checkoutActiveView').style.display = 'block';
+    document.getElementById('checkoutReceiptView').style.display = 'none';
     state.activeOrder = resp.order;
     state.activeOrderResp = resp;
     var pay = resp.payment;
@@ -1836,12 +1916,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ card_method: method }),
       });
-      closeCheckoutModal();
-      toast(
-        method.toUpperCase() + ' payment settled! Order ' + res.order.order_id +
-        ' dispatched to ' + res.order.machine_id + ' (Cardano Plutus V3 royalty queued on ship).',
-        'ok'
-      );
+      showOrderReceipt(res.order);
+      toast(method.toUpperCase() + ' payment settled! Order ' + res.order.order_id + ' dispatched.', 'ok');
       loadPrinters();
       loadOrdersAndAttestations();
     } catch (e) {
@@ -1878,7 +1954,7 @@
         var st = await api('/api/orders/' + encodeURIComponent(state.activeOrder.order_id) + '/status');
         if (st.order.payment_status === 'paid') {
           var oid = st.order.order_id;
-          closeCheckoutModal();
+          showOrderReceipt(st.order);
           toast('USD settled via riverArk! Order ' + oid + ' dispatched to ' + st.order.machine_id + '.', 'ok');
           loadPrinters();
           loadOrdersAndAttestations();
@@ -1894,7 +1970,7 @@
     if (!state.activeOrder) return;
     try {
       var st = await api('/api/orders/' + encodeURIComponent(state.activeOrder.order_id) + '/simulate-pay', { method: 'POST' });
-      closeCheckoutModal();
+      showOrderReceipt(st.order);
       toast('Payment settled! Order ' + st.order.order_id + ' queued & printing (' + st.order.print_job_id + ').', 'ok');
       loadPrinters();
       loadOrdersAndAttestations();

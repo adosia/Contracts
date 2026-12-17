@@ -70,8 +70,8 @@
               <img src="/assets/adosia-icon.png" alt="" />
               <span>DECENTRALIZED 3D MANUFACTURING &middot; OPEN SOURCE</span>
             </div>
-            <h1>Turn 3D Designs into<br /><span class="hero-gradient">Shipped Hardware.</span></h1>
-            <p>Browse thousands of verified watertight multi-part kits &amp; functional 3D designs. Pay straight in USD with <strong>Visa / Apple Pay</strong> or <strong>riverArk (Verified Cash App &amp; Strike)</strong> - printed &amp; shipped by local operators backed by <strong>Cardano ADA bonds</strong>.</p>
+            <h1>On-Demand 3D Printed<br /><span class="hero-gradient">Hardware, Shipped Locally.</span></h1>
+            <p>Browse thousands of watertight multi-part kits &amp; functional hardware parts. Pay in USD with <strong>Visa, Apple Pay</strong>, or <strong>riverArk (Verified Cash App &amp; Strike)</strong> - printed locally by bonded US maker nodes with guaranteed replacement protection.</p>
           </div>
           <div class="hero-cta-group">
             <button id="btnHeroStudio" class="btn btn-cta" type="button">
@@ -80,11 +80,11 @@
             </button>
             <button id="btnHeroPublish" class="btn btn-glass" type="button">
               <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 16h12M12.5 4.5l3 3-7 7H5.5v-3l7-7Z"/></svg>
-              Publish Design / Earn ADA
+              Publish Design
             </button>
             <button id="btnHeroUpload" class="btn btn-glass" type="button">
               <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
-              Quick Print .STL
+              Upload .STL
             </button>
           </div>
         </div>
@@ -95,14 +95,14 @@
             <span id="heroCatalogStat" class="t-val"><span class="dot orange"></span> Loading catalog...</span>
           </div>
           <div class="telemetry-tile">
-            <span class="t-label">CARDANO BONDED FLEET</span>
+            <span class="t-label">BONDED US MAKER FLEET</span>
             <span id="heroFleetStat" class="t-val"><span class="dot blue"></span> Loading bonded printers...</span>
           </div>
           <div class="telemetry-tile">
-            <span class="t-label">DUAL-RAIL USD + CARDANO VOLUME</span>
+            <span class="t-label">CHECKOUT &amp; BUYER PROTECTION</span>
             <span class="t-val">
               <img class="t-brand-ic" src="/assets/riverark-mark.png" alt="riverArk" />
-              Visa / Apple Pay &amp; riverArk USD &middot; Atomic ADA Royalties
+              Visa / Apple Pay &amp; riverArk USD &middot; Free Replacement Guarantee
             </span>
           </div>
         </div>
@@ -148,6 +148,9 @@
             <kbd class="search-kbd">/</kbd>
           </div>
           <div class="filter-selects">
+            <select id="marketCategorySelect" class="filter-select" aria-label="All categories">
+              <option value="all">All Categories</option>
+            </select>
             <select id="marketVerification" class="filter-select" aria-label="Verification tier">
               <option value="all">All Verification Tiers</option>
               <option value="tested">Print-Tested &amp; Verified Only</option>
@@ -259,12 +262,53 @@
             </div>
             <div id="svChecklist" class="sv-checklist"></div>
             <div id="svExtraNotes" class="sv-extra" style="display:none"></div>
+
+            <!-- Inline Operator Bench Test Form (replaces native browser prompt) -->
+            <form id="benchTestForm" class="inline-action-form" style="display:none">
+              <div class="iaf-title">Log Physical Operator Bench Test (Promotes to Print-Tested)</div>
+              <div class="field-grid">
+                <div>
+                  <label class="f-lbl">Print Quality (1-5)</label>
+                  <select id="btPrintScore"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Fair</option><option value="2">2 - Rough</option><option value="1">1 - Failed</option></select>
+                </div>
+                <div>
+                  <label class="f-lbl">Fit &amp; Tolerance (1-5)</label>
+                  <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">Slicer / Fit Notes</label>
+                  <input id="btNotes" type="text" placeholder="e.g. Printed cleanly in PETG at 0.20mm, threads engage smoothly, no supports needed." />
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <button class="btn btn-green btn-sm" type="submit">Submit Bench Test (+5 ADA Bounty)</button>
+                <button id="btnCancelBenchTest" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+              </div>
+            </form>
+
+            <!-- Inline CAD Defect Quarantine Form (Bond-Safe, replaces native browser prompt) -->
+            <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none">
+              <div class="iaf-title">Flag CAD / Tolerance Defect (Auto-Quarantines Design - Operator Bond Protected)</div>
+              <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue for the v2 fix..." required />
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <button class="btn btn-danger btn-sm" type="submit">Quarantine Design for v2 Fix (No Slash)</button>
+                <button id="btnCancelCadDefect" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+              </div>
+            </form>
+
             <div id="svReviewsList" class="sv-reviews"></div>
           </div>
         </div>
 
         <!-- Right: Precision Print & Shipping Configurator -->
         <aside class="config-panel">
+          <div class="config-live-header">
+            <div>
+              <div class="clh-label">ESTIMATED TOTAL (INCL. SHIPPING)</div>
+              <div id="configLivePrice" class="clh-price num">$0.00 <small>USD</small></div>
+            </div>
+            <button id="btnQuickCheckout" class="btn btn-cta btn-sm" style="width:auto;padding:9px 15px" type="button">Buy Now</button>
+          </div>
           <div class="config-block">
             <div class="section-label"><span>1. Filament Material</span><span id="matLabel" class="val">PETG Tough</span></div>
             <div id="materialSeg" class="seg-group">
@@ -319,6 +363,10 @@
           <div id="priceSummary" class="price-summary"></div>
 
           <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
+
+          <div id="betaNoticePill" class="beta-notice-pill" style="display:none">
+            <strong>CAD-Checked Beta:</strong> Watertight geometry verified, awaiting first physical bench test. Protected by our <strong>0%-fee Free v2 Replacement or Same-Operator Swap Guarantee</strong>.
+          </div>
 
           <label id="fitCheckWrap" class="check-row" style="display:none">
             <input id="fitCheckInput" type="checkbox" />
@@ -766,70 +814,85 @@
         <span class="pay-brand-tag">Direct USD Settlement - Zero Custodial Hold</span>
       </div>
 
-      <div class="rail-tabs" id="checkoutRailTabs">
-        <button id="tabRailCard" class="rail-tab active" data-rail="card" type="button">
-          Visa / Apple Pay
-          <span id="railCardPrice" class="rail-sub num">$0.00</span>
-        </button>
-        <button id="tabRailRiverark" class="rail-tab" data-rail="riverark" type="button">
-          riverArk USD
-          <span id="railRaPrice" class="rail-sub num">$0.00</span>
-        </button>
-      </div>
+      <div id="checkoutActiveView">
+        <div class="rail-tabs" id="checkoutRailTabs">
+          <button id="tabRailCard" class="rail-tab active" data-rail="card" type="button">
+            Visa / Apple Pay
+            <span id="railCardPrice" class="rail-sub num">$0.00</span>
+          </button>
+          <button id="tabRailRiverark" class="rail-tab" data-rail="riverark" type="button">
+            riverArk USD
+            <span id="railRaPrice" class="rail-sub num">$0.00</span>
+          </button>
+        </div>
 
-      <div id="modalPayAmt" class="pay-amt num">$0.00</div>
-      <div id="modalOrderMeta" class="pay-meta"></div>
+        <div id="modalPayAmt" class="pay-amt num">$0.00</div>
+        <div id="modalOrderMeta" class="pay-meta"></div>
 
-      <!-- RAIL 1: VISA / MASTERCARD / APPLE PAY (STRIPE CONNECT DIRECT CHARGE) -->
-      <div id="panelRailCard" class="rail-panel active">
-        <div class="card-rail-box">
-          <div class="card-rail-note" id="cardRailBreakdown">
-            Direct Charge to Operator's Stripe Connect account (2.9% + $0.30 card fee).
-          </div>
-          <div class="card-inputs">
-            <input id="cardNumberInput" type="text" placeholder="Card Number (4242 4242 4242 4242 in Sandbox)" autocomplete="cc-number" />
-            <div class="pay-secondary-row">
-              <input id="cardExpInput" type="text" placeholder="MM / YY" autocomplete="cc-exp" />
-              <input id="cardCvcInput" type="text" placeholder="CVC" autocomplete="cc-csc" />
+        <!-- RAIL 1: VISA / MASTERCARD / APPLE PAY (STRIPE CONNECT DIRECT CHARGE) -->
+        <div id="panelRailCard" class="rail-panel active">
+          <div class="card-rail-box">
+            <div class="card-rail-note" id="cardRailBreakdown">
+              Direct Charge to Operator's Stripe Connect account (2.9% + $0.30 card fee).
+            </div>
+            <div class="card-inputs">
+              <input id="cardNumberInput" type="text" placeholder="Card Number (4242 4242 4242 4242 in Sandbox)" autocomplete="cc-number" />
+              <div class="pay-secondary-row">
+                <input id="cardExpInput" type="text" placeholder="MM / YY" autocomplete="cc-exp" />
+                <input id="cardCvcInput" type="text" placeholder="CVC" autocomplete="cc-csc" />
+              </div>
+            </div>
+            <div class="pay-actions" style="margin-top:10px">
+              <button id="btnPayVisa" class="btn pay-strike" type="button">Pay with Visa / Mastercard</button>
+              <button id="btnPayApple" class="btn pay-apple" type="button">Pay with Apple Pay</button>
             </div>
           </div>
-          <div class="pay-actions" style="margin-top:10px">
-            <button id="btnPayVisa" class="btn pay-strike" type="button">Pay with Visa / Mastercard</button>
-            <button id="btnPayApple" class="btn pay-apple" type="button">Pay with Apple Pay</button>
+        </div>
+
+        <!-- RAIL 2: RIVERARK INSTANT USD (VERIFIED CASH APP / STRIKE +1% / LIGHTNING) -->
+        <div id="panelRailRiverark" class="rail-panel">
+          <div class="rail-savings-pill" id="riverarkSavingsNote">
+            Verified Cash App / Strike (+1% rail fee) - instant finality, zero chargebacks
+          </div>
+          <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
+          <div id="modalCountdown" class="pay-timer"></div>
+
+          <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
+
+          <div class="pay-actions">
+            <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Verified Cash App (+1%)</a>
+            <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike (+1%)</a>
+            <div class="pay-secondary-row">
+              <a id="btnLightning" class="btn pay-ln btn-sm">Lightning Wallet</a>
+              <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
+            </div>
+            <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
+              Sandbox Mode: Simulate Instant riverArk Payment
+            </button>
+            <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
+              Invoice Expired - Generate Fresh Code
+            </button>
           </div>
         </div>
+
+        <div class="pay-trust-foot">
+          Backed by Operator's Cardano ADA Bond &middot; Free Replacement Guarantee
+        </div>
+        <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:10px;width:100%" type="button">Cancel</button>
       </div>
 
-      <!-- RAIL 2: RIVERARK INSTANT USD (VERIFIED CASH APP / STRIKE +1% / LIGHTNING) -->
-      <div id="panelRailRiverark" class="rail-panel">
-        <div class="rail-savings-pill" id="riverarkSavingsNote">
-          Verified Cash App / Strike (+1% rail fee) - instant finality, zero chargebacks
-        </div>
-        <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
-        <div id="modalCountdown" class="pay-timer"></div>
-
-        <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
-
-        <div class="pay-actions">
-          <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Verified Cash App (+1%)</a>
-          <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike (+1%)</a>
-          <div class="pay-secondary-row">
-            <a id="btnLightning" class="btn pay-ln btn-sm">Lightning Wallet</a>
-            <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
-          </div>
-          <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
-            Sandbox Mode: Simulate Instant riverArk Payment
-          </button>
-          <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
-            Invoice Expired - Generate Fresh Code
-          </button>
+      <!-- ORDER CONFIRMED RECEIPT VIEW (shown immediately after settlement!) -->
+      <div id="checkoutReceiptView" class="receipt-view" style="display:none">
+        <div class="receipt-check">&#10003;</div>
+        <h3 style="margin:6px 0 4px;font-size:1.3rem;color:#09090b">Order Confirmed &amp; Dispatched</h3>
+        <div id="receiptMeta" style="font-size:0.83rem;color:#52525b;margin-bottom:14px"></div>
+        <div id="receiptDetails" class="receipt-details"></div>
+        <div class="pay-actions" style="margin-top:14px">
+          <a id="btnReceiptTrack" class="btn pay-strike" target="_blank" rel="noopener">Open Live Tracking &amp; Delivery Review &rarr;</a>
+          <a id="btnReceiptSlip" class="btn pay-ln btn-sm" target="_blank" rel="noopener">View Printable Order Slip</a>
+          <button id="btnReceiptDone" class="btn pay-ln btn-sm" type="button">Continue Browsing Marketplace</button>
         </div>
       </div>
-
-      <div class="pay-trust-foot">
-        Backed by Operator's Cardano ADA Bond &middot; Every shipment triggers a Cardano Plutus V3 CIP-68 &amp; Designer Royalty tx
-      </div>
-      <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:10px;width:100%" type="button">Cancel</button>
     </div>
   </div>
 

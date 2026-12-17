@@ -2002,4 +2002,158 @@ details.verify-explainer summary::-webkit-details-marker { display: none; }
   line-height: 1.45;
 }
 
+/* ==========================================================================
+   SILKY STUDIO PEDESTAL FOR 256x256 CAD THUMBNAILS (ZERO CROPPING / MULTIPLY)
+   ========================================================================== */
+
+.thumb-stage.has-png {
+  background: radial-gradient(circle at 50% 42%, #ffffff 0%, #eef2f7 68%, #dde5f0 100%);
+}
+.thumb-stage.has-png::after {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.08) 0%, transparent 24%, transparent 78%, rgba(15, 23, 42, 0.12) 100%);
+}
+.thumb-stage.has-png img.png-thumb {
+  object-fit: contain;
+  padding: 20px 22px 14px;
+  mix-blend-mode: multiply;
+}
+.thumb-stage.has-png .badge {
+  background: rgba(11, 14, 22, 0.86);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+.thumb-stage.has-png .badge.orange {
+  background: rgba(154, 52, 18, 0.92);
+  border-color: rgba(251, 146, 60, 0.5);
+  color: #ffedd5;
+}
+.thumb-stage.has-png .badge.green {
+  background: rgba(6, 78, 59, 0.92);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #d1fae5;
+}
+.thumb-stage.has-png .badge.blue {
+  background: rgba(30, 58, 138, 0.92);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #dbeafe;
+}
+.thumb-stage.has-png .badge.danger {
+  background: rgba(127, 29, 29, 0.94);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fee2e2;
+}
+
+.cart-thumb.png-thumb {
+  background: radial-gradient(circle at 50% 45%, #ffffff, #e2e8f0);
+  object-fit: contain;
+  padding: 4px;
+}
+
+/* Sticky Live Price Header inside 3D Studio Configurator */
+.config-live-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  margin: -4px -4px 2px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.14), rgba(16, 19, 28, 0.95));
+  border: 1px solid rgba(249, 115, 22, 0.3);
+}
+.clh-label {
+  font-size: 0.64rem;
+  font-weight: 760;
+  letter-spacing: 0.08em;
+  color: #fdba74;
+}
+.clh-price {
+  font-size: 1.38rem;
+  font-weight: 850;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+  margin-top: 2px;
+}
+.clh-price small { font-size: 0.72rem; font-weight: 650; color: var(--text-2); }
+
+.beta-notice-pill {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.09);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+.beta-notice-pill strong { color: #f8fafc; }
+
+/* Inline Bench Test & CAD Defect Forms (Zero window.prompt!) */
+.inline-action-form {
+  background: var(--surface);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.inline-action-form.danger-form {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+}
+.iaf-title {
+  font-size: 0.76rem;
+  font-weight: 720;
+  color: #f8fafc;
+  margin-bottom: 8px;
+}
+
+/* Numbered Pagination Buttons */
+.page-btn {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.page-btn:hover:not(:disabled) { border-color: var(--border-strong); color: #fff; background: var(--surface-2); }
+.page-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Order Confirmed Receipt View inside Checkout Sheet */
+.receipt-view { padding: 8px 4px 4px; }
+.receipt-check {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  margin: 0 auto 8px;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+  font-size: 1.7rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 10px 26px rgba(16, 185, 129, 0.35);
+}
+.receipt-details {
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  padding: 12px 14px;
+  text-align: left;
+  font-size: 0.8rem;
+  color: #27272a;
+  display: grid;
+  gap: 5px;
+}
+.receipt-details div { display: flex; justify-content: space-between; gap: 10px; }
+.receipt-details span { color: #71717a; }
+
+
 
