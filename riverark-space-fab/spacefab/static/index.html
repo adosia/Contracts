@@ -108,14 +108,54 @@
         </div>
       </div>
 
+      <details class="verify-explainer">
+        <summary>
+          <span class="verify-sum-left">
+            <span class="badge green">HOW PARTS ARE VERIFIED</span>
+            <span>3-Tier Physical Verification Pipeline &amp; Zero-Fee Replacement Guarantee</span>
+          </span>
+          <span class="verify-sum-hint">Click to inspect criteria</span>
+        </summary>
+        <div class="verify-tiers-grid">
+          <div class="verify-tier-card">
+            <span class="badge">TIER 1 &middot; CAD-CHECKED (BETA)</span>
+            <h4>Automated Geometry Audit</h4>
+            <p>Binary STL verified for 0 open boundary edges (100% watertight), finite normals, positive volume, z=0 bed contact, and 220x220x250 mm build-plate fit. Not yet physically test-printed - eligible for a <strong>5 ADA First-Print Test Bounty</strong> for operators.</p>
+          </div>
+          <div class="verify-tier-card">
+            <span class="badge blue">TIER 2 &middot; PRINT-TESTED</span>
+            <h4>Operator Physical Bench Test</h4>
+            <p>At least 1 ADA-bonded Printer Operator printed the physical hardware, verified threads/clearances/assembly on the bench (Fit Score &ge; 4/5), and published a verified slicer profile &amp; material report.</p>
+          </div>
+          <div class="verify-tier-card">
+            <span class="badge green">TIER 3 &middot; VERIFIED FIT</span>
+            <h4>Community Delivery Proven</h4>
+            <p>Passed Operator Bench Test plus <strong>3+ Verified Buyer Delivery Reviews</strong> averaging &ge; 4.0/5.0 on Design Fit &amp; Function with &ge; 80% confirmed working as described (anchored via Cardano review hashes).</p>
+          </div>
+          <div class="verify-tier-card">
+            <span class="badge orange">IF A PART IS WRONG</span>
+            <h4>Zero-Fee Replacement (No 1%+1% Burn)</h4>
+            <p>Fiat refunds burn 1%+1% on Verified Cash App/Strike and 2.9%+$0.30 on Stripe. Instead: bad CAD files are <strong>Auto-Quarantined</strong> (operator ADA bond is never slashed), and buyers receive a <strong>Free v2 Replacement Reprint</strong> (ADA-funded) or an instant <strong>Same-Operator Equal-Value Kit Swap</strong> at 0% payment fee loss.</p>
+          </div>
+        </div>
+      </details>
+
       <div class="filter-shell">
         <div class="filter-toolbar">
           <div class="search-wrap">
             <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5" stroke-linecap="round"/></svg>
-            <input id="marketSearch" type="text" placeholder="Search 3,000+ designs &amp; kits (water filter, clamp, battery vault, organizer, hinge...)" />
+            <input id="marketSearch" type="text" placeholder="Search 4,000+ designs &amp; kits (water filter, clamp, battery vault, organizer, hinge...)" />
             <kbd class="search-kbd">/</kbd>
           </div>
           <div class="filter-selects">
+            <select id="marketVerification" class="filter-select" aria-label="Verification tier">
+              <option value="all">All Verification Tiers</option>
+              <option value="tested">Print-Tested &amp; Verified Only</option>
+              <option value="verified">Tier 3: Verified Fit Only</option>
+              <option value="print_tested">Tier 2: Print-Tested Only</option>
+              <option value="beta">Tier 1: CAD-Checked Beta</option>
+              <option value="quarantined">Quarantined (Needs v2)</option>
+            </select>
             <select id="marketSort" class="filter-select" aria-label="Sort designs">
               <option value="featured">Featured Kits First</option>
               <option value="price_asc">Price: Low to High</option>
@@ -168,6 +208,7 @@
           <div class="stage-toolbar">
             <div class="stage-title-group">
               <span id="stageModelName" class="stage-model-name">Loading catalog...</span>
+              <span id="stageVerBadge" class="badge">CAD-Checked (Beta)</span>
               <span id="stageTypeTag" class="badge orange" style="display:none">MULTI-PART KIT</span>
               <span id="stageRoyaltyTag" class="badge blue" style="display:none">0 ADA Royalty</span>
               <span id="stageEngineTag" class="badge">Analytical Slicer</span>
@@ -203,6 +244,23 @@
           </div>
 
           <div id="modelStrip" class="model-strip"></div>
+
+          <!-- Verification Status, Hardware Notes & Dual Reviews (Operator + Buyer) -->
+          <div id="studioVerificationPanel" class="studio-verify-panel">
+            <div class="sv-head">
+              <div>
+                <div class="kit-inspector-label">VERIFICATION STATUS &amp; PRINTABILITY REVIEWS</div>
+                <div id="svSummaryLine" class="sv-summary">Checking verification history...</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button id="btnLogBenchTest" class="btn btn-secondary btn-sm" type="button">Log Operator Test-Print</button>
+                <button id="btnFlagCadDefect" class="btn btn-danger btn-sm" type="button">Flag CAD Defect</button>
+              </div>
+            </div>
+            <div id="svChecklist" class="sv-checklist"></div>
+            <div id="svExtraNotes" class="sv-extra" style="display:none"></div>
+            <div id="svReviewsList" class="sv-reviews"></div>
+          </div>
         </div>
 
         <!-- Right: Precision Print & Shipping Configurator -->
@@ -215,6 +273,7 @@
               <button class="seg-btn" data-mat="ABS" type="button">ABS</button>
               <button class="seg-btn" data-mat="TPU" type="button">TPU</button>
             </div>
+            <div id="materialSafetyNote" class="safety-note" style="display:none"></div>
           </div>
 
           <div class="config-block">
@@ -258,6 +317,13 @@
           </div>
 
           <div id="priceSummary" class="price-summary"></div>
+
+          <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
+
+          <label id="fitCheckWrap" class="check-row" style="display:none">
+            <input id="fitCheckInput" type="checkbox" />
+            <span id="fitCheckLabel"></span>
+          </label>
 
           <div class="checkout-cta-stack">
             <button id="checkoutBtn" class="btn btn-cta" type="button">

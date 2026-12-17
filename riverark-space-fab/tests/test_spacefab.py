@@ -953,6 +953,104 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertEqual(earn["total_royalties_ada"], 4.0)
         self.assertGreaterEqual(earn["total_cardano_txs"], 1)
 
+        # 9. Verification Tiers: CAD_CHECKED -> Operator Bench Test -> PRINT_TESTED (+5 ADA First-Print Bounty) -> 3 Buyer Reviews -> VERIFIED
+        dkey = f"kit:{kit_id}"
+        code, v0 = self._req("GET", f"/api/designs/reviews?design_key={dkey}")
+        self.assertEqual(code, 200)
+        self.assertEqual(v0["verification"]["tier"], "CAD_CHECKED")
+
+        code, op_rev = self._req(
+            "POST",
+            "/api/designs/reviews",
+            body={
+                "design_key": dkey,
+                "reviewer_role": "operator",
+                "reviewer_name": "ADOSIA-PRINTER-01",
+                "print_score": 5,
+                "fit_score": 5,
+                "worked": True,
+                "material_used": "PETG",
+                "notes": "Clean print, lid threads fit smoothly.",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(op_rev["verification"]["tier"], "PRINT_TESTED")
+        self.assertEqual(op_rev["first_print_bounty_awarded_ada"], 5.0)
+
+        for i in range(3):
+            code, b_rev = self._req(
+                "POST",
+                "/api/designs/reviews",
+                body={
+                    "design_key": dkey,
+                    "order_id": oid,
+                    "reviewer_role": "buyer",
+                    "reviewer_name": f"Buyer {i + 1}",
+                    "print_score": 5,
+                    "fit_score": 5,
+                    "worked": True,
+                    "notes": "Worked great in the field.",
+                },
+            )
+            self.assertEqual(code, 201)
+        self.assertEqual(b_rev["verification"]["tier"], "VERIFIED")
+
+        # 10. eBay-grade 4x6 Shipping Label + Carrier Delivered INR Seller Protection
+        with urlrequest.urlopen(f"http://127.0.0.1:{self.port}/api/orders/{oid}/shipping-label", timeout=10) as resp:
+            lbl_html = resp.read().decode("utf-8")
+            self.assertIn("Print 4x6 Thermal Label", lbl_html)
+            self.assertIn("940011189922999999", lbl_html)
+
+        code, deliv = self._req("POST", f"/api/orders/{oid}/carrier-status", body={"carrier_status": "delivered"})
+        self.assertEqual(code, 200)
+        self.assertTrue(deliv["seller_protected"])
+
+        code, inr = self._req("POST", f"/api/orders/{oid}/dispute", body={"kind": "not_received", "reason": "Did not see package"})
+        self.assertEqual(code, 200)
+        self.assertTrue(inr["auto_resolved"])
+        self.assertFalse(inr["bond_slashed"])
+
+        # 11. Defective Part Claim -> 48h Cure -> Confirm CAD Defect (Bond-Safe Quarantine + 0%-Fee v2 Reprint) -> Clear to v2
+        code, def_open = self._req(
+            "POST",
+            f"/api/orders/{oid}/dispute",
+            body={"kind": "design_defect", "reason": "Latch clearance tight", "evidence": "photo://latch.jpg"},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(def_open["auto_resolved"])
+        self.assertEqual(def_open["order"]["dispute_status"], "open_48h_cure")
+
+        code, resolved = self._req(
+            "POST",
+            f"/api/orders/{oid}/dispute/resolve",
+            body={"action": "quarantine_cad", "note": "Confirmed latch needs +0.25mm clearance"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(resolved["verification"]["tier"], "QUARANTINED")
+        self.assertFalse(resolved["bond_slashed"])
+        self.assertEqual(resolved["fiat_refund_fee_lost_usd"], 0.0)
+
+        # Quarantined design blocks new orders cleanly
+        code, blocked = self._req(
+            "POST",
+            "/api/orders",
+            body={"item_type": "kit", "kit_id": kit_id, "material": "PETG", "machine_id": "ADOSIA-PRINTER-01"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("quarantined", blocked["error"].lower())
+
+        # Clearing quarantine bumps to v2 and re-enables ordering
+        code, cleared = self._req("POST", "/api/designs/clear-quarantine", body={"design_key": dkey})
+        self.assertEqual(code, 200)
+        self.assertEqual(cleared["verification"]["revision_version"], 2)
+        self.assertFalse(cleared["verification"]["quarantined"])
+
+        # Closed-loop 0%-fee Same-Operator Kit Swap
+        code, swap = self._req("POST", f"/api/orders/{oid}/kit-swap")
+        self.assertEqual(code, 200)
+        self.assertTrue(swap["swap_credit_code"].startswith("SWAP-"))
+        self.assertEqual(swap["fiat_refund_fee_lost_usd"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

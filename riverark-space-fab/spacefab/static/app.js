@@ -36,6 +36,7 @@
     searchQuery: '',
     categoryFilter: 'all',
     typeFilter: 'all',
+    verificationFilter: 'all',
     sortBy: 'featured',
     maxPrice: '',
     maxHours: '',
@@ -180,11 +181,13 @@
     state.searchQuery = '';
     state.categoryFilter = 'all';
     state.typeFilter = 'all';
+    state.verificationFilter = 'all';
     state.sortBy = 'featured';
     state.maxPrice = '';
     state.maxHours = '';
     state.page = 1;
     document.getElementById('marketSearch').value = '';
+    document.getElementById('marketVerification').value = 'all';
     document.getElementById('marketSort').value = 'featured';
     document.getElementById('marketMaxPrice').value = '';
     document.getElementById('marketMaxHours').value = '';
@@ -216,6 +219,11 @@
     state.page = 1;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadCatalog, 180);
+  });
+  document.getElementById('marketVerification').addEventListener('change', function (e) {
+    state.verificationFilter = e.target.value;
+    state.page = 1;
+    loadCatalog();
   });
   document.getElementById('marketSort').addEventListener('change', function (e) {
     state.sortBy = e.target.value;
@@ -346,6 +354,14 @@
     bar.appendChild(next);
   }
 
+  function verificationBadgeHtml(v) {
+    var ver = v || { tier: 'CAD_CHECKED', tier_label: 'CAD-Checked (Beta)' };
+    if (ver.tier === 'QUARANTINED') return '<span class="badge danger">QUARANTINED (v2)</span>';
+    if (ver.tier === 'VERIFIED') return '<span class="badge green">' + escapeHtml(ver.tier_label) + '</span>';
+    if (ver.tier === 'PRINT_TESTED') return '<span class="badge blue">PRINT-TESTED</span>';
+    return '<span class="badge">CAD-CHECKED BETA</span>';
+  }
+
   function renderMarketplaceGrid() {
     var grid = document.getElementById('marketGrid');
     grid.innerHTML = '';
@@ -359,6 +375,7 @@
       state.searchQuery.trim() ||
       state.categoryFilter !== 'all' ||
       state.typeFilter !== 'all' ||
+      state.verificationFilter !== 'all' ||
       state.maxPrice ||
       state.maxHours
     );
@@ -394,7 +411,7 @@
       var topLeftBadge = isKit
         ? '<span class="badge orange">' + item.total_pieces + '-PC KIT &middot; 10% OFF</span>'
         : '<span class="badge">SINGLE PART</span>';
-      var topRightBadge = '<span class="badge">' + escapeHtml(item.recommended_material || state.material) + '</span>';
+      var topRightBadge = verificationBadgeHtml(item.verification);
 
       var descLine = item.tagline || item.description
         ? escapeHtml(item.tagline || item.description)
@@ -403,6 +420,8 @@
       var royaltyTag = (item.royalty_ada && item.royalty_ada > 0)
         ? '<span class="spec-pill" style="color:#93c5fd">' + item.royalty_ada + ' ADA Royalty</span>'
         : '';
+      var matSpec = '<span class="spec-pill">' + escapeHtml(item.recommended_material || state.material) + '</span>';
+      var isQuarantined = item.verification && item.verification.quarantined;
 
       card.innerHTML =
         '<div class="thumb-stage">' +
@@ -416,6 +435,7 @@
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           '<div class="product-specs num">' +
+            matSpec +
             '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
             '<span class="spec-pill">' + q.print_hours + ' hrs</span>' +
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
@@ -425,7 +445,7 @@
             '<div class="product-price num">$' + q.total_usd.toFixed(2) + '<small>USD</small></div>' +
             '<div class="product-actions">' +
               '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">3D Studio</button>' +
-              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px" data-addcart="' + escapeHtml(key) + '" type="button">+ Cart</button>' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -739,6 +759,10 @@
 
   document.querySelectorAll('#materialSeg .seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
+      if (btn.classList.contains('locked')) {
+        toast('Material locked for heat/durability safety on this design.', 'err');
+        return;
+      }
       state.material = btn.dataset.mat;
       syncMaterialButtons();
       loadCatalog();
@@ -811,6 +835,7 @@
       q: state.searchQuery,
       category: state.categoryFilter === 'all' ? '' : state.categoryFilter,
       type: state.typeFilter,
+      verification: state.verificationFilter,
       max_price: state.maxPrice,
       max_hours: state.maxHours,
       page: String(state.page),
@@ -923,7 +948,79 @@
 
     var isKit = item.item_type === 'kit';
     var q = item.quote;
+    var ver = item.verification || { tier: 'CAD_CHECKED', tier_label: 'CAD-Checked (Beta)', quarantined: false };
     document.getElementById('stageModelName').textContent = item.name;
+
+    var verBadgeEl = document.getElementById('stageVerBadge');
+    if (verBadgeEl) {
+      verBadgeEl.className = 'badge' + (ver.tier === 'VERIFIED' ? ' green' : (ver.tier === 'PRINT_TESTED' ? ' blue' : (ver.tier === 'QUARANTINED' ? ' danger' : '')));
+      verBadgeEl.textContent = ver.tier_label || 'CAD-Checked (Beta)';
+    }
+
+    // Material Safety Locks (auto-disable unsafe materials like PLA on dishwasher/high-heat parts)
+    var reqMats = item.required_materials || [];
+    var safetyNote = document.getElementById('materialSafetyNote');
+    if (reqMats.length) {
+      if (reqMats.indexOf(state.material) === -1) {
+        state.material = reqMats[0];
+        loadCatalog();
+      }
+      document.querySelectorAll('#materialSeg .seg-btn').forEach(function (b) {
+        var locked = reqMats.indexOf(b.dataset.mat) === -1;
+        b.classList.toggle('locked', locked);
+        b.classList.toggle('active', b.dataset.mat === state.material);
+      });
+      if (safetyNote) {
+        safetyNote.style.display = 'block';
+        safetyNote.textContent = 'Material Safety Lock: This design requires ' + reqMats.join(' or ') + ' for heat/outdoor durability.';
+      }
+    } else {
+      document.querySelectorAll('#materialSeg .seg-btn').forEach(function (b) {
+        b.classList.remove('locked');
+        b.classList.toggle('active', b.dataset.mat === state.material);
+      });
+      if (safetyNote) safetyNote.style.display = 'none';
+    }
+
+    // Quarantine & Mandatory Fit-Check Confirmation
+    var qAlert = document.getElementById('quarantineAlert');
+    var fitWrap = document.getElementById('fitCheckWrap');
+    var fitLbl = document.getElementById('fitCheckLabel');
+    var fitInp = document.getElementById('fitCheckInput');
+    var coBtn = document.getElementById('checkoutBtn');
+    var addCartBtn = document.getElementById('btnAddStudioToCart');
+
+    if (ver.quarantined) {
+      qAlert.style.display = 'block';
+      qAlert.innerHTML = '<strong>Quarantined for CAD Revision (v' + (ver.revision_version || 1) + '):</strong> ' +
+        escapeHtml(ver.quarantine_reason || 'Tolerance/fit defect flagged.') +
+        ' Ordering is paused until a fixed v2 STL is verified (operator bonds unaffected).';
+      coBtn.disabled = true;
+      coBtn.style.opacity = '0.45';
+      addCartBtn.disabled = true;
+      addCartBtn.style.opacity = '0.45';
+    } else {
+      qAlert.style.display = 'none';
+      coBtn.disabled = false;
+      coBtn.style.opacity = '1';
+      addCartBtn.disabled = false;
+      addCartBtn.style.opacity = '1';
+    }
+
+    var promptMsg = item.fit_check_prompt || '';
+    if (!promptMsg && ver.tier === 'CAD_CHECKED') {
+      promptMsg = 'CAD-Checked Beta part (not yet physically test-printed). I understand defects are resolved via 0%-fee v2 replacement reprint or same-operator swap.';
+    }
+    if (promptMsg && !ver.quarantined) {
+      fitWrap.style.display = 'flex';
+      fitLbl.textContent = promptMsg;
+    } else {
+      fitWrap.style.display = 'none';
+      if (fitInp) fitInp.checked = true;
+    }
+
+    loadStudioVerification(item);
+
     var typeTag = document.getElementById('stageTypeTag');
     if (isKit) {
       typeTag.style.display = 'inline-flex';
@@ -1042,6 +1139,122 @@
     document.getElementById('checkoutBtn').textContent =
       (isKit ? 'Buy Kit - $' : 'Buy Now - $') + q.total_usd.toFixed(2) + ' USD (Visa / riverArk)';
   }
+
+  async function loadStudioVerification(item) {
+    var dkey = itemKey(item);
+    try {
+      var data = await api('/api/designs/reviews?design_key=' + encodeURIComponent(dkey));
+      var v = data.verification;
+      var reviews = data.reviews || [];
+      document.getElementById('svSummaryLine').textContent =
+        v.tier_label + ' (v' + v.revision_version + ') · ' +
+        v.operator_passed + ' operator bench pass(es) · ' +
+        v.buyer_reviews + ' verified buyer review(s)' +
+        (v.total_reviews ? ' · Avg Fit ' + v.avg_fit_score + '/5 (' + v.worked_pct + '% worked)' : '');
+
+      var cl = document.getElementById('svChecklist');
+      cl.innerHTML =
+        '<div class="sv-step pass"><strong>1. CAD Geometry Check</strong>Watertight manifold &amp; 220mm bed fit passed</div>' +
+        '<div class="sv-step ' + (v.quarantined ? 'fail' : (v.operator_passed >= 1 ? 'pass' : 'pending')) + '">' +
+          '<strong>2. Operator Bench Test</strong>' +
+          (v.quarantined ? 'Quarantined - awaiting v2 fix' : (v.operator_passed >= 1 ? v.operator_passed + ' physical test-print(s) passed' : 'Open - ' + v.first_print_bounty_ada + ' ADA First-Print Bounty')) +
+        '</div>' +
+        '<div class="sv-step ' + (v.tier === 'VERIFIED' ? 'pass' : 'pending') + '">' +
+          '<strong>3. Verified Buyer Reviews</strong>' +
+          (v.tier === 'VERIFIED' ? v.buyer_reviews + ' deliveries (' + v.avg_fit_score + '★ fit)' : v.buyer_reviews + ' / 3 verified deliveries needed') +
+        '</div>';
+
+      var extra = document.getElementById('svExtraNotes');
+      var lines = [];
+      if (item.hardware_needed && item.hardware_needed.length) {
+        lines.push('<strong>Off-the-shelf hardware needed:</strong> ' + escapeHtml(item.hardware_needed.join(', ')));
+      }
+      if (item.print_notes) {
+        lines.push('<strong>Operator print notes:</strong> ' + escapeHtml(item.print_notes));
+      }
+      if (lines.length) {
+        extra.style.display = 'block';
+        extra.innerHTML = lines.join('<br/>');
+      } else {
+        extra.style.display = 'none';
+      }
+
+      var rWrap = document.getElementById('svReviewsList');
+      if (!reviews.length) {
+        rWrap.innerHTML = '<div style="font-size:0.78rem;color:var(--text-3)">No physical bench tests or buyer reviews yet. Bonded operators can claim the ' + v.first_print_bounty_ada + ' ADA First-Print Test Bounty above.</div>';
+      } else {
+        rWrap.innerHTML = reviews.slice(0, 5).map(function (r) {
+          return (
+            '<div class="review-item">' +
+              '<div class="review-top">' +
+                '<div>' +
+                  '<span class="badge ' + (r.reviewer_role === 'operator' ? 'blue' : 'green') + '" style="margin-right:6px">' +
+                    (r.reviewer_role === 'operator' ? 'OPERATOR BENCH TEST' : 'VERIFIED BUYER') +
+                  '</span>' +
+                  '<strong>' + escapeHtml(r.reviewer_name) + '</strong>' +
+                '</div>' +
+                '<span class="num" style="font-size:0.74rem;color:var(--text-2)">Print ' + r.print_score + '/5 &middot; Fit ' + r.fit_score + '/5 &middot; ' + escapeHtml(r.material_used) + '</span>' +
+              '</div>' +
+              (r.notes ? '<div style="margin-top:5px;color:var(--text-2)">' + escapeHtml(r.notes) + '</div>' : '') +
+              (r.bounty_ada > 0 ? '<div style="margin-top:4px;font-size:0.72rem;color:#6ee7b7">First-Print Verification Bounty awarded: ' + r.bounty_ada + ' ADA</div>' : '') +
+            '</div>'
+          );
+        }).join('');
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById('btnLogBenchTest').addEventListener('click', async function () {
+    var item = currentItem();
+    if (!item) return;
+    var notes = window.prompt('Operator bench test notes (threads, tolerances, brim/supports):', 'Printed cleanly in ' + state.material + ' at ' + state.layerHeight + 'mm, threads & fit verified on bench.');
+    if (notes === null) return;
+    try {
+      var res = await api('/api/designs/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          design_key: itemKey(item),
+          reviewer_role: 'operator',
+          reviewer_name: state.selectedPrinterId || 'Bonded Operator',
+          print_score: 5,
+          fit_score: 5,
+          worked: true,
+          material_used: state.material,
+          layer_height: state.layerHeight,
+          notes: notes,
+        }),
+      });
+      toast(
+        'Promoted to ' + res.verification.tier_label +
+        (res.first_print_bounty_awarded_ada ? ' (+' + res.first_print_bounty_awarded_ada + ' ADA First-Print Bounty!)' : ''),
+        'ok'
+      );
+      await loadCatalog();
+      renderSelectedItem(false);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  document.getElementById('btnFlagCadDefect').addEventListener('click', async function () {
+    var item = currentItem();
+    if (!item) return;
+    var reason = window.prompt('Describe the CAD / tolerance defect (auto-quarantines design WITHOUT slashing operator bond):', 'Thread clearance too tight - needs +0.3mm radial tolerance in v2.');
+    if (!reason) return;
+    try {
+      await api('/api/designs/quarantine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          design_key: itemKey(item),
+          reason: reason,
+          flagged_by: state.selectedPrinterId || 'Operator Bench QC',
+        }),
+      });
+      toast('Design quarantined for v2 CAD revision (Operator ADA bond protected - zero slash).', 'ok');
+      await loadCatalog();
+      renderSelectedItem(false);
+    } catch (e) { toast(e.message, 'err'); }
+  });
 
   // Drag & Drop .STL quick upload
   var stageDz = document.getElementById('stageDropzone');
@@ -1510,6 +1723,12 @@
       toast('Select a kit/model and an ADA-bonded printer.', 'err');
       return;
     }
+    var fitWrap = document.getElementById('fitCheckWrap');
+    var fitInp = document.getElementById('fitCheckInput');
+    if (fitWrap && fitWrap.style.display !== 'none' && fitInp && !fitInp.checked) {
+      toast('Please confirm the sizing / Beta verification checkbox above checkout first.', 'err');
+      return;
+    }
     try {
       var payload = {
         item_type: item.item_type,
@@ -1743,6 +1962,12 @@
       var railBadge = o.payment_rail === 'stripe_card'
         ? '<span class="badge blue" style="margin-left:4px">VISA / CARD</span>'
         : '<span class="badge orange" style="margin-left:4px">RIVERARK USD</span>';
+      var defectBadge = o.dispute_status === 'open_48h_cure'
+        ? '<span class="badge danger" style="margin-left:4px">48H DISPUTE: ' + escapeHtml((o.dispute_kind || '').toUpperCase()) + '</span>'
+        : (o.swap_credit_code
+          ? '<span class="badge green" style="margin-left:4px">SWAP ' + escapeHtml(o.swap_credit_code) + '</span>'
+          : (o.defect_status ? '<span class="badge orange" style="margin-left:4px">' + escapeHtml(o.defect_status.toUpperCase()) + '</span>' : ''));
+      var orderDesignKey = (o.item_type === 'kit' ? 'kit' : 'single') + ':' + o.model_id;
 
       var card = document.createElement('div');
       card.className = 'order-card';
@@ -1753,13 +1978,24 @@
             (o.item_type === 'kit' ? '<span class="badge orange" style="margin-right:4px">KIT</span>' : '') +
             (o.item_type === 'bundle' ? '<span class="badge blue" style="margin-right:4px">CART BOM</span>' : '') +
             '<span class="mono" style="font-size:0.75rem;color:var(--text-3)">' + escapeHtml(o.order_id) + '</span>' +
-            railBadge + rescueTag +
+            railBadge + rescueTag + defectBadge +
             '<div style="font-size:0.78rem;color:var(--text-2);margin-top:2px">' +
               escapeHtml(o.material) + ' (' + escapeHtml(o.color || 'obsidian') + ') &middot; ' +
               escapeHtml(o.layer_height || '0.20') + 'mm &middot; ' + (o.infill_pct || 20) + '% infill &middot; ' + o.filament_grams + 'g' +
               ' &middot; <span style="color:#93c5fd">Cardano Royalty: ' + (o.royalty_ada || 0) + ' ADA -> ' + escapeHtml(o.designer_handle || 'RiverArk Official') + '</span>' +
             '</div>' +
             partsSummary +
+            (o.dispute_status === 'open_48h_cure'
+              ? '<div style="margin-top:6px;padding:7px 9px;border-radius:8px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);font-size:0.75rem;color:#fecaca">' +
+                  '<strong>Buyer Claim (' + escapeHtml(o.dispute_kind) + '):</strong> ' + escapeHtml(o.dispute_reason) +
+                  (o.dispute_evidence ? ' &middot; Evidence: ' + escapeHtml(o.dispute_evidence) : '') +
+                  '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' +
+                    '<button class="btn btn-green btn-sm" data-dresolve="' + escapeHtml(o.order_id) + '" data-dact="free_reprint">Approve 0%-Fee Free Reprint</button>' +
+                    '<button class="btn btn-secondary btn-sm" data-dresolve="' + escapeHtml(o.order_id) + '" data-dact="quarantine_cad">Confirm CAD Defect (No Slash -> v2)</button>' +
+                    '<button class="btn btn-secondary btn-sm" data-dresolve="' + escapeHtml(o.order_id) + '" data-dact="kit_swap">Issue Equal-Value Kit Swap</button>' +
+                  '</div>' +
+                '</div>'
+              : '') +
           '</div>' +
           '<div style="text-align:right">' +
             '<div class="num" style="font-weight:750;font-size:1rem">$' + o.total_usd.toFixed(2) + ' USD</div>' +
@@ -1782,13 +2018,20 @@
             (o.print_job_id ? '<div class="mono" style="font-size:0.72rem;color:var(--text-3);margin-top:4px">Job: ' + escapeHtml(o.print_job_id) + '</div>' : '') +
           '</div>' +
           '<div class="ship-box">' +
-            '<div class="ship-box-title">Carrier &amp; Cardano Attestation</div>' +
+            '<div class="ship-box-title">eBay-Grade Shipping Label, Tracking &amp; Protection</div>' +
             (shipped
               ? '<div style="color:#34d399;font-weight:600">' + escapeHtml(o.carrier) + ': ' +
                   (o.tracking_url
                     ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener" style="color:#6ee7b7">' + escapeHtml(o.tracking_number) + '</a>'
                     : escapeHtml(o.tracking_number)) +
-                '</div><div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 + ' + (o.royalty_ada || 0) + ' ADA Royalty Signed</div>'
+                  ' <span class="badge ' + (o.carrier_status === 'delivered' ? 'green' : 'blue') + '" style="margin-left:4px">' + escapeHtml((o.carrier_status || 'in_transit').toUpperCase()) + '</span>' +
+                '</div>' +
+                '<div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 + ' + (o.royalty_ada || 0) + ' ADA Royalty Signed</div>' +
+                '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">4x6 Label</a>' +
+                  '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track &amp; Review</a>' +
+                  (o.carrier_status !== 'delivered' ? '<button class="btn btn-green btn-sm" data-delivered="' + escapeHtml(o.order_id) + '">Confirm Carrier Delivered</button>' : '') +
+                '</div>'
               : refunded
                 ? '<div style="color:#60a5fa;font-weight:600">Operator Self-Refunded via Strike</div><div class="mono" style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' + escapeHtml(o.refund_reference) + ' (No ADA slash)</div>'
               : slashed
@@ -1800,9 +2043,11 @@
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
                       '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Royalty Proof</button>' +
+                      '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">Print 4x6 Label</a>' +
                       '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +
                       '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
-                      '<button class="btn btn-secondary btn-sm" data-refund="' + escapeHtml(o.order_id) + '">Self-Refund (Strike)</button>' +
+                      '<button class="btn btn-secondary btn-sm" data-flagcad="' + escapeHtml(orderDesignKey) + '" data-flagord="' + escapeHtml(o.order_id) + '">Flag CAD Defect (No Slash)</button>' +
+                      '<button class="btn btn-secondary btn-sm" data-kitswap="' + escapeHtml(o.order_id) + '">Kit Swap (0% Fee)</button>' +
                       '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue -> Backup Printer</button>' +
                     '</div>'
                   : '<div style="color:var(--text-3)">Awaiting USD payment (Visa / Apple Pay or riverArk).</div>'
@@ -1810,6 +2055,67 @@
           '</div>' +
         '</div>';
       wrap.appendChild(card);
+    });
+
+    wrap.querySelectorAll('[data-delivered]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          await api('/api/orders/' + encodeURIComponent(btn.dataset.delivered) + '/carrier-status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ carrier_status: 'delivered' }),
+          });
+          toast('Carrier delivery scan recorded - Operator ADA bond protected against INR claims.', 'ok');
+          loadOrdersAndAttestations();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-flagcad]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var reason = window.prompt('Describe the CAD/fit defect caught on the print bed (Operator bond is NOT slashed):', 'Tight fit / geometry issue - needs v2 revision.');
+        if (!reason) return;
+        try {
+          await api('/api/designs/quarantine', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              design_key: btn.dataset.flagcad,
+              order_id: btn.dataset.flagord,
+              reason: reason,
+              flagged_by: 'Operator Fulfillment QC',
+            }),
+          });
+          toast('Design quarantined for v2 revision (Operator ADA bond 100% protected).', 'ok');
+          loadOrdersAndAttestations();
+          loadCatalog();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-kitswap]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          var res = await api('/api/orders/' + encodeURIComponent(btn.dataset.kitswap) + '/kit-swap', { method: 'POST' });
+          toast('Issued 0%-fee Same-Operator Kit Swap voucher: ' + res.swap_credit_code + ' ($' + res.credit_usd.toFixed(2) + ')', 'ok');
+          loadOrdersAndAttestations();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-dresolve]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          await api('/api/orders/' + encodeURIComponent(btn.dataset.dresolve) + '/dispute/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: btn.dataset.dact }),
+          });
+          toast('Resolved dispute via ' + btn.dataset.dact + ' (0% fiat refund fee lost, zero bond slash).', 'ok');
+          loadOrdersAndAttestations();
+          loadCatalog();
+        } catch (e) { toast(e.message, 'err'); }
+      });
     });
 
     wrap.querySelectorAll('[data-ship]').forEach(function (btn) {

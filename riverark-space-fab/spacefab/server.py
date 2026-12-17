@@ -111,6 +111,7 @@ class SpaceFabApp:
         designer_address = DEFAULT_RA_DESIGNER_ADDR
         designer_pkh = DEFAULT_RA_DESIGNER_PKH
         royalty_ada = 0.0
+        req_mats: List[str] = []
         if item_type == "kit":
             kit = self.catalog.get_kit(
                 kit_id or model_id,
@@ -124,6 +125,7 @@ class SpaceFabApp:
             item_id = kit["kit_id"]
             item_name = kit["name"]
             quote = kit["quote"]
+            req_mats = list(kit.get("required_materials") or [])
             designer_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
             designer_address = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
             designer_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(designer_address))
@@ -152,6 +154,7 @@ class SpaceFabApp:
             item_id = str(single["model_id"])
             item_name = str(single["name"])
             quote = single["quote"]
+            req_mats = list(single.get("required_materials") or [])
             designer_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
             designer_address = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
             designer_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(designer_address))
@@ -166,6 +169,20 @@ class SpaceFabApp:
                     "role": "Single printable part",
                 }
             ]
+
+        # Enforce Quarantine & Material Safety Locks before taking payment
+        design_key = f"{item_type}:{item_id}"
+        ver_info = self.db.get_design_reviews(design_key)["verification"]
+        if ver_info.get("quarantined"):
+            raise ValueError(
+                f"Design '{item_name}' is currently quarantined for CAD revision "
+                f"({ver_info.get('quarantine_reason') or 'fit check pending v2'})."
+            )
+        if req_mats and material not in req_mats:
+            raise ValueError(
+                f"Material safety lock: '{item_name}' requires {' or '.join(req_mats)} "
+                f"({material} is disabled for heat/durability safety)."
+            )
 
         return self._finalize_order(
             item_type=item_type,
@@ -1092,6 +1109,7 @@ def make_handler(app: SpaceFabApp):
                     max_hours = float(max_hours_raw) if max_hours_raw else None
                     page = int((qs.get("page") or ["1"])[0])
                     page_size = int((qs.get("page_size") or ["0"])[0])
+                    verification_filter = (qs.get("verification") or ["all"])[0]
                     self._send_json(
                         200,
                         app.catalog.search_catalog(
@@ -1109,8 +1127,17 @@ def make_handler(app: SpaceFabApp):
                             sort_by=sort_by,
                             page=page,
                             page_size=page_size,
+                            verifications=app.db.get_all_design_verifications(),
+                            verification_filter=verification_filter,
                         ),
                     )
+                    return
+
+                if path == "/api/designs/reviews":
+                    dkey = (qs.get("design_key") or [""])[0].strip()
+                    if not dkey:
+                        raise ValueError("design_key query parameter is required.")
+                    self._send_json(200, app.db.get_design_reviews(dkey))
                     return
 
                 m_thumb = re.match(r"^/api/thumbs/([^/]+)$", path)
@@ -1221,6 +1248,18 @@ def make_handler(app: SpaceFabApp):
                     host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
                     track_url = f"http://{host_hdr}/track/{order['order_id']}"
                     self._send_html(200, render_packing_slip_html(order, track_url))
+                    return
+
+                m_label = re.match(r"^/api/orders/([^/]+)/shipping-label$", path)
+                if m_label:
+                    order = app.db.get_order(m_label.group(1))
+                    if not order:
+                        self._send_html(404, "<h1>Order not found</h1>")
+                        return
+                    printer = app.db.get_printer(order["machine_id"]) or {}
+                    host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
+                    track_url = f"http://{host_hdr}/track/{order['order_id']}"
+                    self._send_html(200, render_shipping_label_html(order, printer, track_url))
                     return
 
                 m_status = re.match(r"^/api/orders/([^/]+)/status$", path)
@@ -1533,6 +1572,119 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, res)
                     return
 
+                # Verification Tiers, Dual Reviews & Zero-Fee-Burn Defect Remedies
+                if path == "/api/designs/reviews":
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        raise ValueError("design_key is required.")
+                    role = str(body.get("reviewer_role") or "buyer").strip().lower()
+                    order_id = str(body.get("order_id") or "").strip()
+                    if role == "operator":
+                        if not self._require_operator():
+                            return
+                    elif order_id:
+                        ord_row = app.db.get_order(order_id)
+                        if not ord_row:
+                            raise KeyError(f"Order not found: {order_id}")
+                    res = app.db.add_design_review(
+                        design_key=dkey,
+                        reviewer_role=role,
+                        reviewer_name=str(body.get("reviewer_name") or ""),
+                        print_score=int(body.get("print_score") or 5),
+                        fit_score=int(body.get("fit_score") or 5),
+                        worked=bool(body.get("worked", True)),
+                        material_used=str(body.get("material_used") or "PETG"),
+                        layer_height=str(body.get("layer_height") or "0.20"),
+                        notes=str(body.get("notes") or ""),
+                        order_id=order_id,
+                    )
+                    self._send_json(201, res)
+                    return
+
+                if path == "/api/designs/quarantine":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        raise ValueError("design_key is required.")
+                    res = app.db.quarantine_design(
+                        design_key=dkey,
+                        reason=str(body.get("reason") or "CAD fit/tolerance failure reported on print bed"),
+                        flagged_by=str(body.get("flagged_by") or "Operator Bench QC"),
+                        order_id=str(body.get("order_id") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/designs/clear-quarantine":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        raise ValueError("design_key is required.")
+                    self._send_json(200, app.db.clear_design_quarantine(dkey))
+                    return
+
+                m_swap = re.match(r"^/api/orders/([^/]+)/kit-swap$", path)
+                if m_swap:
+                    if not self._require_operator():
+                        return
+                    self._send_json(200, app.db.issue_operator_kit_swap(m_swap.group(1)))
+                    return
+
+                m_v2 = re.match(r"^/api/orders/([^/]+)/v2-reprint$", path)
+                if m_v2:
+                    if not self._require_operator():
+                        return
+                    self._send_json(200, app.db.queue_v2_reprint(m_v2.group(1)))
+                    return
+
+                m_cstatus = re.match(r"^/api/orders/([^/]+)/carrier-status$", path)
+                if m_cstatus:
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.db.update_carrier_status(
+                            m_cstatus.group(1),
+                            str(body.get("carrier_status") or "delivered"),
+                        ),
+                    )
+                    return
+
+                m_dispute = re.match(r"^/api/orders/([^/]+)/dispute$", path)
+                if m_dispute:
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.db.open_order_dispute(
+                            m_dispute.group(1),
+                            kind=str(body.get("kind") or "print_defect"),
+                            reason=str(body.get("reason") or ""),
+                            evidence=str(body.get("evidence") or ""),
+                        ),
+                    )
+                    return
+
+                m_dres = re.match(r"^/api/orders/([^/]+)/dispute/resolve$", path)
+                if m_dres:
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.db.resolve_order_dispute(
+                            m_dres.group(1),
+                            action=str(body.get("action") or "free_reprint"),
+                            note=str(body.get("note") or ""),
+                        ),
+                    )
+                    return
+
                 self._send_json(404, {"error": f"Unknown endpoint: {path}"})
             except (ValueError,) as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -1572,6 +1724,111 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
             f'<strong>Refunded Directly by Operator (Strike):</strong> Receipt <code>{e(order.get("refund_reference", ""))}</code>'
             f'</div>'
         )
+    elif order.get("defect_status") == "kit_swap_issued":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);font-size:0.82rem;color:#6ee7b7">'
+            f'<strong>Zero-Fee Same-Operator Kit Swap Issued:</strong> Code <code>{e(order.get("swap_credit_code", ""))}</code> '
+            f'(${order["total_usd"]:.2f} equal-value swap on {e(order["machine_id"])}, 0% payment refund fee lost).'
+            f'</div>'
+        )
+    elif order.get("defect_status") == "v2_reprint_queued":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);font-size:0.82rem;color:#93c5fd">'
+            f'<strong>Free v2 Replacement Reprint Queued:</strong> Funded via Cardano ADA QA Bounty (0% fiat refund fee loss).'
+            f'</div>'
+        )
+    elif order.get("defect_status") == "design_quarantined":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(249,115,22,0.14);border:1px solid rgba(249,115,22,0.4);font-size:0.82rem;color:#fed7aa">'
+            f'<strong>CAD Design Defect Flagged (Operator Bond Protected):</strong> This design was quarantined for a v2 CAD fix. You qualify for a zero-fee v2 replacement reprint or equal-value kit swap.'
+            f'</div>'
+        )
+    dkey = f"{'kit' if order.get('item_type') == 'kit' else 'single'}:{order.get('model_id', '')}"
+    review_section = ""
+    if paid:
+        review_section = f"""
+    <div class="ship-box" style="margin-top:14px">
+      <div class="ship-box-title">Verified Delivery Printability &amp; Fit Review</div>
+      <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:10px">Rate how cleanly this part printed and whether it fit/worked as described. 3+ positive verified reviews promote this design to <strong>Verified Fit</strong>.</div>
+      <form id="trackReviewForm" style="display:grid;gap:8px">
+        <div class="field-grid">
+          <div><label class="f-lbl">Print Quality (1-5)</label><select id="trPrint"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Acceptable</option><option value="2">2 - Rough</option><option value="1">1 - Defective</option></select></div>
+          <div><label class="f-lbl">Design Fit &amp; Function (1-5)</label><select id="trFit"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor Fit</option><option value="1">1 - Does Not Work</option></select></div>
+        </div>
+        <select id="trWorked"><option value="1">Worked as Described: Yes</option><option value="0">Worked as Described: No (needs v2 CAD fix or reprint)</option></select>
+        <input id="trNotes" type="text" placeholder="Optional note (tolerances, thread fit, strength, material feedback...)" />
+        <button class="btn btn-cta btn-sm" type="submit">Submit Verified Delivery Review</button>
+        <div id="trMsg" style="font-size:0.78rem;color:#6ee7b7"></div>
+      </form>
+      <script>
+        document.getElementById('trackReviewForm').addEventListener('submit', async function(ev) {{
+          ev.preventDefault();
+          var msg = document.getElementById('trMsg');
+          try {{
+            var r = await fetch('/api/designs/reviews', {{
+              method: 'POST',
+              headers: {{'Content-Type': 'application/json'}},
+              body: JSON.stringify({{
+                design_key: {json.dumps(dkey)},
+                order_id: {json.dumps(order['order_id'])},
+                reviewer_role: 'buyer',
+                reviewer_name: {json.dumps(order.get('buyer_name') or 'Verified Buyer')},
+                print_score: parseInt(document.getElementById('trPrint').value, 10),
+                fit_score: parseInt(document.getElementById('trFit').value, 10),
+                worked: document.getElementById('trWorked').value === '1',
+                material_used: {json.dumps(order.get('material') or 'PETG')},
+                layer_height: {json.dumps(order.get('layer_height') or '0.20')},
+                notes: document.getElementById('trNotes').value
+              }})
+            }});
+            var j = await r.json();
+            if (!r.ok) throw new Error(j.error || 'Review failed');
+            msg.textContent = 'Verified review recorded! Current tier: ' + j.verification.tier_label + ' (Cardano hash: ' + j.cardano_review_hash.slice(0, 14) + '...)';
+          }} catch (err) {{
+            msg.style.color = '#fca5a5';
+            msg.textContent = err.message;
+          }}
+        }});
+      </script>
+    </div>
+    <details class="proof-drawer" style="margin-top:12px">
+      <summary>Need help? Report Item Not Received or Defective Part (Zero-Fee Replacement)</summary>
+      <form id="trackDisputeForm" style="display:grid;gap:8px;margin-top:10px">
+        <select id="tdKind">
+          <option value="print_defect">Defective Print Quality (layer shift, broken, wrong material)</option>
+          <option value="design_defect">CAD Design / Fit Problem (threads bind, wrong clearance)</option>
+          <option value="transit_damage">Damaged in Carrier Transit ($100 USPS insurance)</option>
+          <option value="not_received">Item Not Received (checked against carrier delivery scan)</option>
+        </select>
+        <input id="tdReason" type="text" placeholder="Describe the issue clearly..." required />
+        <input id="tdEvidence" type="text" placeholder="Optional photo URL or measurement note (e.g. thread OD 1.2mm tight)" />
+        <button class="btn btn-danger btn-sm" type="submit">Open 48h Operator Resolution Window</button>
+        <div id="tdMsg" style="font-size:0.78rem;color:#fed7aa"></div>
+      </form>
+      <script>
+        document.getElementById('trackDisputeForm').addEventListener('submit', async function(ev) {{
+          ev.preventDefault();
+          var msg = document.getElementById('tdMsg');
+          try {{
+            var r = await fetch('/api/orders/{e(order["order_id"])}/dispute', {{
+              method: 'POST',
+              headers: {{'Content-Type': 'application/json'}},
+              body: JSON.stringify({{
+                kind: document.getElementById('tdKind').value,
+                reason: document.getElementById('tdReason').value,
+                evidence: document.getElementById('tdEvidence').value
+              }})
+            }});
+            var j = await r.json();
+            if (!r.ok) throw new Error(j.error || 'Could not submit issue');
+            msg.textContent = j.resolution;
+          }} catch (err) {{
+            msg.style.color = '#fca5a5';
+            msg.textContent = err.message;
+          }}
+        }});
+      </script>
+    </details>"""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Order {e(order['order_id'])} - Adosia Space Fab</title>
@@ -1584,7 +1841,7 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
         <img class="brand-emblem" src="/assets/adosia-icon.png" alt="Adosia"/>
         <div>
           <img src="/assets/adosia-wordmark-white.png" alt="Adosia" style="height:15px;display:block;margin-bottom:3px"/>
-          <div class="brand-sub">Order <strong class="mono" style="color:var(--text)">{e(order['order_id'])}</strong> &middot; Settled via riverArk USD</div>
+          <div class="brand-sub">Order <strong class="mono" style="color:var(--text)">{e(order['order_id'])}</strong> &middot; Settled via {'Visa / Card' if order.get('payment_rail') == 'stripe_card' else 'riverArk USD'}</div>
         </div>
       </div>
       <span class="badge green num">${order['total_usd']:.2f} USD</span>
@@ -1608,6 +1865,7 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
         <div style="color:var(--text-2);margin-top:4px">Fulfilled by <strong>{e(printer.get('display_name', order['machine_id']))}</strong> ({printer.get('bond_ada', 0)} ADA bonded)</div>
       </div>
     </div>
+    {review_section}
     <div style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
       <span style="display:inline-flex;align-items:center;gap:6px;font-size:0.74rem;color:var(--text-3)">
         <img src="/assets/riverark-mark.png" alt="riverArk" style="width:15px;height:15px;border-radius:50%"/>
@@ -1666,6 +1924,79 @@ def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
   <div class="no-print" style="margin-top:20px"><button onclick="window.print()" style="padding:10px 18px;font-weight:700;cursor:pointer">Print Packing Slip</button></div>
   <script src="/riverark-qr.js"></script>
   <script>window.riverarkQR.draw(document.getElementById('slipQr'), {json.dumps(track_url)});</script>
+</body></html>"""
+
+
+def render_shipping_label_html(order: Dict[str, Any], printer: Dict[str, Any], track_url: str) -> str:
+    """Printable 4x6 eBay-style thermal/PDF shipping label with parcel weight, box tier, and tracking barcode."""
+    e = html.escape
+    carrier = (order.get("carrier") or ("UPS" if "ups" in (order.get("shipping_method") or "") else "USPS")).upper()
+    method_label = (order.get("shipping_method") or "usps_ground").replace("_", " ").upper()
+    tracking = order.get("tracking_number") or f"940011189922{order['order_id'][-6:]}"
+    parcel_oz = round((float(order.get("filament_grams") or 50.0) + 95.0) / 28.3495, 1)
+    from_name = printer.get("display_name") or order.get("machine_id") or "Adosia Bonded Node"
+    from_region = printer.get("region_code") or "US-EAST"
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>4x6 Shipping Label {e(order['order_id'])}</title>
+<link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
+<style>
+  @page {{ size: 4in 6in; margin: 0.12in; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; color: #000; background: #f3f4f6; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 14px; }}
+  .label {{ width: 4in; min-height: 6in; background: #fff; border: 2.5px solid #000; box-sizing: border-box; display: flex; flex-direction: column; }}
+  .top-band {{ display: grid; grid-template-columns: 0.9in 1fr; border-bottom: 3px solid #000; }}
+  .class-box {{ border-right: 3px solid #000; font-size: 2.6rem; font-weight: 900; display: grid; place-items: center; padding: 8px 0; }}
+  .postage {{ padding: 8px 10px; font-size: 0.68rem; line-height: 1.35; display: flex; justify-content: space-between; align-items: center; }}
+  .service-bar {{ border-bottom: 3px solid #000; text-align: center; font-weight: 900; font-size: 0.95rem; letter-spacing: 0.05em; padding: 6px; }}
+  .addr-from {{ padding: 8px 12px; font-size: 0.72rem; line-height: 1.35; border-bottom: 1.5px solid #000; }}
+  .addr-to {{ padding: 14px 16px; font-size: 1rem; font-weight: 700; line-height: 1.35; flex: 1; }}
+  .addr-to small {{ display: block; font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.08em; color: #444; margin-bottom: 4px; }}
+  .track-band {{ border-top: 3px solid #000; border-bottom: 3px solid #000; padding: 10px 12px; text-align: center; }}
+  .track-title {{ font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; margin-bottom: 6px; }}
+  .barcode {{ height: 48px; background: repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 4px, #000 4px 7px, #fff 7px 8px, #000 8px 9px, #fff 9px 12px); margin: 4px 10px; }}
+  .track-num {{ font-family: ui-monospace, monospace; font-weight: 800; font-size: 0.88rem; letter-spacing: 0.06em; margin-top: 4px; }}
+  .foot-band {{ padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.66rem; }}
+  @media print {{ body {{ background: #fff; padding: 0; }} .no-print {{ display: none; }} }}
+</style></head>
+<body>
+  <div class="label">
+    <div class="top-band">
+      <div class="class-box">{'P' if 'PRIORITY' in method_label else 'G'}</div>
+      <div class="postage">
+        <div><strong>{e(carrier)} COMMERCIAL</strong><br/>WT: {parcel_oz} OZ ({round(float(order.get('filament_grams') or 50.0) + 95.0)}g)<br/>ORDER: {e(order['order_id'])}</div>
+        <img src="/assets/adosia-wordmark-dark.png" alt="Adosia" style="height:15px"/>
+      </div>
+    </div>
+    <div class="service-bar">{e(carrier)} {e(method_label)} &middot; $100 CARRIER INSURANCE</div>
+    <div class="addr-from">
+      <strong>FROM:</strong> {e(from_name)} ({e(order['machine_id'])})<br/>
+      ADOSIA BONDED HUB - REGION {e(from_region)}
+    </div>
+    <div class="addr-to">
+      <small>SHIP TO:</small>
+      {e(order['buyer_name']).upper()}<br/>
+      {e(order.get('shipping_address') or 'ADDRESS ON FILE').upper()}<br/>
+      ZIP {e(order.get('shipping_zip') or '')}
+    </div>
+    <div class="track-band">
+      <div class="track-title">{e(carrier)} TRACKING # (EBAY-GRADE PROOF OF DELIVERY)</div>
+      <div class="barcode"></div>
+      <div class="track-num">{e(tracking)}</div>
+    </div>
+    <div class="foot-band">
+      <div>
+        <strong>CONTENTS:</strong> {e(order['model_name'])} (x{order['quantity']})<br/>
+        <strong>MAT:</strong> {e(order['material'])} &middot; <strong>CIP-68:</strong> {e(order['machine_id'])}<br/>
+        Scan QR for live carrier proof &amp; delivery review
+      </div>
+      <canvas id="lblQr" width="64" height="64"></canvas>
+    </div>
+  </div>
+  <div class="no-print" style="display:flex;gap:10px">
+    <button onclick="window.print()" style="padding:10px 18px;font-weight:700;cursor:pointer;border-radius:8px;border:1px solid #111;background:#111;color:#fff">Print 4x6 Thermal Label</button>
+    <a href="/api/orders/{e(order['order_id'])}/packing-slip" style="padding:10px 16px;font-weight:700;text-decoration:none;border-radius:8px;border:1px solid #111;color:#111;background:#fff">Open Packing Slip</a>
+  </div>
+  <script src="/riverark-qr.js"></script>
+  <script>window.riverarkQR.draw(document.getElementById('lblQr'), {json.dumps(track_url)});</script>
 </body></html>"""
 
 

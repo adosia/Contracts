@@ -93,6 +93,35 @@ CREATE TABLE IF NOT EXISTS attestations (
     payload_json TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS design_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    design_key TEXT NOT NULL,
+    order_id TEXT NOT NULL DEFAULT '',
+    reviewer_role TEXT NOT NULL,
+    reviewer_name TEXT NOT NULL,
+    print_score INTEGER NOT NULL,
+    fit_score INTEGER NOT NULL,
+    worked INTEGER NOT NULL DEFAULT 1,
+    material_used TEXT NOT NULL DEFAULT 'PETG',
+    layer_height TEXT NOT NULL DEFAULT '0.20',
+    notes TEXT NOT NULL DEFAULT '',
+    is_first_print_test INTEGER NOT NULL DEFAULT 0,
+    bounty_ada REAL NOT NULL DEFAULT 0.0,
+    cardano_review_hash TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_design_reviews_key ON design_reviews(design_key);
+
+CREATE TABLE IF NOT EXISTS design_status (
+    design_key TEXT PRIMARY KEY,
+    quarantined INTEGER NOT NULL DEFAULT 0,
+    quarantine_reason TEXT NOT NULL DEFAULT '',
+    flagged_by TEXT NOT NULL DEFAULT '',
+    revision_version INTEGER NOT NULL DEFAULT 1,
+    first_print_bounty_ada REAL NOT NULL DEFAULT 5.0,
+    updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -149,6 +178,13 @@ class SpaceFabDB:
                     "designer_pkh": "TEXT NOT NULL DEFAULT ''",
                     "royalty_ada": "REAL NOT NULL DEFAULT 0.0",
                     "oracle_fee_ada": "REAL NOT NULL DEFAULT 0.5",
+                    "defect_status": "TEXT NOT NULL DEFAULT ''",
+                    "swap_credit_code": "TEXT NOT NULL DEFAULT ''",
+                    "carrier_status": "TEXT NOT NULL DEFAULT ''",
+                    "dispute_status": "TEXT NOT NULL DEFAULT ''",
+                    "dispute_kind": "TEXT NOT NULL DEFAULT ''",
+                    "dispute_reason": "TEXT NOT NULL DEFAULT ''",
+                    "dispute_evidence": "TEXT NOT NULL DEFAULT ''",
                 },
             )
 
@@ -541,7 +577,7 @@ class SpaceFabDB:
                 """
                 UPDATE orders
                 SET fulfillment_status = 'shipped', carrier = ?,
-                    tracking_number = ?, shipped_at = ?
+                    tracking_number = ?, carrier_status = 'in_transit', shipped_at = ?
                 WHERE order_id = ?
                 """,
                 (carrier, tracking_number, now, order_id),
@@ -866,3 +902,376 @@ class SpaceFabDB:
                 }
                 for r in rows
             ]
+
+    # ------------------------------------------------------------------
+    # Design Verification Tiers, Dual Reviews & Bond-Safe Defect Handling
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def default_verification(design_key: str = "") -> Dict[str, Any]:
+        return {
+            "design_key": design_key,
+            "tier": "CAD_CHECKED",
+            "tier_label": "CAD-Checked (Beta)",
+            "cad_passed": True,
+            "operator_tests": 0,
+            "operator_passed": 0,
+            "buyer_reviews": 0,
+            "total_reviews": 0,
+            "avg_print_score": 0.0,
+            "avg_fit_score": 0.0,
+            "worked_pct": 0,
+            "quarantined": False,
+            "quarantine_reason": "",
+            "flagged_by": "",
+            "revision_version": 1,
+            "first_print_bounty_ada": 5.0,
+        }
+
+    @classmethod
+    def _compute_verification(
+        cls,
+        design_key: str,
+        reviews: List[Dict[str, Any]],
+        status_row: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        out = cls.default_verification(design_key)
+        if status_row:
+            out["quarantined"] = bool(status_row.get("quarantined"))
+            out["quarantine_reason"] = str(status_row.get("quarantine_reason") or "")
+            out["flagged_by"] = str(status_row.get("flagged_by") or "")
+            out["revision_version"] = int(status_row.get("revision_version") or 1)
+            out["first_print_bounty_ada"] = round(float(status_row.get("first_print_bounty_ada") or 5.0), 2)
+
+        op_revs = [r for r in reviews if r["reviewer_role"] == "operator"]
+        buyer_revs = [r for r in reviews if r["reviewer_role"] == "buyer"]
+        op_passed = [r for r in op_revs if int(r["worked"]) == 1 and int(r["fit_score"]) >= 4]
+        out["operator_tests"] = len(op_revs)
+        out["operator_passed"] = len(op_passed)
+        out["buyer_reviews"] = len(buyer_revs)
+        out["total_reviews"] = len(reviews)
+
+        if reviews:
+            out["avg_print_score"] = round(sum(int(r["print_score"]) for r in reviews) / len(reviews), 2)
+            out["avg_fit_score"] = round(sum(int(r["fit_score"]) for r in reviews) / len(reviews), 2)
+            out["worked_pct"] = int(round((sum(int(r["worked"]) for r in reviews) / len(reviews)) * 100))
+
+        buyer_fit_avg = (
+            sum(int(r["fit_score"]) for r in buyer_revs) / len(buyer_revs)
+            if buyer_revs
+            else 0.0
+        )
+        buyer_worked_pct = (
+            (sum(int(r["worked"]) for r in buyer_revs) / len(buyer_revs)) * 100.0
+            if buyer_revs
+            else 0.0
+        )
+
+        if out["quarantined"]:
+            out["tier"] = "QUARANTINED"
+            out["tier_label"] = "Quarantined - Needs v2 Fix"
+        elif len(op_passed) >= 1 and len(buyer_revs) >= 3 and buyer_fit_avg >= 4.0 and buyer_worked_pct >= 80.0:
+            out["tier"] = "VERIFIED"
+            out["tier_label"] = f"Verified Fit ({out['avg_fit_score']:.1f}★)"
+        elif len(op_passed) >= 1:
+            out["tier"] = "PRINT_TESTED"
+            out["tier_label"] = "Print-Tested"
+        else:
+            out["tier"] = "CAD_CHECKED"
+            out["tier_label"] = "CAD-Checked (Beta)"
+        return out
+
+    def get_all_design_verifications(self) -> Dict[str, Dict[str, Any]]:
+        """Fast batch fetch of all design verification statuses for the catalog index."""
+        with self._lock, self._connect() as conn:
+            rev_rows = conn.execute(
+                "SELECT design_key, reviewer_role, print_score, fit_score, worked FROM design_reviews"
+            ).fetchall()
+            stat_rows = conn.execute("SELECT * FROM design_status").fetchall()
+
+        by_key_revs: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rev_rows:
+            d = dict(r)
+            by_key_revs.setdefault(d["design_key"], []).append(d)
+        by_key_stat = {r["design_key"]: dict(r) for r in stat_rows}
+
+        all_keys = set(by_key_revs.keys()) | set(by_key_stat.keys())
+        return {
+            k: self._compute_verification(k, by_key_revs.get(k, []), by_key_stat.get(k))
+            for k in all_keys
+        }
+
+    def get_design_reviews(self, design_key: str) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            rev_rows = conn.execute(
+                "SELECT * FROM design_reviews WHERE design_key = ? ORDER BY id DESC LIMIT 100",
+                (design_key,),
+            ).fetchall()
+            stat_row = conn.execute(
+                "SELECT * FROM design_status WHERE design_key = ?", (design_key,)
+            ).fetchone()
+        reviews = [dict(r) for r in rev_rows]
+        summary = self._compute_verification(design_key, reviews, dict(stat_row) if stat_row else None)
+        return {"verification": summary, "reviews": reviews}
+
+    def add_design_review(
+        self,
+        *,
+        design_key: str,
+        reviewer_role: str,
+        reviewer_name: str,
+        print_score: int,
+        fit_score: int,
+        worked: bool,
+        material_used: str = "PETG",
+        layer_height: str = "0.20",
+        notes: str = "",
+        order_id: str = "",
+    ) -> Dict[str, Any]:
+        import hashlib
+
+        role = (reviewer_role or "buyer").strip().lower()
+        if role not in ("operator", "buyer"):
+            raise ValueError("reviewer_role must be 'operator' or 'buyer'.")
+        ps = max(1, min(5, int(print_score)))
+        fs = max(1, min(5, int(fit_score)))
+        worked_int = 1 if worked else 0
+        now = int(time.time())
+
+        # Check if this is the very first passing operator bench test (First-Print Bounty!)
+        existing = self.get_design_reviews(design_key)
+        is_first_test = (
+            1
+            if (role == "operator" and worked_int == 1 and fs >= 4 and existing["verification"]["operator_passed"] == 0)
+            else 0
+        )
+        bounty_ada = float(existing["verification"]["first_print_bounty_ada"]) if is_first_test else 0.0
+        review_hash = hashlib.blake2b(
+            f"ADOSIA:REVIEW:v1|{design_key}|{order_id}|{role}|{ps}|{fs}|{worked_int}|{now}".encode("utf-8"),
+            digest_size=32,
+        ).hexdigest()
+
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO design_reviews (
+                    design_key, order_id, reviewer_role, reviewer_name,
+                    print_score, fit_score, worked, material_used, layer_height,
+                    notes, is_first_print_test, bounty_ada, cardano_review_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    design_key,
+                    order_id.strip(),
+                    role,
+                    (reviewer_name or ("Bonded Operator" if role == "operator" else "Verified Buyer")).strip(),
+                    ps,
+                    fs,
+                    worked_int,
+                    (material_used or "PETG").upper(),
+                    (layer_height or "0.20").strip(),
+                    (notes or "").strip()[:800],
+                    is_first_test,
+                    bounty_ada,
+                    review_hash,
+                    now,
+                ),
+            )
+        updated = self.get_design_reviews(design_key)
+        updated["first_print_bounty_awarded_ada"] = bounty_ada
+        updated["cardano_review_hash"] = review_hash
+        return updated
+
+    def quarantine_design(
+        self,
+        design_key: str,
+        reason: str,
+        flagged_by: str = "Operator Bench QC",
+        order_id: str = "",
+    ) -> Dict[str, Any]:
+        """Pause a broken CAD design immediately WITHOUT slashing the honest operator's ADA bond."""
+        now = int(time.time())
+        clean_reason = (reason or "Geometry/fit defect flagged during print verification").strip()[:400]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO design_status (design_key, quarantined, quarantine_reason, flagged_by, revision_version, updated_at)
+                VALUES (?, 1, ?, ?, 1, ?)
+                ON CONFLICT(design_key) DO UPDATE SET
+                    quarantined = 1,
+                    quarantine_reason = excluded.quarantine_reason,
+                    flagged_by = excluded.flagged_by,
+                    updated_at = excluded.updated_at
+                """,
+                (design_key, clean_reason, (flagged_by or "Operator").strip(), now),
+            )
+            if order_id:
+                conn.execute(
+                    "UPDATE orders SET defect_status = 'design_quarantined' WHERE order_id = ?",
+                    (order_id,),
+                )
+        res = self.get_design_reviews(design_key)
+        if order_id:
+            res["order"] = self.get_order(order_id)
+        res["bond_slashed"] = False
+        return res
+
+    def clear_design_quarantine(self, design_key: str) -> Dict[str, Any]:
+        """Bump revision to v2+ and re-enable checkout after CAD fix is uploaded."""
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO design_status (design_key, quarantined, quarantine_reason, flagged_by, revision_version, updated_at)
+                VALUES (?, 0, '', '', 2, ?)
+                ON CONFLICT(design_key) DO UPDATE SET
+                    quarantined = 0,
+                    quarantine_reason = '',
+                    revision_version = revision_version + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (design_key, now),
+            )
+        return self.get_design_reviews(design_key)
+
+    def issue_operator_kit_swap(self, order_id: str) -> Dict[str, Any]:
+        """Closed-loop same-operator Equal-Value Kit Swap voucher (0% Cash App/Strike/Stripe refund fee loss)."""
+        import secrets
+
+        order = self.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        code = f"SWAP-{order['machine_id'][:6]}-{secrets.token_hex(3).upper()}"
+        updated = self.update_order(
+            order_id,
+            {
+                "defect_status": "kit_swap_issued",
+                "swap_credit_code": code,
+            },
+        )
+        return {
+            "order": updated,
+            "swap_credit_code": code,
+            "credit_usd": round(float(order["total_usd"]), 2),
+            "valid_machine_id": order["machine_id"],
+            "fiat_refund_fee_lost_usd": 0.0,
+        }
+
+    def queue_v2_reprint(self, order_id: str) -> Dict[str, Any]:
+        """Queue a free v2 replacement reprint funded via ADA QA bounty (0% fiat refund fee loss)."""
+        order = self.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        updated = self.update_order(
+            order_id,
+            {
+                "defect_status": "v2_reprint_queued",
+                "fulfillment_status": "queued",
+            },
+        )
+        return {
+            "order": updated,
+            "fiat_refund_fee_lost_usd": 0.0,
+            "funding_rail": "Cardano P2P ADA QA Reprint Bounty (~0.25 ADA tx fee)",
+        }
+
+    def update_carrier_status(self, order_id: str, carrier_status: str) -> Dict[str, Any]:
+        """Update carrier scan milestone: label_created -> in_transit -> delivered (protects operator on INR claims)."""
+        clean = (carrier_status or "").strip().lower()
+        if clean not in ("label_created", "in_transit", "delivered"):
+            raise ValueError("carrier_status must be 'label_created', 'in_transit', or 'delivered'.")
+        order = self.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        updated = self.update_order(order_id, {"carrier_status": clean})
+        return {"order": updated, "seller_protected": clean in ("in_transit", "delivered")}
+
+    def open_order_dispute(
+        self,
+        order_id: str,
+        *,
+        kind: str,
+        reason: str,
+        evidence: str = "",
+    ) -> Dict[str, Any]:
+        """Buyer reports INR (item not received) or defective item from /track/{order_id}."""
+        order = self.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        clean_kind = (kind or "print_defect").strip().lower()
+        if clean_kind not in ("not_received", "print_defect", "design_defect", "transit_damage"):
+            raise ValueError("kind must be not_received, print_defect, design_defect, or transit_damage.")
+
+        # eBay-style Seller Protection: verified carrier delivery blocks INR bond slashing automatically!
+        if clean_kind == "not_received" and order.get("carrier_status") == "delivered" and order.get("tracking_number"):
+            updated = self.update_order(
+                order_id,
+                {
+                    "dispute_status": "closed_carrier_delivered",
+                    "dispute_kind": clean_kind,
+                    "dispute_reason": (reason or "Item not received").strip()[:400],
+                    "dispute_evidence": (evidence or "").strip()[:400],
+                },
+            )
+            return {
+                "order": updated,
+                "auto_resolved": True,
+                "bond_slashed": False,
+                "resolution": (
+                    f"Carrier tracking ({order.get('carrier')} {order.get('tracking_number')}) confirms DELIVERED. "
+                    "Operator ADA bond is protected; buyer may file a USPS/UPS carrier claim (USPS Ground Advantage includes $100 insurance)."
+                ),
+            }
+
+        updated = self.update_order(
+            order_id,
+            {
+                "dispute_status": "open_48h_cure",
+                "dispute_kind": clean_kind,
+                "dispute_reason": (reason or "Buyer reported issue").strip()[:400],
+                "dispute_evidence": (evidence or "").strip()[:400],
+            },
+        )
+        return {
+            "order": updated,
+            "auto_resolved": False,
+            "bond_slashed": False,
+            "resolution": (
+                "Opened 48-hour Operator Right-to-Cure window. Operator can issue a 0%-fee Free Reprint, "
+                "Flag CAD Defect (Auto-Quarantine, Bond-Safe), or issue a Same-Operator Equal-Value Kit Swap."
+            ),
+        }
+
+    def resolve_order_dispute(self, order_id: str, action: str, note: str = "") -> Dict[str, Any]:
+        """Operator or Oracle resolves an open defect claim without burning 1%+1% fiat refund fees."""
+        order = self.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        act = (action or "free_reprint").strip().lower()
+        if act == "free_reprint":
+            updated = self.update_order(
+                order_id,
+                {
+                    "dispute_status": "resolved_free_reprint",
+                    "fulfillment_status": "printing",
+                    "defect_status": "operator_free_reprint",
+                },
+            )
+            return {"order": updated, "action": act, "fiat_refund_fee_lost_usd": 0.0, "bond_slashed": False}
+        if act == "kit_swap":
+            res = self.issue_operator_kit_swap(order_id)
+            res["order"] = self.update_order(order_id, {"dispute_status": "resolved_kit_swap"})
+            return res
+        if act == "quarantine_cad":
+            dkey = f"{'kit' if order.get('item_type') == 'kit' else 'single'}:{order.get('model_id', '')}"
+            qres = self.quarantine_design(dkey, note or order.get("dispute_reason") or "CAD defect confirmed", "Dispute Triage", order_id=order_id)
+            v2 = self.queue_v2_reprint(order_id)
+            updated = self.update_order(order_id, {"dispute_status": "resolved_cad_v2_reprint"})
+            return {
+                "order": updated,
+                "verification": qres["verification"],
+                "funding_rail": v2["funding_rail"],
+                "fiat_refund_fee_lost_usd": 0.0,
+                "bond_slashed": False,
+            }
+        raise ValueError("action must be 'free_reprint', 'kit_swap', or 'quarantine_cad'.")

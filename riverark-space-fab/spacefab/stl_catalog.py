@@ -51,6 +51,31 @@ def normalize_material(raw: str) -> str:
     return "PETG"
 
 
+def infer_safety_guardrails(name: str, text: str, explicit_req: Any = None, explicit_fit: str = "") -> Dict[str, Any]:
+    """Return required_materials & fit_check_prompt from explicit kit metadata or smart safety heuristics."""
+    req: List[str] = []
+    if isinstance(explicit_req, list) and explicit_req:
+        for m in explicit_req:
+            up = str(m).strip().upper()
+            if up in ("PLA", "PETG", "ABS", "TPU"):
+                req.append(up)
+    hay = f"{name} {text}".lower()
+    if not req:
+        if any(k in hay for k in ("dishwasher", "hot water", "boiling", "exhaust", "oven")):
+            req = ["ABS"]
+        elif any(k in hay for k in ("car ", "dash", "vehicle", "overland", "starlink", "solar", "outdoor", "boat", "marine", "kayak", "rv ", "rain barrel", "hose")):
+            req = ["PETG", "ABS"]
+    fit_prompt = (explicit_fit or "").strip()
+    if not fit_prompt:
+        m = re.search(r"(\d+(?:\.\d+)?\s*mm|\d+/\d+\s*in\b|wide[- ]mouth|regular[- ]mouth)", hay)
+        if m and any(k in hay for k in ("pipe", "conduit", "mason", "bottle", "clamp", "bar", "pole", "slat", "tube", "hose", "vial", "container", "cereal")):
+            fit_prompt = f"Confirm your matching hardware/item size ({m.group(1)}) before ordering this custom-fitted part."
+    return {
+        "required_materials": req,
+        "fit_check_prompt": fit_prompt,
+    }
+
+
 def derive_pkh_from_address(addr: str) -> str:
     """Derive a deterministic 28-byte (56-hex) payment key hash placeholder if raw hex isn't given."""
     clean = (addr or "").strip()
@@ -129,6 +154,16 @@ class ModelStats:
         out["royalty_ada"] = float(meta.get("royalty_ada") if meta.get("royalty_ada") is not None else 1.0)
         out["is_ra_official"] = bool(meta.get("is_ra_official", True))
         out["license"] = str(meta.get("license") or "MIT Open Hardware")
+        guards = infer_safety_guardrails(
+            self.name,
+            f"{out['tagline']} {out['description']}",
+            explicit_req=meta.get("required_materials"),
+            explicit_fit=str(meta.get("fit_check_prompt") or ""),
+        )
+        out["required_materials"] = guards["required_materials"]
+        out["fit_check_prompt"] = guards["fit_check_prompt"]
+        out["hardware_needed"] = list(meta.get("hardware_needed") or [])
+        out["print_notes"] = str(meta.get("print_notes") or meta.get("notes") or "")
         raw_tags = meta.get("tags")
         if raw_tags:
             out["tags"] = [str(t).lower() for t in raw_tags]
@@ -590,17 +625,30 @@ class ModelCatalog:
             raise ValueError(f"Kit {kit_id} has no valid STL parts.")
 
         designer_addr = str(meta.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+        kit_name = str(meta.get("name") or _pretty_name(kit_id))
+        kit_desc = str(meta.get("description") or "")
+        kit_notes = str(meta.get("print_notes") or meta.get("assembly_notes") or "")
+        guards = infer_safety_guardrails(
+            kit_name,
+            f"{meta.get('tagline', '')} {kit_desc} {kit_notes}",
+            explicit_req=meta.get("required_materials"),
+            explicit_fit=str(meta.get("fit_check_prompt") or ""),
+        )
         base = {
             "item_type": "kit",
             "kit_id": kit_id,
             "model_id": kit_id,
-            "name": str(meta.get("name") or _pretty_name(kit_id)),
+            "name": kit_name,
             "category": str(meta.get("category") or "Doomsday & Off-Grid"),
             "tagline": str(meta.get("tagline") or ""),
-            "description": str(meta.get("description") or ""),
+            "description": kit_desc,
             "recommended_material": normalize_material(str(meta.get("recommended_material") or "PETG")),
             "difficulty": str(meta.get("difficulty") or "Easy"),
             "assembly_notes": str(meta.get("assembly_notes") or ""),
+            "required_materials": guards["required_materials"],
+            "fit_check_prompt": guards["fit_check_prompt"],
+            "hardware_needed": list(meta.get("hardware_needed") or []),
+            "print_notes": kit_notes,
             "tags": [str(t).lower() for t in (meta.get("tags") or [])],
             "part_count": len(parts_out),
             "total_pieces": total_pieces,
@@ -778,6 +826,8 @@ class ModelCatalog:
         sort_by: str = "featured",
         page: int = 1,
         page_size: int = 0,
+        verifications: Optional[Dict[str, Dict[str, Any]]] = None,
+        verification_filter: str = "all",
     ) -> Dict[str, Any]:
         kits = self.list_kits(
             material=material,
@@ -796,16 +846,57 @@ class ModelCatalog:
             shipping_method=shipping_method,
         )
 
+        vmap = verifications or {}
+
+        def _attach_ver(item: Dict[str, Any]) -> Dict[str, Any]:
+            dkey = f"{item['item_type']}:{item['model_id']}"
+            v = vmap.get(dkey)
+            if not v:
+                v = {
+                    "design_key": dkey,
+                    "tier": "CAD_CHECKED",
+                    "tier_label": "CAD-Checked (Beta)",
+                    "cad_passed": True,
+                    "operator_tests": 0,
+                    "operator_passed": 0,
+                    "buyer_reviews": 0,
+                    "total_reviews": 0,
+                    "avg_print_score": 0.0,
+                    "avg_fit_score": 0.0,
+                    "worked_pct": 0,
+                    "quarantined": False,
+                    "quarantine_reason": "",
+                    "revision_version": 1,
+                    "first_print_bounty_ada": 5.0,
+                }
+            item["verification"] = v
+            return item
+
+        kits = [_attach_ver(k) for k in kits]
+        models = [_attach_ver(m) for m in models]
+
         all_items_full = kits + models
         cat_counter = Counter(str(x["category"]) for x in all_items_full)
-        # Order categories by item count descending for clean chip presentation
+        ver_counter = Counter(str(x["verification"]["tier"]) for x in all_items_full)
         all_cats = [c for c, _ in cat_counter.most_common()]
 
         query = (q or "").strip().lower()
         cat_filter = (category or "").strip().lower()
         type_filter = (item_type or "all").strip().lower()
+        v_filter = (verification_filter or "all").strip().lower()
 
         def matches(item: Dict[str, Any]) -> bool:
+            v_tier = str(item["verification"]["tier"])
+            if v_filter == "verified" and v_tier != "VERIFIED":
+                return False
+            if v_filter == "tested" and v_tier not in ("PRINT_TESTED", "VERIFIED"):
+                return False
+            if v_filter == "print_tested" and v_tier != "PRINT_TESTED":
+                return False
+            if v_filter == "beta" and v_tier != "CAD_CHECKED":
+                return False
+            if v_filter == "quarantined" and v_tier != "QUARANTINED":
+                return False
             if type_filter in ("kit", "kits") and item["item_type"] != "kit":
                 return False
             if type_filter in ("single", "singles", "model") and item["item_type"] != "single":
@@ -849,8 +940,10 @@ class ModelCatalog:
             combined.sort(key=lambda x: str(x["name"]).lower())
         else:
             tier_rank = {"A": 0, "R": 1, "B": 2, "C": 3, "D": 4}
+            ver_rank = {"VERIFIED": 0, "PRINT_TESTED": 1, "CAD_CHECKED": 2, "QUARANTINED": 3}
             combined.sort(
                 key=lambda x: (
+                    ver_rank.get(str(x["verification"]["tier"]), 2),
                     0 if x["item_type"] == "kit" else 1,
                     -int(x.get("part_count", 0)),
                     tier_rank.get(str(x.get("demand_tier", "B")), 3),
@@ -874,6 +967,7 @@ class ModelCatalog:
         return {
             "categories": all_cats,
             "category_counts": dict(cat_counter),
+            "verification_counts": dict(ver_counter),
             "catalog_total_count": len(all_items_full),
             "catalog_kits_count": len(kits),
             "catalog_singles_count": len(models),
