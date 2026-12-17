@@ -165,6 +165,10 @@ class ModelStats:
         out["designer_pkh"] = str(meta.get("designer_pkh") or derive_pkh_from_address(out["designer_address"]))
         out["royalty_ada"] = float(meta.get("royalty_ada") if meta.get("royalty_ada") is not None else 1.0)
         out["is_ra_official"] = bool(meta.get("is_ra_official", True))
+        out["designer_icon_url"] = str(
+            meta.get("designer_icon_url")
+            or ("/assets/riverark-mark.png" if out["is_ra_official"] else "")
+        )
         out["license"] = str(meta.get("license") or "MIT Open Hardware")
         guards = infer_safety_guardrails(
             self.name,
@@ -705,6 +709,10 @@ class ModelCatalog:
             "designer_pkh": str(meta.get("designer_pkh") or derive_pkh_from_address(designer_addr)),
             "royalty_ada": float(meta.get("royalty_ada") if meta.get("royalty_ada") is not None else 2.0),
             "is_ra_official": bool(meta.get("is_ra_official", True)),
+            "designer_icon_url": str(
+                meta.get("designer_icon_url")
+                or ("/assets/riverark-mark.png" if bool(meta.get("is_ra_official", True)) else "")
+            ),
             "license": str(meta.get("license") or "MIT Open Hardware"),
         }
         self._kit_cache[ckey] = (st.st_mtime, base)
@@ -1098,6 +1106,7 @@ class ModelCatalog:
         royalty_ada: float = 0.0,
         is_ra_official: bool = False,
         license_name: str = "MIT Open Hardware",
+        designer_icon_url: str = "",
     ) -> Dict[str, Any]:
         preflight = validate_stl_preflight(stl_bytes, filename)
         slug = sanitize_slug(name or Path(filename).stem)
@@ -1119,6 +1128,7 @@ class ModelCatalog:
             "designer_pkh": derive_pkh_from_address(addr),
             "royalty_ada": round(max(0.0, float(royalty_ada)), 2),
             "is_ra_official": bool(is_ra_official),
+            "designer_icon_url": (designer_icon_url or "").strip(),
             "license": license_name.strip() or "MIT Open Hardware",
             "preflight": preflight,
             "published_at": int(time.time()),
@@ -1144,6 +1154,7 @@ class ModelCatalog:
         royalty_ada: float = 2.0,
         is_ra_official: bool = False,
         license_name: str = "MIT Open Hardware",
+        designer_icon_url: str = "",
     ) -> Dict[str, Any]:
         if not parts:
             raise ValueError("A kit requires at least one STL part.")
@@ -1187,6 +1198,7 @@ class ModelCatalog:
             "designer_pkh": derive_pkh_from_address(addr),
             "royalty_ada": round(max(0.0, float(royalty_ada)), 2),
             "is_ra_official": bool(is_ra_official),
+            "designer_icon_url": (designer_icon_url or "").strip(),
             "license": license_name.strip() or "MIT Open Hardware",
             "parts": manifest_parts,
             "published_at": int(time.time()),
@@ -1195,6 +1207,32 @@ class ModelCatalog:
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         self._kit_cache.pop(str(manifest_path), None)
         return self.get_kit(kit_id, material=manifest["recommended_material"])
+
+    def save_badge_icon(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
+        """Store an uploaded designer/operator corner badge icon (PNG/JPG/WebP/SVG, <= 1 MB)."""
+        if not raw_bytes or len(raw_bytes) < 16:
+            raise ValueError("Uploaded icon file is empty.")
+        if len(raw_bytes) > 1024 * 1024:
+            raise ValueError("Icon file must be 1 MB or smaller.")
+        ext = Path(filename or "icon.png").suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".svg"):
+            raise ValueError("Icon must be a .png, .jpg, .webp, or .svg image.")
+        slug = sanitize_slug(Path(filename or "badge").stem)[:32]
+        digest = hashlib.sha256(raw_bytes).hexdigest()[:10]
+        safe_name = f"{slug}-{digest}{ext}"
+        icons_dir = self.models_dir / "_icons"
+        icons_dir.mkdir(parents=True, exist_ok=True)
+        target = icons_dir / safe_name
+        target.write_bytes(raw_bytes)
+        return {"filename": safe_name, "icon_url": f"/api/icons/{safe_name}", "size_bytes": len(raw_bytes)}
+
+    def get_icon_path(self, filename: str) -> Path:
+        clean = Path(filename).name
+        target = (self.models_dir / "_icons" / clean).resolve()
+        root = (self.models_dir / "_icons").resolve()
+        if not str(target).startswith(str(root)) or not target.is_file():
+            raise FileNotFoundError(f"Icon not found: {clean}")
+        return target
 
 
 # ---------------------------------------------------------------------------

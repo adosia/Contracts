@@ -57,13 +57,14 @@
     cart: loadCartFromStorage(),
     activeOrder: null,
     activeOrderResp: null,
-    activePayRail: 'riverark', // Lead with Bitcoin / riverArk (2% off) by default
+    activePayRail: 'card', // Mainstream card first + prominent Bitcoin/riverArk savings callout
     pollTimer: null,
     tickTimer: null,
     quoteEndsAtMs: 0,
     quoteTotalSec: 60,
     designerMode: 'single',  // 'single' | 'kit'
     designerFiles: [],       // [{ file, base64, preflight, name, quantity, role }]
+    designerIconUrl: '',
     authUser: null,
     authProviders: { google_live: false, smtp_live: false },
     authIntendedRole: 'buyer',
@@ -658,10 +659,15 @@
           escapeHtml(names.join(', ')) + (rem > 0 ? ' +' + rem + ' more' : '') + '</div>';
       }
 
+      var creatorIconHtml = item.designer_icon_url
+        ? '<span class="thumb-creator-icon" title="Designed by ' + escapeHtml(item.designer_handle || 'Creator') + '"><img src="' + escapeHtml(item.designer_icon_url) + '" alt="" loading="lazy" /></span>'
+        : '';
+
       card.innerHTML =
         '<div class="thumb-stage' + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
           mediaHtml +
           '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
+          creatorIconHtml +
           '<div class="thumb-hover-pill">Inspect in 3D Studio &rarr;</div>' +
         '</div>' +
         '<div class="product-body">' +
@@ -907,9 +913,9 @@
         '<div class="p-row"><span>Prep &amp; Packing' + (q.shipment_count > 1 ? ' (' + q.shipment_count + ' boxes)' : ' (1 box)') + '</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Shipping (' + escapeHtml(buyerRegion) + ')</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
         '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>' +
-        '<div class="p-row" style="font-size:0.74rem;color:#34d399"><span>Bitcoin / riverArk (2% off): $' + dr.riverark_total_usd.toFixed(2) + '</span><span style="color:var(--text-3)">Card (+2%+$1): $' + dr.card_total_usd.toFixed(2) + '</span></div>';
+        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Card / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span style="color:#34d399;font-weight:700">Bitcoin / riverArk: $' + dr.riverark_total_usd.toFixed(2) + ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')</span></div>';
 
-      btn.textContent = 'Checkout $' + dr.riverark_total_usd.toFixed(2) + ' with Bitcoin (2% Off) or Card';
+      btn.textContent = 'Checkout - Card or Save $' + dr.riverark_savings_usd.toFixed(2) + ' with Bitcoin';
     } catch (e) {
       sumBox.innerHTML = '<div class="p-row"><span>Unable to quote cart: ' + escapeHtml(e.message) + '</span></div>';
     }
@@ -1975,6 +1981,7 @@
       royalty_ada: parseFloat(document.getElementById('desRoyalty').value) || 0,
       tags: document.getElementById('desTags').value.trim(),
       is_ra_official: document.getElementById('desRaOfficial').checked,
+      designer_icon_url: state.designerIconUrl || (state.authUser && state.authUser.badge_icon_url) || '',
     };
     if (state.designerMode === 'kit') {
       payload.parts = state.designerFiles.map(function (entry) {
@@ -2614,6 +2621,41 @@
 
   document.getElementById('tabRailCard').addEventListener('click', function () { setCheckoutRail('card'); });
   document.getElementById('tabRailRiverark').addEventListener('click', function () { setCheckoutRail('riverark'); });
+  document.getElementById('btnSwitchToRiverark').addEventListener('click', function () { setCheckoutRail('riverark'); });
+
+  async function uploadCornerBadgeIcon(file) {
+    if (!file) return;
+    try {
+      var buf = await file.arrayBuffer();
+      var res = await api('/api/icons/upload?filename=' + encodeURIComponent(file.name), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': file.name },
+        body: buf,
+      });
+      state.designerIconUrl = res.icon_url;
+      var prev = document.getElementById('desIconPreview');
+      if (prev) prev.innerHTML = '<img src="' + escapeHtml(res.icon_url) + '" alt="Badge Icon" />';
+      var st = document.getElementById('desIconStatus');
+      if (st) st.textContent = 'Uploaded: ' + res.filename;
+      if (state.authUser) state.authUser.badge_icon_url = res.icon_url;
+      toast('Corner badge icon saved! It will appear in the lower-right corner of your published thumbnails.', 'ok');
+    } catch (err) {
+      toast('Icon upload failed: ' + err.message, 'err');
+    }
+  }
+
+  document.getElementById('btnDesPickIcon').addEventListener('click', function () {
+    document.getElementById('desIconInput').click();
+  });
+  document.getElementById('desIconInput').addEventListener('change', function (e) {
+    if (e.target.files && e.target.files[0]) uploadCornerBadgeIcon(e.target.files[0]);
+  });
+  document.getElementById('btnUploadOpIcon').addEventListener('click', function () {
+    document.getElementById('opIconInput').click();
+  });
+  document.getElementById('opIconInput').addEventListener('change', function (e) {
+    if (e.target.files && e.target.files[0]) uploadCornerBadgeIcon(e.target.files[0]);
+  });
 
   function showOrderReceipt(order) {
     clearInterval(state.pollTimer);
@@ -2664,12 +2706,21 @@
       riverark_savings_usd: 0,
     };
 
-    document.getElementById('railCardPrice').textContent = '$' + dr.card_total_usd.toFixed(2) + ' (+2% + $1)';
+    var waiver = Number(dr.ra_creator_fee_waiver_usd || 0);
+    document.getElementById('railCardPrice').textContent = '$' + dr.card_total_usd.toFixed(2);
     document.getElementById('railRaPrice').textContent = '$' + dr.riverark_total_usd.toFixed(2) + (dr.riverark_savings_usd > 0 ? ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')' : '');
+    var promoEl = document.getElementById('cardSavePromoText');
+    if (promoEl) {
+      promoEl.textContent =
+        'Save $' + dr.riverark_savings_usd.toFixed(2) + ' when you buy with Bitcoin via riverArk (you can use Verified Cash App or Strike)' +
+        (waiver > 0 ? ' - includes $0 Creator Fee (-$' + waiver.toFixed(2) + ') on RiverArk designs!' : '!');
+    }
     document.getElementById('cardRailBreakdown').textContent =
-      'Order $' + dr.base_usd.toFixed(2) + ' + $' + dr.card_processing_usd.toFixed(2) + ' ($1.00 + 2% card & chargeback protection fee). Switch to Pay with Bitcoin to waive it and save $' + dr.riverark_savings_usd.toFixed(2) + '!';
+      'Order $' + dr.base_usd.toFixed(2) + ' + $' + dr.card_processing_usd.toFixed(2) + ' ($1.00 + 2% card & chargeback protection fee).';
     document.getElementById('riverarkSavingsNote').textContent =
-      '2% Instant Discount (-$' + (dr.riverark_discount_usd || 0).toFixed(2) + ' off list, saves $' + dr.riverark_savings_usd.toFixed(2) + ' vs Card) - zero chargeback fee via Bitcoin Lightning, Verified Cash App & Strike';
+      'Save $' + dr.riverark_savings_usd.toFixed(2) + ' vs Card: 2% off (-$' + (dr.riverark_discount_usd || 0).toFixed(2) + ')' +
+      (waiver > 0 ? ' + $0 RiverArk Creator Fee (-$' + waiver.toFixed(2) + ')' : '') +
+      ' + $0 card fee - works with Verified Cash App, Strike & Bitcoin Lightning';
 
     document.getElementById('modalOrderMeta').textContent =
       resp.order.model_name + ' -> ' + resp.order.machine_id;
@@ -2688,7 +2739,7 @@
 
     var cardEnabled = pay.card_enabled !== false;
     document.getElementById('tabRailCard').style.display = cardEnabled ? 'flex' : 'none';
-    setCheckoutRail('riverark');
+    setCheckoutRail(cardEnabled ? 'card' : 'riverark');
 
     state.quoteTotalSec = Math.max(15, pay.remaining_seconds || 60);
     state.quoteEndsAtMs = Date.now() + state.quoteTotalSec * 1000;

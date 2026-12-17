@@ -428,7 +428,7 @@
 
           <div class="riverark-micro">
             <img src="/assets/riverark-mark.png" alt="riverArk" />
-            <span><strong>Pay with Bitcoin (2% off via riverArk)</strong> &middot; or Credit Card (+2% + $1)</span>
+            <span><strong>Visa / Apple Pay</strong> &middot; Save when you buy with Bitcoin via <strong>riverArk</strong> (Verified Cash App / Strike) - <strong>$0 creator fees</strong> on RiverArk designs</span>
           </div>
         </aside>
       </div>
@@ -588,6 +588,15 @@
                 <div>
                   <label class="f-lbl" for="desHandle">Creator Handle</label>
                   <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">Thumbnail Corner Badge Icon (optional - shown in bottom-right of your design cards)</label>
+                  <div class="icon-upload-row">
+                    <div id="desIconPreview" class="icon-preview-circle"><span>?</span></div>
+                    <input id="desIconInput" type="file" accept=".png,.jpg,.jpeg,.webp,.svg" style="display:none" />
+                    <button id="btnDesPickIcon" class="btn btn-secondary btn-sm" type="button">Upload Corner Icon</button>
+                    <span id="desIconStatus" class="icon-upload-status">PNG, JPG, WebP or SVG (max 1 MB)</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -797,6 +806,8 @@
         </div>
         <div class="op-header-actions">
           <button id="btnToggleAddPrinter" class="btn btn-cta btn-sm" style="width:auto;padding:8px 15px" type="button">+ Add Printer</button>
+          <input id="opIconInput" type="file" accept=".png,.jpg,.jpeg,.webp,.svg" style="display:none" />
+          <button id="btnUploadOpIcon" class="btn btn-secondary btn-sm" type="button">Upload Badge Icon</button>
           <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Cardano Wallet</button>
           <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">API Key</button>
         </div>
@@ -1166,53 +1177,32 @@
         </div>
       </div>
 
-      <!-- STEP 2: DUAL-RAIL PAYMENT (LEAD WITH BITCOIN / RIVERARK 2% OFF, THEN CREDIT CARD +2%) -->
+      <!-- STEP 2: DUAL-RAIL PAYMENT (CARD FIRST + PROMINENT BITCOIN / RIVERARK SAVINGS) -->
       <div id="checkoutActiveView" style="display:none">
         <div class="rail-tabs" id="checkoutRailTabs">
-          <button id="tabRailRiverark" class="rail-tab active" data-rail="riverark" type="button">
-            Pay with Bitcoin (2% Off)
-            <span id="railRaPrice" class="rail-sub num">$0.00</span>
-          </button>
-          <button id="tabRailCard" class="rail-tab" data-rail="card" type="button">
+          <button id="tabRailCard" class="rail-tab active" data-rail="card" type="button">
             Credit Card / Apple Pay
-            <span id="railCardPrice" class="rail-sub num" style="color:#71717a">$0.00</span>
+            <span id="railCardPrice" class="rail-sub num" style="color:#52525b">$0.00</span>
+          </button>
+          <button id="tabRailRiverark" class="rail-tab" data-rail="riverark" type="button">
+            Bitcoin / riverArk
+            <span id="railRaPrice" class="rail-sub num">$0.00</span>
           </button>
         </div>
 
         <div id="modalPayAmt" class="pay-amt num">$0.00</div>
         <div id="modalOrderMeta" class="pay-meta"></div>
 
-        <!-- RAIL 1 (DEFAULT): PAY WITH BITCOIN / RIVERARK (2% INSTANT DISCOUNT) -->
-        <div id="panelRailRiverark" class="rail-panel active">
-          <div class="rail-savings-pill" id="riverarkSavingsNote">
-            2% Instant Discount with Bitcoin via riverArk (Verified Cash App, Strike, or Lightning)
-          </div>
-          <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
-          <div id="modalCountdown" class="pay-timer"></div>
-
-          <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
-
-          <div class="pay-actions">
-            <a id="btnLightning" class="btn pay-strike">Pay with Bitcoin (Lightning Wallet)</a>
-            <div class="pay-secondary-row">
-              <a id="btnCashApp" class="btn pay-cashapp btn-sm" target="_blank" rel="noopener">Verified Cash App</a>
-              <a id="btnStrike" class="btn pay-apple btn-sm" target="_blank" rel="noopener">Strike</a>
-            </div>
-            <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy Bitcoin Lightning Invoice (BOLT11)</button>
-            <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
-              Sandbox Mode: Simulate Instant Bitcoin / riverArk Payment
-            </button>
-            <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
-              Invoice Expired - Generate Fresh Code
-            </button>
-          </div>
-        </div>
-
-        <!-- RAIL 2: CREDIT / DEBIT CARD & APPLE PAY (+2% CARD FEE) -->
-        <div id="panelRailCard" class="rail-panel">
+        <!-- RAIL 1 (DEFAULT): CREDIT CARD / APPLE PAY + PROMINENT BITCOIN SAVINGS CALLOUT -->
+        <div id="panelRailCard" class="rail-panel active">
+          <button id="btnSwitchToRiverark" class="btc-save-callout" type="button">
+            <img src="/assets/riverark-mark.png" alt="riverArk" />
+            <span id="cardSavePromoText">Save when you buy with Bitcoin via riverArk (you can use Verified Cash App or Strike) - $0 creator fees on RiverArk designs!</span>
+            <strong>Save &rarr;</strong>
+          </button>
           <div class="card-rail-box">
             <div class="card-rail-note" id="cardRailBreakdown">
-              Includes +2% card processing &amp; chargeback protection fee. Switch to Pay with Bitcoin above to waive it and get 2% off.
+              Includes $1.00 + 2% card &amp; chargeback protection fee.
             </div>
             <div class="card-inputs">
               <input id="cardNumberInput" type="text" placeholder="Card Number (4242 4242 4242 4242 in Sandbox)" autocomplete="cc-number" />
@@ -1225,6 +1215,32 @@
               <button id="btnPayVisa" class="btn pay-strike" type="button">Pay with Visa / Mastercard</button>
               <button id="btnPayApple" class="btn pay-apple" type="button">Pay with Apple Pay</button>
             </div>
+          </div>
+        </div>
+
+        <!-- RAIL 2: PAY WITH BITCOIN VIA RIVERARK (2% OFF + FREE CREATOR FEES ON RIVERARK DESIGNS) -->
+        <div id="panelRailRiverark" class="rail-panel">
+          <div class="rail-savings-pill" id="riverarkSavingsNote">
+            Save with Bitcoin via riverArk (Verified Cash App, Strike, or Lightning) - $0 creator fees on RiverArk designs
+          </div>
+          <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
+          <div id="modalCountdown" class="pay-timer"></div>
+
+          <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
+
+          <div class="pay-actions">
+            <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Verified Cash App (Bitcoin)</a>
+            <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike</a>
+            <div class="pay-secondary-row">
+              <a id="btnLightning" class="btn pay-ln btn-sm">Bitcoin Lightning</a>
+              <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
+            </div>
+            <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
+              Sandbox Mode: Simulate Instant Bitcoin / riverArk Payment
+            </button>
+            <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
+              Invoice Expired - Generate Fresh Code
+            </button>
           </div>
         </div>
 

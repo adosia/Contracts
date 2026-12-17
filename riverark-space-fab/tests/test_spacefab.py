@@ -859,7 +859,20 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertTrue(pf["fits_bed"])
         self.assertEqual(pf["open_edges"], 0)
 
-        # 2. Designer publishes a custom multi-part kit with a 4.0 ADA royalty
+        # 2. Upload custom corner badge icon & publish multi-part kit with 4.0 ADA royalty
+        svg_icon = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="#f97316"/></svg>'
+        code, icon_res = self._req(
+            "POST",
+            "/api/icons/upload?filename=wolf-badge.svg",
+            body=svg_icon,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code, 201)
+        self.assertTrue(icon_res["icon_url"].startswith("/api/icons/"))
+        with urlrequest.urlopen(f"http://127.0.0.1:{self.port}{icon_res['icon_url']}", timeout=5) as iresp:
+            self.assertEqual(iresp.status, 200)
+            self.assertIn(b"<svg", iresp.read())
+
         b64_cube = base64.b64encode(ASCII_CUBE_STL).decode("ascii")
         code, pub = self._req(
             "POST",
@@ -872,6 +885,7 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
                 "recommended_material": "PETG",
                 "designer_handle": "@adosiawolf",
                 "designer_address": "addr1q9designerwolfpayoutaddress00000000000000000000000000",
+                "designer_icon_url": icon_res["icon_url"],
                 "royalty_ada": 4.0,
                 "parts": [
                     {"name": "Enclosure Body", "filename": "body.stl", "quantity": 1, "stl_base64": b64_cube},
@@ -882,6 +896,7 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertEqual(code, 201)
         self.assertEqual(pub["item"]["item_type"], "kit")
         self.assertEqual(pub["item"]["royalty_ada"], 4.0)
+        self.assertEqual(pub["item"]["designer_icon_url"], icon_res["icon_url"])
         kit_id = pub["item"]["kit_id"]
 
         # 3. Paginated catalog lookup returns metadata & pagination counters
@@ -908,6 +923,8 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertGreater(cq["dual_rail"]["card_total_usd"], cq["dual_rail"]["base_usd"])
         self.assertLess(cq["dual_rail"]["riverark_total_usd"], cq["dual_rail"]["base_usd"])
         self.assertGreater(cq["dual_rail"]["riverark_discount_usd"], 0.0)
+        # RiverArk Official kit in cart gets its Creator License Fee waived when paying via Bitcoin/riverArk!
+        self.assertGreater(cq["dual_rail"]["ra_creator_fee_waiver_usd"], 0.0)
         self.assertAlmostEqual(
             cq["dual_rail"]["riverark_savings_usd"],
             round(cq["dual_rail"]["card_total_usd"] - cq["dual_rail"]["riverark_total_usd"], 2),

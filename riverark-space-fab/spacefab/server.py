@@ -196,6 +196,7 @@ class SpaceFabApp:
         designer_address = DEFAULT_RA_DESIGNER_ADDR
         designer_pkh = DEFAULT_RA_DESIGNER_PKH
         royalty_ada = 0.0
+        is_ra_official = False
         req_mats: List[str] = []
         if item_type == "kit":
             kit = self.catalog.get_kit(
@@ -215,6 +216,7 @@ class SpaceFabApp:
             designer_address = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
             designer_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(designer_address))
             royalty_ada = round(float(kit.get("royalty_ada") or 0.0) * quantity, 2)
+            is_ra_official = bool(kit.get("is_ra_official", False))
             parts_list = [
                 {
                     "part_id": p["part_id"],
@@ -244,6 +246,7 @@ class SpaceFabApp:
             designer_address = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
             designer_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(designer_address))
             royalty_ada = round(float(single.get("royalty_ada") or 0.0) * quantity, 2)
+            is_ra_official = bool(single.get("is_ra_official", False))
             parts_list = [
                 {
                     "part_id": item_id,
@@ -318,6 +321,7 @@ class SpaceFabApp:
             designer_pkh=designer_pkh,
             royalty_ada=royalty_plan["total_royalty_ada"],
             royalty_plan=royalty_plan,
+            ra_creator_fee_waiver_usd=round(float(quote.get("designer_fee_usd") or 0.0), 2) if is_ra_official else 0.0,
         )
 
     def _price_cart_lines(
@@ -351,6 +355,7 @@ class SpaceFabApp:
                 line_print = round(float(q.get("item_price_usd") or q["subtotal_usd"]), 2)
                 line_vol = round(float(kit["volume_cm3"]) * l_qty, 2)
                 line_roy = round(float(kit.get("royalty_ada") or 0.0) * l_qty, 2)
+                line_ra_waiver = round(float(q.get("designer_fee_usd") or 0.0), 2) if bool(kit.get("is_ra_official", False)) else 0.0
                 d_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
                 d_addr = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
                 d_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(d_addr))
@@ -383,6 +388,7 @@ class SpaceFabApp:
                 line_print = round(float(q.get("item_price_usd") or q["subtotal_usd"]), 2)
                 line_vol = round(float(single["volume_cm3"]) * l_qty, 2)
                 line_roy = round(float(single.get("royalty_ada") or 0.0) * l_qty, 2)
+                line_ra_waiver = round(float(q.get("designer_fee_usd") or 0.0), 2) if bool(single.get("is_ra_official", False)) else 0.0
                 d_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
                 d_addr = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
                 d_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(d_addr))
@@ -417,6 +423,7 @@ class SpaceFabApp:
                     "hours": round(float(q["print_hours"]), 2),
                     "volume_cm3": line_vol,
                     "royalty_ada": line_roy,
+                    "ra_creator_fee_waiver_usd": line_ra_waiver,
                     "designer_handle": d_handle,
                     "designer_address": d_addr,
                     "designer_pkh": d_pkh,
@@ -622,6 +629,7 @@ class SpaceFabApp:
         except ValueError:
             handling_total = BASE_HANDLING_USD
 
+        total_ra_waiver = round(sum(float(x.get("ra_creator_fee_waiver_usd") or 0.0) for x in priced_lines), 2)
         public_items = [{k: v for k, v in x.items() if k != "parts_expanded"} for x in priced_lines]
         return {
             "items": public_items,
@@ -637,7 +645,7 @@ class SpaceFabApp:
             "required_materials": cart_materials,
             "buyer_region": buyer_region,
             "combined_shipping": combined,
-            "dual_rail": compute_dual_rail_pricing(grand_total),
+            "dual_rail": compute_dual_rail_pricing(grand_total, ra_creator_fee_waiver_usd=total_ra_waiver),
             "eligible_printers": eligible,
             "shipment_count": max(1, len(shipment_plan)),
             "shipment_plan": shipment_plan,
@@ -731,6 +739,7 @@ class SpaceFabApp:
                 royalty_ada=g_royalty_plan["total_royalty_ada"],
                 required_materials=g_mats,
                 royalty_plan=g_royalty_plan,
+                ra_creator_fee_waiver_usd=round(sum(float(x.get("ra_creator_fee_waiver_usd") or 0.0) for x in glines), 2),
             )
             created_responses.append(resp)
 
@@ -771,6 +780,7 @@ class SpaceFabApp:
         royalty_ada: float = 0.0,
         required_materials: Optional[List[str]] = None,
         royalty_plan: Optional[Dict[str, Any]] = None,
+        ra_creator_fee_waiver_usd: float = 0.0,
     ) -> Dict[str, Any]:
         req_mats = sorted({str(m).strip().upper() for m in (required_materials or [material]) if str(m).strip()})
         requested_mid = (machine_id or "").strip()
@@ -840,6 +850,7 @@ class SpaceFabApp:
                 "slash_multiplier": compute_slash_multiplier(1.0, 48),
                 "est_delivery_days": 4,
                 "released_from": "",
+                "ra_creator_fee_waiver_usd": round(max(0.0, float(ra_creator_fee_waiver_usd or 0.0)), 2),
             }
             created = self.db.create_order(order_record)
             out = self._format_order_response(created)
@@ -910,8 +921,11 @@ class SpaceFabApp:
         est_deliv_hrs = float(printer.get("active_queue_hours") or 0.0) + float(print_hours or 2.0) + ta_hours + transit_hrs
         est_delivery_days = max(1, int(round(est_deliv_hrs / 24.0)))
 
-        # Bill the discounted (-2%) Bitcoin / riverArk USD amount on the Lightning/riverArk invoice
-        ra_invoice_usd = float(compute_dual_rail_pricing(adjusted_total)["riverark_total_usd"])
+        # Bill the discounted (-2% + waived RA Official creator fee) Bitcoin / riverArk USD amount
+        ra_waiver = round(max(0.0, float(ra_creator_fee_waiver_usd or 0.0)), 2)
+        ra_invoice_usd = float(
+            compute_dual_rail_pricing(adjusted_total, ra_creator_fee_waiver_usd=ra_waiver)["riverark_total_usd"]
+        )
         final_invoice_items = list(invoice_items)
         if final_invoice_items:
             final_invoice_items = [dict(final_invoice_items[0], amount=ra_invoice_usd)]
@@ -976,6 +990,7 @@ class SpaceFabApp:
             "slash_multiplier": slash_mult,
             "est_delivery_days": est_delivery_days,
             "released_from": "",
+            "ra_creator_fee_waiver_usd": ra_waiver,
         }
         created = self.db.create_order(order_record)
         out = self._format_order_response(created)
@@ -1104,7 +1119,12 @@ class SpaceFabApp:
         base_trade = re.sub(r"-R\d+$", "", order["trade_no"])
         new_trade_no = f"{base_trade}-R{next_n}"
 
-        ra_renew_usd = float(compute_dual_rail_pricing(float(order["total_usd"]))["riverark_total_usd"])
+        ra_renew_usd = float(
+            compute_dual_rail_pricing(
+                float(order["total_usd"]),
+                ra_creator_fee_waiver_usd=float(order.get("ra_creator_fee_waiver_usd") or 0.0),
+            )["riverark_total_usd"]
+        )
         inv_resp = client.create_invoice(
             machine_id=order["machine_id"],
             trade_no=new_trade_no,
@@ -1477,7 +1497,12 @@ class SpaceFabApp:
         # Unpaid broadcast order: generate direct riverArk invoice for the claiming operator (zero MTL!)
         client, is_sandbox = self._riverark_for_printer(printer)
         trade_no = f"FAB-{order_id}-C1"
-        ra_claim_usd = float(compute_dual_rail_pricing(final_total)["riverark_total_usd"])
+        ra_claim_usd = float(
+            compute_dual_rail_pricing(
+                final_total,
+                ra_creator_fee_waiver_usd=float(order.get("ra_creator_fee_waiver_usd") or 0.0),
+            )["riverark_total_usd"]
+        )
         inv_resp = client.create_invoice(
             machine_id=mid,
             trade_no=trade_no,
@@ -1604,7 +1629,10 @@ class SpaceFabApp:
         bolt11 = order.get("bolt11") or ""
         provider_id = order.get("provider_invoice_id") or ""
         printer = self.db.get_printer(order["machine_id"]) or {}
-        dual = compute_dual_rail_pricing(float(order.get("total_usd") or 0.0))
+        dual = compute_dual_rail_pricing(
+            float(order.get("total_usd") or 0.0),
+            ra_creator_fee_waiver_usd=float(order.get("ra_creator_fee_waiver_usd") or 0.0),
+        )
         return {
             "order": order,
             "payment": {
@@ -1987,6 +2015,19 @@ def make_handler(app: SpaceFabApp):
                     self.wfile.write(data)
                     return
 
+                m_icon = re.match(r"^/api/icons/([^/]+)$", path)
+                if m_icon:
+                    i_path = app.catalog.get_icon_path(m_icon.group(1))
+                    data = i_path.read_bytes()
+                    ctype = mimetypes.guess_type(i_path.name)[0] or "image/png"
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
                 if path == "/api/designer/earnings":
                     earnings = app.db.list_designer_earnings()
                     atts = app.db.list_attestations()
@@ -2309,6 +2350,23 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, validate_stl_preflight(raw, fname))
                     return
 
+                if path == "/api/icons/upload":
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in ctype:
+                        body = self._read_json()
+                        raw = base64.b64decode(str(body.get("icon_base64") or ""))
+                        fname = str(body.get("filename") or "badge.png")
+                    else:
+                        fname = (qs.get("filename") or [self.headers.get("X-Filename") or "badge.png"])[0]
+                        length = int(self.headers.get("Content-Length") or 0)
+                        raw = self.rfile.read(length)
+                    saved = app.catalog.save_badge_icon(fname, raw)
+                    user = self._current_user()
+                    if user:
+                        app.db.update_user_badge_icon(user["user_id"], saved["icon_url"])
+                    self._send_json(201, saved)
+                    return
+
                 if path == "/api/designer/publish":
                     body = self._read_json()
                     user = self._current_user()
@@ -2326,6 +2384,8 @@ def make_handler(app: SpaceFabApp):
                             body["designer_handle"] = user["default_designer_handle"]
                         if not str(body.get("designer_address") or "").strip() and user.get("cardano_address"):
                             body["designer_address"] = user["cardano_address"]
+                        if not str(body.get("designer_icon_url") or "").strip() and user.get("badge_icon_url"):
+                            body["designer_icon_url"] = user["badge_icon_url"]
                     pub_type = str(body.get("publish_type") or "single").lower()
                     tags = body.get("tags")
                     if isinstance(tags, str):
@@ -2358,6 +2418,7 @@ def make_handler(app: SpaceFabApp):
                             royalty_ada=float(body.get("royalty_ada") or 0.0),
                             is_ra_official=bool(body.get("is_ra_official", False)),
                             license_name=str(body.get("license") or "MIT Open Hardware"),
+                            designer_icon_url=str(body.get("designer_icon_url") or ""),
                         )
                     else:
                         stl_bytes = base64.b64decode(str(body.get("stl_base64") or ""))
@@ -2375,6 +2436,7 @@ def make_handler(app: SpaceFabApp):
                             royalty_ada=float(body.get("royalty_ada") or 0.0),
                             is_ra_official=bool(body.get("is_ra_official", False)),
                             license_name=str(body.get("license") or "MIT Open Hardware"),
+                            designer_icon_url=str(body.get("designer_icon_url") or ""),
                         )
                     self._send_json(201, {"item": item})
                     return

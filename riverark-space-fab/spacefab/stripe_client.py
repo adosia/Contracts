@@ -28,13 +28,18 @@ RIVERARK_PLATFORM_FEE_PCT = 0.01   # 1% riverArk platform fee
 DEFAULT_PLATFORM_FEE_PCT = 0.03    # Optional Stripe Connect application_fee_amount (3%)
 
 
-def compute_dual_rail_pricing(base_total_usd: float) -> Dict[str, Any]:
-    """Compute transparent dual-rail totals: Bitcoin/riverArk (-2% off) vs Credit Card (+2% + $1.00)."""
+def compute_dual_rail_pricing(
+    base_total_usd: float,
+    ra_creator_fee_waiver_usd: float = 0.0,
+) -> Dict[str, Any]:
+    """Compute transparent dual-rail totals: Credit Card (+2% + $1.00) vs Bitcoin/riverArk (-2% + free RA creator fee)."""
     base = round(max(0.50, float(base_total_usd)), 2)
+    waiver = round(max(0.0, min(base - 0.50, float(ra_creator_fee_waiver_usd or 0.0))), 2)
     card_fee = round(CARD_FIXED_FEE_USD + base * CARD_SURCHARGE_PCT, 2)
     card_total = round(base + card_fee, 2)
-    riverark_discount = round(base * RIVERARK_DISCOUNT_PCT, 2)
-    riverark_total = round(max(0.50, base - riverark_discount), 2)
+    discountable = max(0.50, base - waiver)
+    riverark_discount = round(discountable * RIVERARK_DISCOUNT_PCT, 2)
+    riverark_total = round(max(0.50, base - waiver - riverark_discount), 2)
     riverark_savings = round(max(0.0, card_total - riverark_total), 2)
     return {
         "base_usd": base,
@@ -44,6 +49,7 @@ def compute_dual_rail_pricing(base_total_usd: float) -> Dict[str, Any]:
         "card_total_usd": card_total,
         "riverark_discount_pct": 2,
         "riverark_discount_usd": riverark_discount,
+        "ra_creator_fee_waiver_usd": waiver,
         "riverark_rail_fee_usd": 0.0,
         "riverark_total_usd": riverark_total,
         "riverark_savings_usd": riverark_savings,

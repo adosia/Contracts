@@ -323,6 +323,14 @@ class SpaceFabDB:
                     "slash_multiplier": "REAL NOT NULL DEFAULT 2.0",
                     "est_delivery_days": "INTEGER NOT NULL DEFAULT 4",
                     "released_from": "TEXT NOT NULL DEFAULT ''",
+                    "ra_creator_fee_waiver_usd": "REAL NOT NULL DEFAULT 0.0",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "users",
+                {
+                    "badge_icon_url": "TEXT NOT NULL DEFAULT ''",
                 },
             )
 
@@ -899,6 +907,7 @@ class SpaceFabDB:
         row_data.setdefault("slash_multiplier", 2.0)
         row_data.setdefault("est_delivery_days", 4)
         row_data.setdefault("released_from", "")
+        row_data.setdefault("ra_creator_fee_waiver_usd", 0.0)
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -916,7 +925,8 @@ class SpaceFabDB:
                     designer_handle, designer_address, designer_pkh,
                     royalty_ada, oracle_fee_ada,
                     royalty_splits_json, royalty_tx_chunks_json,
-                    price_multiplier, turnaround_hours, slash_multiplier, est_delivery_days, released_from
+                    price_multiplier, turnaround_hours, slash_multiplier, est_delivery_days,
+                    released_from, ra_creator_fee_waiver_usd
                 ) VALUES (
                     :order_id, :model_id, :model_name, :item_type, :parts_json, :material, :color,
                     :layer_height, :infill_pct, :supports, :quantity,
@@ -931,7 +941,8 @@ class SpaceFabDB:
                     :designer_handle, :designer_address, :designer_pkh,
                     :royalty_ada, :oracle_fee_ada,
                     :royalty_splits_json, :royalty_tx_chunks_json,
-                    :price_multiplier, :turnaround_hours, :slash_multiplier, :est_delivery_days, :released_from
+                    :price_multiplier, :turnaround_hours, :slash_multiplier, :est_delivery_days,
+                    :released_from, :ra_creator_fee_waiver_usd
                 )
                 """,
                 row_data,
@@ -1840,6 +1851,14 @@ class SpaceFabDB:
             conn.execute(
                 "UPDATE users SET roles_json = ? WHERE user_id = ?",
                 (json.dumps(roles), user_id),
+            )
+        return self.get_user(user_id)  # type: ignore[return-value]
+
+    def update_user_badge_icon(self, user_id: str, icon_url: str) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET badge_icon_url = ? WHERE user_id = ?",
+                ((icon_url or "").strip(), user_id),
             )
         return self.get_user(user_id)  # type: ignore[return-value]
 
