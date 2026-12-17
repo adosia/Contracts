@@ -827,39 +827,45 @@
             </div>
 
             <div class="hw-box">
-              <div class="section-label" style="margin-bottom:8px"><span>Live Printer Hardware Bridge</span><span class="val">LAN / REST</span></div>
+              <div class="section-label" style="margin-bottom:8px"><span>Live Printer Hardware Bridge</span><span class="val">LAN / REST / SLICER</span></div>
               <label class="f-lbl">Hardware Driver</label>
               <select id="driverSelect" name="printer_driver">
+                <option value="manual">Manual / Any Slicer (.ZIP STL Bundle - Anycubic, Prusa, Creality, Qidi, Elegoo)</option>
                 <option value="bambu">Bambu Lab LAN Mode (FTPS 990 + MQTT 8883)</option>
-                <option value="octoprint">OctoPrint REST API</option>
-                <option value="moonraker">Klipper / Moonraker API</option>
-                <option value="sim">Local Simulator Queue (No Hardware)</option>
+                <option value="anycubic_lan">Anycubic LAN Mode (Kobra 3 / Kobra S1 Stock Firmware)</option>
+                <option value="prusalink">PrusaLink REST API (Prusa MK4 / MK4S / XL / Core One)</option>
+                <option value="moonraker">Klipper / Moonraker (Voron, Creality K1/K2, Anycubic w/ Rinkhals)</option>
+                <option value="octoprint">OctoPrint REST API (Marlin Anycubic, Ender, Prusa)</option>
               </select>
 
-              <div id="hwFieldsBambu" class="field-grid" style="margin-top:10px">
+              <div id="hwFieldsBambu" class="field-grid" style="margin-top:10px;display:none">
                 <div class="field-full">
-                  <label class="f-lbl">Bambu Printer LAN IP</label>
+                  <label class="f-lbl">Printer LAN IP / Local URL</label>
                   <input name="printer_endpoint" type="text" placeholder="192.168.1.42" />
                 </div>
                 <div>
-                  <label class="f-lbl">Printer Serial Number</label>
+                  <label class="f-lbl">Printer Serial / Device ID</label>
                   <input name="bambu_serial" type="text" placeholder="01P00A3B0000001" />
                 </div>
                 <div>
-                  <label class="f-lbl">8-Digit LAN Access Code</label>
-                  <input name="bambu_access_code" type="password" placeholder="12345678" />
+                  <label class="f-lbl">LAN Access Code / Token</label>
+                  <input name="bambu_access_code" type="password" placeholder="12345678 (optional on Anycubic LAN)" />
                 </div>
               </div>
 
               <div id="hwFieldsRest" class="field-grid" style="margin-top:10px;display:none">
                 <div class="field-full">
-                  <label class="f-lbl">OctoPrint / Moonraker URL</label>
-                  <input id="restEndpointInput" type="text" placeholder="http://octopi.local" />
+                  <label class="f-lbl">PrusaLink / OctoPrint / Moonraker URL</label>
+                  <input id="restEndpointInput" type="text" placeholder="http://192.168.1.60 or http://octopi.local" />
                 </div>
                 <div class="field-full">
-                  <label class="f-lbl">API Key (OctoPrint X-Api-Key)</label>
-                  <input name="printer_api_key" type="password" placeholder="Paste OctoPrint Application Key" />
+                  <label class="f-lbl">API Key (X-Api-Key)</label>
+                  <input name="printer_api_key" type="password" placeholder="Paste PrusaLink / OctoPrint / Moonraker API Key" />
                 </div>
+              </div>
+
+              <div id="hwFieldsManual" style="margin-top:10px;font-size:0.78rem;color:var(--text-2);line-height:1.45">
+                Works with <strong>every 3D printer &amp; slicer</strong> (Anycubic Slicer Next, OrcaSlicer, Bambu Studio, PrusaSlicer). Paid orders provide a 1-click <strong>Download STL Bundle (.zip)</strong> with all kit parts and print settings.
               </div>
 
               <div style="margin-top:10px;display:flex;gap:8px">

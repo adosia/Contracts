@@ -1130,6 +1130,102 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertTrue(plan["chunks"][0]["includes_bond_cip68_update"])
         self.assertFalse(plan["chunks"][1]["includes_bond_cip68_update"])
 
+        # 15. Manual / Any-Slicer STL Bundle ZIP Download (Anycubic Slicer Next / OrcaSlicer / PrusaSlicer)
+        import io
+        import zipfile
+
+        with urlrequest.urlopen(f"http://127.0.0.1:{self.port}/api/orders/{oid}/stl-bundle", timeout=10) as zresp:
+            self.assertEqual(zresp.status, 200)
+            zbytes = zresp.read()
+        with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+            names = zf.namelist()
+            self.assertIn("PRINT_JOB_README.txt", names)
+            self.assertTrue(any(n.endswith(".stl") for n in names))
+            readme_txt = zf.read("PRINT_JOB_README.txt").decode("utf-8")
+            self.assertIn(oid, readme_txt)
+
+        # 16. Anycubic LAN Mode & PrusaLink Hardware Driver Probes + Dispatch
+        from http.server import ThreadingHTTPServer
+        from spacefab.printer_bridge import dispatch_print_job, test_printer_connection
+
+        class MockAnycubicAndPrusaHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/api/info":
+                    body = json.dumps({"model": "Anycubic Kobra S1", "status": "idle"}).encode("utf-8")
+                elif self.path == "/api/v1/info":
+                    body = json.dumps({"name": "Prusa MK4S", "serial": "SN-PRUSA-01"}).encode("utf-8")
+                elif self.path == "/api/v1/status":
+                    body = json.dumps({"printer": {"state": "IDLE", "temp_nozzle": 24.5, "temp_bed": 23.0}}).encode("utf-8")
+                else:
+                    body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                _ = self.rfile.read(length)
+                body = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                _ = self.rfile.read(length)
+                body = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockAnycubicAndPrusaHandler)
+        mock_port = mock_srv.server_address[1]
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+        try:
+            mock_url = f"http://127.0.0.1:{mock_port}"
+            ac_probe = test_printer_connection(driver="anycubic_lan", endpoint=mock_url, bambu_serial="AC-S1-001")
+            self.assertTrue(ac_probe["ok"])
+            self.assertIn("Kobra S1", ac_probe["details"])
+
+            pl_probe = test_printer_connection(driver="prusalink", endpoint=mock_url, api_key="prusa-key-1")
+            self.assertTrue(pl_probe["ok"])
+            self.assertIn("Prusa MK4S", pl_probe["details"])
+
+            with tempfile.TemporaryDirectory() as gdir:
+                tmp_gcode = Path(gdir) / "test_part.gcode"
+                tmp_gcode.write_text("G28\nG1 X10 Y10\n", encoding="utf-8")
+                ac_job = dispatch_print_job(
+                    order={"order_id": "ADO-AC1", "machine_id": "AC-01", "model_id": "part", "material": "PETG", "quantity": 1},
+                    artifact_path=tmp_gcode,
+                    driver="anycubic_lan",
+                    endpoint=mock_url,
+                    bambu_serial="AC-S1-001",
+                )
+                self.assertTrue(ac_job["print_job_id"].startswith("anycubic:"))
+                self.assertTrue(ac_job["auto_started"])
+
+                pl_job = dispatch_print_job(
+                    order={"order_id": "ADO-PL1", "machine_id": "PL-01", "model_id": "part", "material": "PETG", "quantity": 1},
+                    artifact_path=tmp_gcode,
+                    driver="prusalink",
+                    endpoint=mock_url,
+                    api_key="prusa-key-1",
+                )
+                self.assertTrue(pl_job["print_job_id"].startswith("prusalink:"))
+                self.assertTrue(pl_job["auto_started"])
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

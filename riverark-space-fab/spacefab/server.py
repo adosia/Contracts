@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import html
+import io
 import json
 import mimetypes
 import os
 import re
 import time
 import uuid
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -862,7 +864,7 @@ class SpaceFabApp:
                     "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
                 },
             )
-            if printer.get("printer_driver") == "sim":
+            if printer.get("printer_driver") in ("sim", "manual"):
                 order = self.dispatch_order(order_id)["order"]
         else:
             order = self.db.update_order(
@@ -909,7 +911,7 @@ class SpaceFabApp:
                 },
             )
             # Auto-dispatch immediately for local simulator printers
-            if printer.get("printer_driver") == "sim":
+            if printer.get("printer_driver") in ("sim", "manual"):
                 order = self.dispatch_order(order_id)["order"]
         elif status in ("timed_out", "cancelled", "error"):
             order = self.db.update_order(order_id, {"payment_status": status})
@@ -981,6 +983,86 @@ class SpaceFabApp:
             raise ValueError("Cannot simulate payment on a live riverArk order.")
         self.sandbox_riverark.simulate_payment(order["invoice_ref"])
         return self.poll_order_status(order_id)
+
+    def build_order_stl_bundle_zip(self, order_id: str) -> bytes:
+        """Package every STL file for an order (single, kit, or cart bundle) + print sheet into a ZIP archive."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+
+        buf = io.BytesIO()
+        parts = []
+        try:
+            parts = json.loads(order.get("parts_json") or "[]")
+        except Exception:
+            parts = []
+
+        added_files: List[str] = []
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, part in enumerate(parts, start=1):
+                qty = max(1, int(part.get("quantity") or 1))
+                fname = str(part.get("filename") or "").strip()
+                kit_id = str(part.get("kit_id") or "").strip()
+                mid = str(part.get("model_id") or "").strip()
+                stl_path: Optional[Path] = None
+                try:
+                    if kit_id and fname:
+                        stl_path = self.catalog.get_kit_part_path(kit_id, fname)
+                    elif mid:
+                        stl_path = self.catalog.get_model_path(mid)
+                    elif order.get("item_type") == "kit" and fname:
+                        stl_path = self.catalog.get_kit_part_path(str(order["model_id"]), fname)
+                    elif order.get("model_id"):
+                        stl_path = self.catalog.get_model_path(str(order["model_id"]))
+                except Exception:
+                    stl_path = None
+
+                if stl_path and stl_path.is_file():
+                    arcname = f"stl/{idx:02d}_x{qty}_{stl_path.name}"
+                    zf.writestr(arcname, stl_path.read_bytes())
+                    added_files.append(f"  - {arcname} ({part.get('name') or stl_path.stem}, qty {qty})")
+
+            if not added_files:
+                # Fallback to primary model or kit parts
+                if order.get("item_type") == "kit":
+                    kit = self.catalog.get_kit(str(order["model_id"]))
+                    for idx, kp in enumerate(kit["parts"], start=1):
+                        p = self.catalog.get_kit_part_path(kit["kit_id"], kp["filename"])
+                        arcname = f"stl/{idx:02d}_x{kp['quantity']}_{p.name}"
+                        zf.writestr(arcname, p.read_bytes())
+                        added_files.append(f"  - {arcname} ({kp['name']}, qty {kp['quantity']})")
+                else:
+                    p = self.catalog.get_model_path(str(order["model_id"]))
+                    arcname = f"stl/01_x{order['quantity']}_{p.name}"
+                    zf.writestr(arcname, p.read_bytes())
+                    added_files.append(f"  - {arcname} ({order['model_name']}, qty {order['quantity']})")
+
+            readme = "\n".join(
+                [
+                    "ADOSIA SPACE FAB - OPERATOR PRINT JOB BUNDLE",
+                    "============================================",
+                    f"Order ID:      {order['order_id']}",
+                    f"Item:          {order['model_name']} ({order['item_type']})",
+                    f"Assigned Node: {order['machine_id']}",
+                    f"Material:      {order['material']} | Color: {order.get('color', 'obsidian')}",
+                    f"Slicer Target: {order.get('layer_height', '0.20')}mm | {order.get('infill_pct', 20)}% infill | Supports: {'ON' if order.get('supports') else 'OFF'}",
+                    f"Est. Mass/Hrs: {order.get('filament_grams', 0)}g / {order.get('print_hours', 0)} hrs",
+                    "",
+                    "Ship To:",
+                    f"  {order.get('buyer_name') or 'Community Buyer'}",
+                    f"  {order.get('shipping_address') or '(see Operator Portal label)'}",
+                    f"  Postal/ZIP: {order.get('shipping_zip') or ''} | Region: {order.get('buyer_region') or 'US'}",
+                    "",
+                    "Included STL Files (compatible with Anycubic Slicer Next, OrcaSlicer, Bambu Studio, PrusaSlicer):",
+                    *added_files,
+                    "",
+                    "After printing & packing, enter your carrier tracking number in the Operator Portal",
+                    "to publish the shipment proof and settle the on-chain Cardano designer royalty.",
+                ]
+            )
+            zf.writestr("PRINT_JOB_README.txt", readme.encode("utf-8"))
+
+        return buf.getvalue()
 
     def dispatch_order(self, order_id: str, external_job_id: str = "") -> Dict[str, Any]:
         order = self.db.get_order(order_id)
@@ -1511,6 +1593,18 @@ def make_handler(app: SpaceFabApp):
                     host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
                     track_url = f"http://{host_hdr}/track/{order['order_id']}"
                     self._send_html(200, render_shipping_label_html(order, printer, track_url))
+                    return
+
+                m_bundle = re.match(r"^/api/orders/([^/]+)/stl-bundle$", path)
+                if m_bundle:
+                    oid = m_bundle.group(1)
+                    zip_bytes = app.build_order_stl_bundle_zip(oid)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{oid}-stl-bundle.zip"')
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
                     return
 
                 m_status = re.match(r"^/api/orders/([^/]+)/status$", path)

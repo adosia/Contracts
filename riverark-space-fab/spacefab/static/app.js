@@ -2243,8 +2243,10 @@
   var driverSel = document.getElementById('driverSelect');
   function syncHardwareFields() {
     var drv = driverSel.value;
-    document.getElementById('hwFieldsBambu').style.display = drv === 'bambu' ? 'grid' : 'none';
-    document.getElementById('hwFieldsRest').style.display = (drv === 'octoprint' || drv === 'moonraker') ? 'grid' : 'none';
+    document.getElementById('hwFieldsBambu').style.display = (drv === 'bambu' || drv === 'anycubic_lan') ? 'grid' : 'none';
+    document.getElementById('hwFieldsRest').style.display = (drv === 'octoprint' || drv === 'moonraker' || drv === 'prusalink') ? 'grid' : 'none';
+    var manEl = document.getElementById('hwFieldsManual');
+    if (manEl) manEl.style.display = (drv === 'manual' || drv === 'sim') ? 'block' : 'none';
     document.getElementById('hwTestStatus').className = 'hw-status';
   }
   driverSel.addEventListener('change', syncHardwareFields);
@@ -2261,7 +2263,7 @@
     });
     body.bond_ada = parseFloat(body.bond_ada);
     body.supported_materials = mats;
-    if (body.printer_driver === 'octoprint' || body.printer_driver === 'moonraker') {
+    if (body.printer_driver === 'octoprint' || body.printer_driver === 'moonraker' || body.printer_driver === 'prusalink') {
       body.printer_endpoint = document.getElementById('restEndpointInput').value.trim();
     }
     return body;
@@ -2708,6 +2710,7 @@
                       '<input data-track="' + escapeHtml(o.order_id) + '" type="text" placeholder="Tracking #" style="padding:6px 8px" />' +
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                      '<a class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px" href="/api/orders/' + encodeURIComponent(o.order_id) + '/stl-bundle" download>Download STL Bundle (.zip)</a>' +
                       '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Royalty Proof</button>' +
                       '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">Print 4x6 Label</a>' +
                       '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +

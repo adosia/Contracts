@@ -1,11 +1,13 @@
-"""Live 3D Printer Hardware Bridge: Bambu Lab LAN (FTPS + MQTT), OctoPrint, Klipper/Moonraker & Sim.
+"""Live 3D Printer Hardware Bridge: Bambu Lab, Anycubic LAN, PrusaLink, OctoPrint, Klipper/Moonraker & Manual Slicer.
 
 Zero extra third-party pip dependencies:
-  - `bambu`     : Direct LAN-mode implicit FTPS (port 990) upload to printer SD card
-                  + pure-Python MQTT 3.1.1 over TLS (port 8883) `project_file` trigger
-  - `octoprint` : OctoPrint REST API (`GET /api/printer`, `POST /api/files/local`)
-  - `moonraker` : Klipper / Moonraker REST API (`GET /printer/info`, `POST /server/files/upload`)
-  - `sim`       : Local print-queue simulator for testing without attached hardware
+  - `manual`       : Any Slicer / STL Bundle Download (Anycubic Slicer Next, OrcaSlicer, PrusaSlicer, Creality, Qidi, Elegoo)
+  - `bambu`        : Direct LAN-mode implicit FTPS (port 990) + pure-Python MQTT 3.1.1 over TLS (port 8883)
+  - `anycubic_lan` : Anycubic Kobra 3 / Kobra S1 LAN Mode (local HTTP upload + LAN MQTT port 8883/1883)
+  - `prusalink`    : PrusaLink REST API v1 (`GET /api/v1/info`, `PUT /api/v1/files/usb/{file}`) for MK4/MK4S/XL/Core One
+  - `octoprint`    : OctoPrint REST API (`GET /api/printer`, `POST /api/files/local`)
+  - `moonraker`    : Klipper / Moonraker REST API (`GET /printer/info`, `POST /server/files/upload`) - incl. Anycubic w/ Rinkhals
+  - `sim`          : Local print-queue simulator for testing without attached hardware
 
 Standalone Space Printer host daemon:
   python3 -m spacefab.printer_bridge --hub http://127.0.0.1:8787 --machine-id ADOSIA-PRINTER-01 --driver bambu ...
@@ -162,13 +164,103 @@ def test_printer_connection(
     """Probe a live 3D printer and return firmware / temperature / connectivity telemetry."""
     drv = (driver or "sim").strip().lower()
 
-    if drv == "sim":
+    if drv in ("sim", "manual"):
+        label = "Ready (Manual / Any Slicer)" if drv == "manual" else "Ready (Simulator)"
+        detail = (
+            "Manual Slicer mode active - download ready-to-slice .ZIP STL bundles in Fulfillment & slice in Anycubic Slicer Next, OrcaSlicer, PrusaSlicer, or Bambu Studio."
+            if drv == "manual"
+            else "Local print-queue simulator ready - paid orders write STL + manifest to print-queue/."
+        )
         return {
             "ok": True,
-            "driver": "sim",
-            "state": "Ready (Simulator)",
-            "details": "Local print-queue simulator ready - paid orders write STL + manifest to print-queue/.",
+            "driver": drv,
+            "state": label,
+            "details": detail,
         }
+
+    if drv == "anycubic_lan":
+        raw_ep = (endpoint or "").strip()
+        if not raw_ep:
+            return {
+                "ok": False,
+                "driver": "anycubic_lan",
+                "error": "Anycubic LAN Mode requires Printer IP or local URL (e.g. 192.168.1.55 or http://192.168.1.55:8080).",
+            }
+        host = _parse_host(raw_ep)
+        # Try local Anycubic LAN HTTP status endpoint first if URL/port is reachable, else probe LAN MQTT 8883/1883
+        http_base = raw_ep.rstrip("/") if raw_ep.startswith(("http://", "https://")) else f"http://{raw_ep}"
+        try:
+            headers = {"Accept": "application/json"}
+            if api_key or bambu_access_code:
+                headers["X-Api-Key"] = api_key or bambu_access_code
+            req = urlrequest.Request(f"{http_base}/api/info", headers=headers)
+            with urlrequest.urlopen(req, timeout=5) as resp:
+                info = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+            model_name = info.get("model") or info.get("printer") or "Anycubic Kobra LAN"
+            return {
+                "ok": True,
+                "driver": "anycubic_lan",
+                "state": "Online (Anycubic LAN)",
+                "details": f"{model_name} verified on {http_base}" + (f" · SN {bambu_serial}" if bambu_serial else ""),
+            }
+        except Exception:
+            pass
+        for port in (8883, 1883):
+            try:
+                with socket.create_connection((host, port), timeout=5):
+                    return {
+                        "ok": True,
+                        "driver": "anycubic_lan",
+                        "state": "Online (Anycubic LAN MQTT)",
+                        "details": f"Anycubic LAN MQTT port {port} reachable on {host}"
+                        + (f" · SN {bambu_serial}" if bambu_serial else "")
+                        + " (Tip: for full Fluidd/Mainsail control on Kobra 2 Pro/3/S1, Rinkhals also works via Klipper/Moonraker).",
+                    }
+            except Exception:
+                continue
+        return {
+            "ok": False,
+            "driver": "anycubic_lan",
+            "error": f"Anycubic LAN unreachable on {host} (tried HTTP /api/info and MQTT ports 8883/1883). Enable LAN Mode on the Kobra screen or switch to Manual / Any Slicer.",
+        }
+
+    if drv == "prusalink":
+        if not endpoint or not api_key:
+            return {
+                "ok": False,
+                "driver": "prusalink",
+                "error": "PrusaLink requires Printer URL (e.g. http://192.168.1.60) and PrusaLink API Key.",
+            }
+        base = endpoint.rstrip("/")
+        headers = {"X-Api-Key": api_key, "Accept": "application/json"}
+        try:
+            req = urlrequest.Request(f"{base}/api/v1/info", headers=headers)
+            with urlrequest.urlopen(req, timeout=6) as resp:
+                info = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+            printer_state = "IDLE"
+            temps = {}
+            try:
+                sreq = urlrequest.Request(f"{base}/api/v1/status", headers=headers)
+                with urlrequest.urlopen(sreq, timeout=6) as sresp:
+                    sdata = json.loads(sresp.read().decode("utf-8", errors="replace") or "{}")
+                    pr = sdata.get("printer") or {}
+                    printer_state = pr.get("state") or "IDLE"
+                    if "temp_nozzle" in pr:
+                        temps["nozzle_c"] = pr.get("temp_nozzle")
+                    if "temp_bed" in pr:
+                        temps["bed_c"] = pr.get("temp_bed")
+            except Exception:
+                pass
+            name = info.get("name") or info.get("hostname") or "PrusaLink"
+            return {
+                "ok": True,
+                "driver": "prusalink",
+                "state": printer_state,
+                "temps": temps,
+                "details": f"PrusaLink {name} (SN {info.get('serial', 'n/a')}) · {printer_state}",
+            }
+        except Exception as exc:
+            return {"ok": False, "driver": "prusalink", "error": f"PrusaLink error: {exc}"}
 
     if drv == "bambu":
         host = _parse_host(endpoint)
@@ -340,6 +432,64 @@ def dispatch_print_job(
             "mqtt_started": mqtt_triggered,
         }
 
+    if drv == "anycubic_lan":
+        raw_ep = (endpoint or "").strip()
+        if not raw_ep:
+            raise ValueError("Anycubic LAN endpoint IP/URL is required.")
+        is_gcode = job_filename.lower().endswith((".gcode", ".gco", ".g", ".3mf"))
+        http_base = raw_ep.rstrip("/") if raw_ep.startswith(("http://", "https://")) else f"http://{raw_ep}"
+        content_type, body = _multipart_encode(
+            "file",
+            job_filename,
+            raw_bytes,
+            {
+                "print": "true" if is_gcode else "false",
+                "serial": bambu_serial or "",
+                "order_id": order["order_id"],
+            },
+        )
+        headers = {"Content-Type": content_type}
+        if api_key or bambu_access_code:
+            headers["X-Api-Key"] = api_key or bambu_access_code
+        req = urlrequest.Request(
+            f"{http_base}/api/files/upload",
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+        with urlrequest.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return {
+            "driver": "anycubic_lan",
+            "print_job_id": f"anycubic:{job_filename}",
+            "auto_started": is_gcode,
+            "response": raw[:300],
+        }
+
+    if drv == "prusalink":
+        if not endpoint or not api_key:
+            raise ValueError("PrusaLink endpoint URL and API key are required.")
+        is_gcode = job_filename.lower().endswith((".gcode", ".gco", ".g", ".bgcode"))
+        headers = {
+            "X-Api-Key": api_key,
+            "Content-Type": "application/octet-stream",
+            "Print-After-Upload": "?1" if is_gcode else "?0",
+        }
+        req = urlrequest.Request(
+            f"{endpoint.rstrip('/')}/api/v1/files/usb/{job_filename}",
+            data=raw_bytes,
+            headers=headers,
+            method="PUT",
+        )
+        with urlrequest.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return {
+            "driver": "prusalink",
+            "print_job_id": f"prusalink:{job_filename}",
+            "auto_started": is_gcode,
+            "response": raw[:300],
+        }
+
     if drv == "octoprint":
         if not endpoint:
             raise ValueError("OctoPrint endpoint URL is required.")
@@ -416,8 +566,8 @@ def dispatch_print_job(
         encoding="utf-8",
     )
     return {
-        "driver": "sim",
-        "print_job_id": f"sim:{order['order_id']}",
+        "driver": "manual" if drv == "manual" else "sim",
+        "print_job_id": f"{'manual' if drv == 'manual' else 'sim'}:{order['order_id']}",
         "queued_path": str(target),
     }
 
@@ -478,7 +628,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Adosia Space Printer Live Hardware Bridge")
     parser.add_argument("--hub", default="http://127.0.0.1:8787")
     parser.add_argument("--machine-id", required=True)
-    parser.add_argument("--driver", choices=["sim", "bambu", "octoprint", "moonraker"], default="sim")
+    parser.add_argument("--driver", choices=["manual", "sim", "bambu", "anycubic_lan", "prusalink", "octoprint", "moonraker"], default="manual")
     parser.add_argument("--endpoint", default="", help="Printer IP (Bambu) or URL (OctoPrint/Moonraker)")
     parser.add_argument("--api-key", default="", help="OctoPrint or Moonraker API key")
     parser.add_argument("--bambu-serial", default="", help="Bambu Lab printer serial number")
