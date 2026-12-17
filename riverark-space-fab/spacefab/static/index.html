@@ -671,99 +671,99 @@
     </section>
 
     <!-- ================================================================
-         TAB 4 (OPERATOR PORTAL): FULFILLMENT & SHIPPING
+         TAB 4 (OPERATOR PORTAL): FULFILLMENT & SHIPPING (CLEAN SUB-VIEWS)
          ================================================================ -->
     <section id="tab-orders" class="tab-panel">
-      <div id="operatorAuthBanner" class="role-auth-banner"></div>
-      <div class="ops-kpi-strip">
-        <div class="kpi-card">
-          <span class="kpi-label">TOTAL ORDERS</span>
-          <strong id="opKpiOrders" class="kpi-val num">0</strong>
+      <div class="op-topbar">
+        <div>
+          <h2 class="op-title">Fulfillment</h2>
+          <p class="op-sub">Print assigned orders, claim open jobs, and confirm carrier shipments.</p>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">ACTIVE PRINT QUEUE</span>
-          <strong id="opKpiActive" class="kpi-val num accent">0</strong>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">SHIPPED &amp; CIP-68 ATTESTED</span>
-          <strong id="opKpiShipped" class="kpi-val num green">0</strong>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">NETWORK BONDED ADA</span>
-          <strong id="opKpiBonded" class="kpi-val num blue">0 ADA</strong>
+        <div class="op-stat-pills">
+          <div class="op-stat-pill"><span>Queue</span><strong id="opKpiActive" class="num accent">0</strong></div>
+          <div class="op-stat-pill"><span>Shipped</span><strong id="opKpiShipped" class="num green">0</strong></div>
+          <div class="op-stat-pill"><span>Total</span><strong id="opKpiOrders" class="num">0</strong></div>
+          <div class="op-stat-pill"><span>Bonded</span><strong id="opKpiBonded" class="num blue">0 ADA</strong></div>
         </div>
       </div>
 
-      <div class="ops-grid">
-        <div style="display:flex;flex-direction:column;gap:20px">
-          <div id="openPoolPanel" class="panel pool-panel">
-            <div class="panel-head">
-              <div>
-                <h2>Open Job Pool (Uber Dispatch) <span id="openPoolCountBadge" class="badge orange">0 Open</span></h2>
-                <p>Unclaimed print jobs sorted by urgency &amp; payout. First eligible bonded operator to click <strong>Accept &amp; Claim</strong> locks the job to their printer &amp; ADA bond.</p>
-              </div>
-              <button id="btnRefreshPool" class="btn btn-secondary btn-sm" type="button">Refresh Pool</button>
-            </div>
-            <div id="openPoolList"></div>
-          </div>
+      <div id="operatorAuthBanner" class="role-auth-banner"></div>
 
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Print Fulfillment &amp; Carrier Shipping</h2>
-                <p>Paid orders (Visa/Apple Pay or riverArk USD) dispatch straight to your Bambu / OctoPrint hardware. Confirming shipment signs an atomic Plutus V3 <code>RecordShipmentWithRoyalty</code> proof.</p>
-              </div>
-            </div>
-            <div id="ordersList"></div>
-          </div>
+      <div class="op-subtabs-bar">
+        <div class="seg-group op-subtabs" id="opOrdersSubTabs">
+          <button class="seg-btn active" data-opsub="queue" type="button">My Print Queue</button>
+          <button class="seg-btn" data-opsub="pool" type="button">Open Job Pool <span id="openPoolCountBadge" class="op-tab-cnt num">0</span></button>
+          <button class="seg-btn" data-opsub="qc" type="button">Bench QC &amp; Proofs</button>
         </div>
+        <button id="btnRefreshPool" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+      </div>
 
-        <div style="display:flex;flex-direction:column;gap:20px">
+      <!-- Sub-view 1: Active Print Queue & Shipping -->
+      <div id="opSub-queue" class="op-subpanel active">
+        <div id="ordersList" class="op-orders-stack"></div>
+      </div>
+
+      <!-- Sub-view 2: Uber-Style Open Job Pool -->
+      <div id="opSub-pool" class="op-subpanel">
+        <div id="openPoolPanel" class="panel pool-panel">
+          <div class="panel-head" style="margin-bottom:14px">
+            <div>
+              <h2>Open Job Pool</h2>
+              <p>Unclaimed jobs sorted by urgency &amp; payout. First qualified operator to accept locks the job to their printer &amp; bond.</p>
+            </div>
+          </div>
+          <div id="openPoolList"></div>
+        </div>
+      </div>
+
+      <!-- Sub-view 3: Operator Bench QC & On-Chain Oracle Proofs -->
+      <div id="opSub-qc" class="op-subpanel">
+        <div class="ops-grid">
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2>Operator Bench QC &amp; First-Print Bounties</h2>
-                <p>Verify CAD-Checked Beta designs on your bench to promote them to <strong>Print-Tested</strong> (+5 ADA bounty) or quarantine defective CAD files without slashing your bond.</p>
+                <h2>Bench QC &amp; First-Print Bounties</h2>
+                <p>Verify CAD-Checked designs on your printer to earn <strong>+5 ADA</strong> or quarantine broken CAD files without bond penalty.</p>
               </div>
             </div>
-            <div class="field-grid" style="margin-bottom:10px">
+            <div class="field-grid" style="margin-bottom:12px">
               <div class="field-full">
                 <label class="f-lbl">Target Design / Kit</label>
                 <select id="opQcDesignSelect"></select>
               </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-              <button id="btnLogBenchTest" class="btn btn-secondary btn-sm" type="button">Log Operator Test-Print</button>
+              <button id="btnLogBenchTest" class="btn btn-cta btn-sm" style="width:auto;padding:8px 14px" type="button">Log Test-Print</button>
               <button id="btnFlagCadDefect" class="btn btn-danger btn-sm" type="button">Flag CAD Defect</button>
             </div>
 
             <form id="benchTestForm" class="inline-action-form" style="display:none">
-              <div class="iaf-title">Log Physical Operator Bench Test (Promotes to Print-Tested)</div>
+              <div class="iaf-title">Log Physical Bench Test</div>
               <div class="field-grid">
                 <div>
-                  <label class="f-lbl">Print Quality (1-5)</label>
+                  <label class="f-lbl">Print Quality</label>
                   <select id="btPrintScore"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Fair</option><option value="2">2 - Rough</option><option value="1">1 - Failed</option></select>
                 </div>
                 <div>
-                  <label class="f-lbl">Fit &amp; Tolerance (1-5)</label>
+                  <label class="f-lbl">Fit &amp; Tolerance</label>
                   <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
                 </div>
                 <div class="field-full">
-                  <label class="f-lbl">Slicer / Fit Notes</label>
-                  <input id="btNotes" type="text" placeholder="e.g. Printed cleanly in PETG at 0.20mm, threads engage smoothly, no supports needed." />
+                  <label class="f-lbl">Notes</label>
+                  <input id="btNotes" type="text" placeholder="Filament, layer height, clearances..." />
                 </div>
               </div>
               <div style="display:flex;gap:8px;margin-top:8px">
-                <button class="btn btn-green btn-sm" type="submit">Submit Bench Test (+5 ADA Bounty)</button>
+                <button class="btn btn-green btn-sm" type="submit">Submit (+5 ADA Bounty)</button>
                 <button id="btnCancelBenchTest" class="btn btn-secondary btn-sm" type="button">Cancel</button>
               </div>
             </form>
 
             <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none">
-              <div class="iaf-title">Flag CAD / Tolerance Defect (Auto-Quarantines Design - Operator Bond Protected)</div>
-              <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue for the v2 fix..." required />
+              <div class="iaf-title">Flag CAD Defect (Bond Protected)</div>
+              <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue..." required />
               <div style="display:flex;gap:8px;margin-top:8px">
-                <button class="btn btn-danger btn-sm" type="submit">Quarantine Design for v2 Fix (No Slash)</button>
+                <button class="btn btn-danger btn-sm" type="submit">Quarantine Design</button>
                 <button id="btnCancelCadDefect" class="btn btn-secondary btn-sm" type="button">Cancel</button>
               </div>
             </form>
@@ -772,12 +772,12 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2>Cardano Plutus V3 Oracle Feed</h2>
-                <p>Byte-verified Ed25519 attestations with Designer ADA Royalty outputs &amp; metadata label <code>6810</code>.</p>
+                <h2>Signed Shipment Proofs</h2>
+                <p>Ed25519 attestations with Designer ADA Royalties &amp; metadata label <code>6810</code>.</p>
               </div>
             </div>
             <div class="oracle-key-box">
-              <span class="oracle-key-lbl">Oracle Ed25519 vkey</span>
+              <span class="oracle-key-lbl">Oracle vkey</span>
               <span id="oracleVkey" class="mono"></span>
             </div>
             <div id="attestationsList"></div>
@@ -787,191 +787,199 @@
     </section>
 
     <!-- ================================================================
-         TAB 5 (OPERATOR PORTAL): PRINTER FLEET & ADA BONDS
+         TAB 5 (OPERATOR PORTAL): PRINTER FLEET & ADA BONDS (CLEAN GRID)
          ================================================================ -->
     <section id="tab-fleet" class="tab-panel">
-      <div class="ops-grid">
-        <div style="display:flex;flex-direction:column;gap:20px">
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Active ADA-Bonded Printer Nodes</h2>
-                <p>Wallet A holds your yield-earning ADA Bond on Cardano; Wallet B is your separate Royalty &amp; Gas Wallet (toppable via direct ADA transfer or MoonPay) that pays per-print designer royalties &amp; Cardano tx fees.</p>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button id="btnConnectWallet" class="btn btn-cta btn-sm" type="button">Connect Cardano Wallet</button>
-                <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">Operator Key</button>
-              </div>
-            </div>
-            <div id="fleetList"></div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Sync On-Chain Cardano Bonds (Koios / Kupo)</h2>
-                <p>Read live CIP-68 <code>PrinterDatum</code> UTxOs directly from decentralized Koios or your self-hosted Kupo node.</p>
-              </div>
-            </div>
-            <div class="field-grid">
-              <div>
-                <label class="f-lbl">Cardano Provider</label>
-                <select id="syncProvider">
-                  <option value="koios">Koios (Decentralized Community API)</option>
-                  <option value="kupo">Self-Hosted Kupo Node</option>
-                </select>
-              </div>
-              <div>
-                <label class="f-lbl">Network</label>
-                <select id="syncNetwork">
-                  <option value="preprod">Cardano Preprod</option>
-                  <option value="mainnet">Cardano Mainnet</option>
-                </select>
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Bond Script Address (from deploy_blueprint.py)</label>
-                <input id="syncScriptAddr" type="text" placeholder="addr_test1wpepkg9c4zx3a2a3t8v70t4uy26ee74w9wfe2t5s59ncdpsk42yjm" />
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Custom Endpoint URL (optional - e.g. http://127.0.0.1:1442 for Kupo)</label>
-                <input id="syncEndpoint" type="text" placeholder="Leave blank for public Koios" />
-              </div>
-            </div>
-            <button id="btnSyncCardano" class="btn btn-secondary" style="margin-top:14px;width:100%" type="button">
-              Sync Live Cardano CIP-68 Bonds
-            </button>
-          </div>
+      <div class="op-topbar">
+        <div>
+          <h2 class="op-title">Printer Fleet</h2>
+          <p class="op-sub">Manage your bonded printers, supported filaments, bid rates, and hardware bridges.</p>
         </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Connect Live Bambu / OctoPrint Node</h2>
-              <p>Pair your 3D printer hardware, riverArk API key, Stripe Connect card account, and Cardano wallets.</p>
-            </div>
-          </div>
-          <form id="printerForm">
-            <div class="field-grid">
-              <div>
-                <label class="f-lbl">riverArk machine_id</label>
-                <input name="machine_id" type="text" placeholder="BAMBU-X1C-01" required />
-              </div>
-              <div>
-                <label class="f-lbl">Printer Model</label>
-                <input name="printer_model" type="text" placeholder="Bambu Lab X1C" value="Bambu Lab X1C" required />
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Display Name</label>
-                <input name="display_name" type="text" placeholder="Miami Studio Bambu X1C" required />
-              </div>
-              <div>
-                <label class="f-lbl">Shipping Region</label>
-                <input name="region_code" type="text" placeholder="e.g. US-EAST, EU-WEST, UK, CA, APAC" value="US-EAST" required />
-              </div>
-              <div>
-                <label class="f-lbl">ADA Bond (min 200 ADA)</label>
-                <input name="bond_ada" type="number" min="200" step="50" value="500" required />
-              </div>
-              <div>
-                <label class="f-lbl">Postal / ZIP Code (for delivery ETA)</label>
-                <input name="postal_code" type="text" placeholder="e.g. 33101, 10115, SW1A" />
-              </div>
-              <div>
-                <label class="f-lbl">Competitive Bid Rate (cheaper = higher rank + bond risk)</label>
-                <select name="price_multiplier">
-                  <option value="0.80">0.80x (-20% Aggressive - 2.8x+ Bond Risk)</option>
-                  <option value="0.90">0.90x (-10% Competitive - 2.4x+ Bond Risk)</option>
-                  <option value="1.00" selected>1.00x (Standard Rate - 2.0x+ Bond Risk)</option>
-                  <option value="1.10">1.10x (+10% Premium Shop)</option>
-                  <option value="1.25">1.25x (+25% High-Margin Shop)</option>
-                </select>
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Promised Ship-By Turnaround SLA (enforced on-chain)</label>
-                <select name="turnaround_hours">
-                  <option value="24">24 Hours Express (+0.25x SLA Bond Stake)</option>
-                  <option value="48" selected>48 Hours Standard (+0.10x SLA Bond Stake)</option>
-                  <option value="72">72 Hours Relaxed (Base Bond Stake)</option>
-                </select>
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">riverArk API Key (optional - blank = Sandbox mode)</label>
-                <input name="riverark_api_key" type="password" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Stripe Connect Account ID (optional - enables live Visa / Apple Pay Direct Charges)</label>
-                <input name="stripe_account_id" type="text" placeholder="acct_1... (leave blank for Card Sandbox)" />
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Separate Royalty &amp; Gas Cardano Wallet Address (Wallet B - toppable via ADA or MoonPay)</label>
-                <input name="royalty_wallet_address" type="text" placeholder="addr1q... (separate from Cold Bond Wallet A)" />
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Supported Filament Materials (controls which print jobs route to this node)</label>
-                <div class="mat-checks-row" id="printerRegMaterials">
-                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PLA" checked /><span>PLA</span></label>
-                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PETG" checked /><span>PETG</span></label>
-                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ABS" checked /><span>ABS</span></label>
-                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ASA" checked /><span>ASA</span></label>
-                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="TPU" checked /><span>TPU</span></label>
-                </div>
-              </div>
-            </div>
-
-            <div class="hw-box">
-              <div class="section-label" style="margin-bottom:8px"><span>Live Printer Hardware Bridge</span><span class="val">LAN / REST / SLICER</span></div>
-              <label class="f-lbl">Hardware Driver</label>
-              <select id="driverSelect" name="printer_driver">
-                <option value="manual">Manual / Any Slicer (.ZIP STL Bundle - Anycubic, Prusa, Creality, Qidi, Elegoo)</option>
-                <option value="bambu">Bambu Lab LAN Mode (FTPS 990 + MQTT 8883)</option>
-                <option value="anycubic_lan">Anycubic LAN Mode (Kobra 3 / Kobra S1 Stock Firmware)</option>
-                <option value="prusalink">PrusaLink REST API (Prusa MK4 / MK4S / XL / Core One)</option>
-                <option value="moonraker">Klipper / Moonraker (Voron, Creality K1/K2, Anycubic w/ Rinkhals)</option>
-                <option value="octoprint">OctoPrint REST API (Marlin Anycubic, Ender, Prusa)</option>
-              </select>
-
-              <div id="hwFieldsBambu" class="field-grid" style="margin-top:10px;display:none">
-                <div class="field-full">
-                  <label class="f-lbl">Printer LAN IP / Local URL</label>
-                  <input name="printer_endpoint" type="text" placeholder="192.168.1.42" />
-                </div>
-                <div>
-                  <label class="f-lbl">Printer Serial / Device ID</label>
-                  <input name="bambu_serial" type="text" placeholder="01P00A3B0000001" />
-                </div>
-                <div>
-                  <label class="f-lbl">LAN Access Code / Token</label>
-                  <input name="bambu_access_code" type="password" placeholder="12345678 (optional on Anycubic LAN)" />
-                </div>
-              </div>
-
-              <div id="hwFieldsRest" class="field-grid" style="margin-top:10px;display:none">
-                <div class="field-full">
-                  <label class="f-lbl">PrusaLink / OctoPrint / Moonraker URL</label>
-                  <input id="restEndpointInput" type="text" placeholder="http://192.168.1.60 or http://octopi.local" />
-                </div>
-                <div class="field-full">
-                  <label class="f-lbl">API Key (X-Api-Key)</label>
-                  <input name="printer_api_key" type="password" placeholder="Paste PrusaLink / OctoPrint / Moonraker API Key" />
-                </div>
-              </div>
-
-              <div id="hwFieldsManual" style="margin-top:10px;font-size:0.78rem;color:var(--text-2);line-height:1.45">
-                Works with <strong>every 3D printer &amp; slicer</strong> (Anycubic Slicer Next, OrcaSlicer, Bambu Studio, PrusaSlicer). Paid orders provide a 1-click <strong>Download STL Bundle (.zip)</strong> with all kit parts and print settings.
-              </div>
-
-              <div style="margin-top:10px;display:flex;gap:8px">
-                <button id="btnTestConn" class="btn btn-secondary btn-sm" type="button">Test Live Printer Connection</button>
-              </div>
-              <div id="hwTestStatus" class="hw-status"></div>
-            </div>
-
-            <button type="submit" class="btn btn-cta" style="margin-top:12px">
-              Register ADA-Bonded Printer Node
-            </button>
-          </form>
+        <div class="op-header-actions">
+          <button id="btnToggleAddPrinter" class="btn btn-cta btn-sm" style="width:auto;padding:8px 15px" type="button">+ Add Printer</button>
+          <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Cardano Wallet</button>
+          <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">API Key</button>
         </div>
       </div>
+
+      <!-- Collapsible Add Printer Panel (hidden by default so fleet stays clean!) -->
+      <div id="addPrinterPanel" class="panel" style="display:none;margin-bottom:20px">
+        <div class="panel-head">
+          <div>
+            <h2>Add Printer Node</h2>
+            <p>Connect your 3D printer hardware and set your ADA bond, materials, and ship-by turnaround.</p>
+          </div>
+          <button id="btnCloseAddPrinter" class="btn btn-secondary btn-sm" type="button">Close</button>
+        </div>
+        <form id="printerForm" class="op-add-form">
+          <div class="op-form-grid">
+            <div>
+              <label class="f-lbl">Node ID</label>
+              <input name="machine_id" type="text" placeholder="BAMBU-X1C-01" required />
+            </div>
+            <div>
+              <label class="f-lbl">Printer Model</label>
+              <input name="printer_model" type="text" placeholder="Bambu Lab X1C" value="Bambu Lab X1C" required />
+            </div>
+            <div>
+              <label class="f-lbl">Display Name</label>
+              <input name="display_name" type="text" placeholder="Miami Studio X1C" required />
+            </div>
+            <div>
+              <label class="f-lbl">Region</label>
+              <input name="region_code" type="text" placeholder="US-EAST, EU-CENTRAL, UK" value="US-EAST" required />
+            </div>
+            <div>
+              <label class="f-lbl">Postal / ZIP</label>
+              <input name="postal_code" type="text" placeholder="33101" />
+            </div>
+            <div>
+              <label class="f-lbl">ADA Bond (min 200)</label>
+              <input name="bond_ada" type="number" min="200" step="50" value="500" required />
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <label class="f-lbl">Supported Materials</label>
+            <div class="mat-checks-row" id="printerRegMaterials">
+              <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PLA" checked /><span>PLA</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PETG" checked /><span>PETG</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ABS" checked /><span>ABS</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ASA" checked /><span>ASA</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="TPU" checked /><span>TPU</span></label>
+            </div>
+          </div>
+
+          <div class="hw-box" style="margin-top:14px">
+            <div class="section-label" style="margin-bottom:8px"><span>Hardware Bridge</span><span class="val">LAN / REST / ZIP</span></div>
+            <select id="driverSelect" name="printer_driver">
+              <option value="manual">Manual / Any Slicer (.ZIP STL Bundle - Anycubic, Prusa, Creality, Qidi, Elegoo)</option>
+              <option value="bambu">Bambu Lab LAN Mode (FTPS + MQTT)</option>
+              <option value="anycubic_lan">Anycubic LAN Mode (Kobra 3 / Kobra S1)</option>
+              <option value="prusalink">PrusaLink REST API (MK4 / MK4S / XL / Core One)</option>
+              <option value="moonraker">Klipper / Moonraker (Voron, K1/K2, Rinkhals)</option>
+              <option value="octoprint">OctoPrint REST API</option>
+            </select>
+
+            <div id="hwFieldsBambu" class="field-grid" style="margin-top:10px;display:none">
+              <div class="field-full">
+                <label class="f-lbl">Printer LAN IP / Local URL</label>
+                <input name="printer_endpoint" type="text" placeholder="192.168.1.42" />
+              </div>
+              <div>
+                <label class="f-lbl">Serial / Device ID</label>
+                <input name="bambu_serial" type="text" placeholder="01P00A3B0000001" />
+              </div>
+              <div>
+                <label class="f-lbl">Access Code (optional on Anycubic)</label>
+                <input name="bambu_access_code" type="password" placeholder="12345678" />
+              </div>
+            </div>
+
+            <div id="hwFieldsRest" class="field-grid" style="margin-top:10px;display:none">
+              <div class="field-full">
+                <label class="f-lbl">PrusaLink / OctoPrint / Moonraker URL</label>
+                <input id="restEndpointInput" type="text" placeholder="http://192.168.1.60" />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">API Key</label>
+                <input name="printer_api_key" type="password" placeholder="X-Api-Key" />
+              </div>
+            </div>
+
+            <div id="hwFieldsManual" style="margin-top:8px;font-size:0.76rem;color:var(--text-3)">
+              Works with every printer &amp; slicer via 1-click STL ZIP downloads on paid orders.
+            </div>
+            <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+              <button id="btnTestConn" class="btn btn-secondary btn-sm" type="button">Test Connection</button>
+              <div id="hwTestStatus" class="hw-status" style="margin-top:0"></div>
+            </div>
+          </div>
+
+          <details class="pdp-drawer" style="margin-top:12px">
+            <summary class="pdp-drawer-sum">
+              <span class="pdp-drawer-title">Optional: Bid Rate, SLA &amp; Live Payment Keys</span>
+              <span class="pdp-drawer-val">Defaults: 1.00x &middot; 48h &middot; Sandbox</span>
+            </summary>
+            <div class="pdp-drawer-body">
+              <div class="field-grid">
+                <div>
+                  <label class="f-lbl">Bid Rate</label>
+                  <select name="price_multiplier">
+                    <option value="0.80">0.80x (-20% Aggressive)</option>
+                    <option value="0.90">0.90x (-10% Competitive)</option>
+                    <option value="1.00" selected>1.00x (Standard)</option>
+                    <option value="1.10">1.10x (+10% Margin)</option>
+                    <option value="1.25">1.25x (+25% Premium)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="f-lbl">Ship-By SLA</label>
+                  <select name="turnaround_hours">
+                    <option value="24">24 Hours</option>
+                    <option value="48" selected>48 Hours</option>
+                    <option value="72">72 Hours</option>
+                  </select>
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">riverArk API Key (blank = Sandbox)</label>
+                  <input name="riverark_api_key" type="password" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">Stripe Connect Account ID (blank = Card Sandbox)</label>
+                  <input name="stripe_account_id" type="text" placeholder="acct_1..." />
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">Royalty &amp; Gas Cardano Address (Wallet B)</label>
+                  <input name="royalty_wallet_address" type="text" placeholder="addr1q..." />
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div style="margin-top:14px;display:flex;justify-content:flex-end">
+            <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 22px">Register Printer Node</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Clean 2-Column Fleet Grid -->
+      <div id="fleetList" class="fleet-grid"></div>
+
+      <!-- On-Chain Koios/Kupo Bond Sync tucked cleanly into a bottom drawer -->
+      <details class="pdp-drawer" style="margin-top:20px">
+        <summary class="pdp-drawer-sum">
+          <span class="pdp-drawer-title">Advanced: Sync On-Chain Cardano Bonds (Koios / Kupo)</span>
+          <span class="pdp-drawer-val">Read live CIP-68 PrinterDatum UTxOs</span>
+        </summary>
+        <div class="pdp-drawer-body">
+          <div class="op-form-grid">
+            <div>
+              <label class="f-lbl">Provider</label>
+              <select id="syncProvider">
+                <option value="koios">Koios (Decentralized API)</option>
+                <option value="kupo">Self-Hosted Kupo</option>
+              </select>
+            </div>
+            <div>
+              <label class="f-lbl">Network</label>
+              <select id="syncNetwork">
+                <option value="preprod">Preprod</option>
+                <option value="mainnet">Mainnet</option>
+              </select>
+            </div>
+            <div>
+              <label class="f-lbl">Bond Script Address</label>
+              <input id="syncScriptAddr" type="text" placeholder="addr_test1..." />
+            </div>
+            <div>
+              <label class="f-lbl">Custom Endpoint (optional)</label>
+              <input id="syncEndpoint" type="text" placeholder="Leave blank for public Koios" />
+            </div>
+          </div>
+          <button id="btnSyncCardano" class="btn btn-secondary btn-sm" style="margin-top:12px" type="button">Sync Live Cardano Bonds</button>
+        </div>
+      </details>
     </section>
   </main>
 

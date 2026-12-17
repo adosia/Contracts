@@ -2242,81 +2242,68 @@
       }).join('');
 
       var el = document.createElement('div');
-      el.className = 'order-card';
+      el.className = 'fleet-node-card';
+      var slashRisk = Number(p.slash_multiplier || 2.0);
       el.innerHTML =
-        '<div class="order-head">' +
+        '<div class="order-head" style="margin-bottom:0">' +
           '<div>' +
-            '<strong style="font-size:0.94rem">' + escapeHtml(p.display_name) + '</strong> ' +
-            '<span class="mono" style="font-size:0.75rem;color:var(--text-3)">' + escapeHtml(p.machine_id) + '</span>' +
-            '<div style="font-size:0.78rem;color:var(--text-2);margin-top:3px">' +
-              escapeHtml(p.printer_model || '3D Printer') + ' &middot; Region: <strong>' + escapeHtml(p.region_code) + '</strong> &middot; Driver: <strong>' + escapeHtml(p.printer_driver.toUpperCase()) + '</strong>' +
-              (p.printer_endpoint ? ' (' + escapeHtml(p.printer_endpoint) + ')' : '') +
+            '<strong style="font-size:0.96rem">' + escapeHtml(p.display_name) + '</strong> ' +
+            '<span class="mono" style="font-size:0.72rem;color:var(--text-3)">' + escapeHtml(p.machine_id) + '</span>' +
+            '<div style="font-size:0.76rem;color:var(--text-3);margin-top:2px">' +
+              escapeHtml(p.printer_model || '3D Printer') + ' &middot; ' + escapeHtml(p.region_code) +
+              (p.postal_code ? ' (' + escapeHtml(p.postal_code) + ')' : '') + ' &middot; ' + escapeHtml(p.printer_driver.toUpperCase()) +
             '</div>' +
           '</div>' +
           '<div style="display:flex;gap:6px;align-items:center">' +
             '<span class="badge ' + (p.status === 'Active' ? 'green' : 'orange') + '">' + escapeHtml(p.status) + '</span>' +
-            '<span class="badge blue">' + p.bond_ada + ' ADA Bond</span>' +
+            '<span class="badge blue num">' + p.bond_ada + ' ADA</span>' +
           '</div>' +
         '</div>' +
-        '<div class="fleet-mats-box">' +
-          '<div class="ship-box-title">Supported Filament Materials (click to toggle job eligibility)</div>' +
-          '<div class="fleet-mats-row">' + matToggleBtns + '</div>' +
+        '<div class="fleet-metrics-bar num">' +
+          '<div class="fm-cell"><span>Bid Rate</span><strong>' + Number(p.price_multiplier || 1.0).toFixed(2) + 'x</strong></div>' +
+          '<div class="fm-cell"><span>Ship SLA</span><strong>' + (p.turnaround_hours || 48) + 'h</strong></div>' +
+          '<div class="fm-cell"><span>Bond Risk</span><strong class="' + (slashRisk >= 2.4 ? 'risk-hi' : '') + '">' + slashRisk.toFixed(2) + 'x</strong></div>' +
+          '<div class="fm-cell"><span>Avail Cap</span><strong class="blue">$' + p.available_cap_usd + '</strong></div>' +
         '</div>' +
-        '<div class="fleet-bid-box">' +
-          '<div class="fleet-bid-head">' +
-            '<span>Competitive Bid Rate &amp; Ship SLA (cheaper/faster = higher rank + higher bond slash risk)</span>' +
-            '<span class="badge ' + ((p.slash_multiplier || 2.0) >= 2.4 ? 'danger' : 'orange') + ' num">Bond Slash Risk: ' + Number(p.slash_multiplier || 2.0).toFixed(2) + 'x</span>' +
-          '</div>' +
-          '<div class="fleet-bid-controls">' +
-            '<select data-bid-rate="' + escapeHtml(p.machine_id) + '">' +
-              '<option value="0.75"' + (Math.abs((p.price_multiplier || 1) - 0.75) < 0.03 ? ' selected' : '') + '>0.75x (-25% Aggressive)</option>' +
-              '<option value="0.85"' + (Math.abs((p.price_multiplier || 1) - 0.85) < 0.03 ? ' selected' : '') + '>0.85x (-15% Fast Win)</option>' +
-              '<option value="0.92"' + (Math.abs((p.price_multiplier || 1) - 0.92) < 0.03 ? ' selected' : '') + '>0.92x (-8% Competitive)</option>' +
-              '<option value="0.95"' + (Math.abs((p.price_multiplier || 1) - 0.95) < 0.02 ? ' selected' : '') + '>0.95x (-5% Competitive)</option>' +
-              '<option value="1.00"' + (Math.abs((p.price_multiplier || 1) - 1.00) < 0.03 ? ' selected' : '') + '>1.00x (Standard)</option>' +
-              '<option value="1.05"' + (Math.abs((p.price_multiplier || 1) - 1.05) < 0.03 ? ' selected' : '') + '>1.05x (+5% Margin)</option>' +
-              '<option value="1.15"' + (Math.abs((p.price_multiplier || 1) - 1.15) < 0.04 ? ' selected' : '') + '>1.15x (+15% Premium)</option>' +
-              '<option value="1.25"' + (Math.abs((p.price_multiplier || 1) - 1.25) < 0.05 ? ' selected' : '') + '>1.25x (+25% Premium)</option>' +
-            '</select>' +
-            '<select data-bid-sla="' + escapeHtml(p.machine_id) + '">' +
-              '<option value="24"' + ((p.turnaround_hours || 48) <= 24 ? ' selected' : '') + '>24h Ship SLA</option>' +
-              '<option value="48"' + ((p.turnaround_hours || 48) === 48 ? ' selected' : '') + '>48h Ship SLA</option>' +
-              '<option value="72"' + ((p.turnaround_hours || 48) >= 72 ? ' selected' : '') + '>72h Ship SLA</option>' +
-            '</select>' +
-            '<input type="text" data-bid-zip="' + escapeHtml(p.machine_id) + '" value="' + escapeHtml(p.postal_code || '') + '" placeholder="ZIP/Postal" />' +
-            '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px" type="button" data-save-bid="' + escapeHtml(p.machine_id) + '">Save Bid</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="order-body-grid" style="margin-top:12px">' +
-          '<div class="ship-box">' +
-            '<div class="ship-box-title">Wallet A: Cold Cardano ADA Bond</div>' +
-            '<div class="num"><strong>' + p.bond_ada + ' ADA</strong> ($' + p.bond_usd + ') &middot; ' + (p.staking_yield_enabled ? 'Earning Staking Yield' : 'Unstaked') + '</div>' +
-            '<div style="color:var(--text-2);margin-top:2px" class="num">' + p.jobs_completed + ' verified ships &middot; ' + p.jobs_missed + ' missed &middot; Max cap $' + p.max_active_usd + '</div>' +
-          '</div>' +
-          '<div class="ship-box">' +
-            '<div class="ship-box-title">Dual-Rail USD Settlement</div>' +
-            '<div><strong>' + escapeHtml(p.settlement_rail) + '</strong></div>' +
-            '<div style="color:var(--text-2);margin-top:2px">Available cap: <strong class="num">$' + p.available_cap_usd + ' USD</strong></div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="royalty-wallet-box">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
-            '<div>' +
-              '<div class="ship-box-title" style="color:#93c5fd">Wallet B: Separate Design Fees &amp; Cardano Gas Wallet</div>' +
-              '<div class="mono" style="font-size:0.72rem;color:var(--text-2);word-break:break-all">' + escapeHtml(p.royalty_wallet_address) + '</div>' +
+        '<div class="fleet-mats-row">' + matToggleBtns + '</div>' +
+        '<details class="pdp-drawer">' +
+          '<summary class="pdp-drawer-sum">' +
+            '<span class="pdp-drawer-title">Configure Bid, Wallets &amp; Hardware</span>' +
+            '<span class="pdp-drawer-val num">' + p.jobs_completed + ' ships &middot; Gas ' + (p.royalty_wallet_ada || 0).toFixed(0) + ' ADA</span>' +
+          '</summary>' +
+          '<div class="pdp-drawer-body">' +
+            '<div class="fleet-bid-controls" style="margin-bottom:12px">' +
+              '<select data-bid-rate="' + escapeHtml(p.machine_id) + '">' +
+                '<option value="0.75"' + (Math.abs((p.price_multiplier || 1) - 0.75) < 0.03 ? ' selected' : '') + '>0.75x (-25%)</option>' +
+                '<option value="0.85"' + (Math.abs((p.price_multiplier || 1) - 0.85) < 0.03 ? ' selected' : '') + '>0.85x (-15%)</option>' +
+                '<option value="0.92"' + (Math.abs((p.price_multiplier || 1) - 0.92) < 0.03 ? ' selected' : '') + '>0.92x (-8%)</option>' +
+                '<option value="0.95"' + (Math.abs((p.price_multiplier || 1) - 0.95) < 0.02 ? ' selected' : '') + '>0.95x (-5%)</option>' +
+                '<option value="1.00"' + (Math.abs((p.price_multiplier || 1) - 1.00) < 0.03 ? ' selected' : '') + '>1.00x (Std)</option>' +
+                '<option value="1.05"' + (Math.abs((p.price_multiplier || 1) - 1.05) < 0.03 ? ' selected' : '') + '>1.05x (+5%)</option>' +
+                '<option value="1.15"' + (Math.abs((p.price_multiplier || 1) - 1.15) < 0.04 ? ' selected' : '') + '>1.15x (+15%)</option>' +
+                '<option value="1.25"' + (Math.abs((p.price_multiplier || 1) - 1.25) < 0.05 ? ' selected' : '') + '>1.25x (+25%)</option>' +
+              '</select>' +
+              '<select data-bid-sla="' + escapeHtml(p.machine_id) + '">' +
+                '<option value="24"' + ((p.turnaround_hours || 48) <= 24 ? ' selected' : '') + '>24h SLA</option>' +
+                '<option value="48"' + ((p.turnaround_hours || 48) === 48 ? ' selected' : '') + '>48h SLA</option>' +
+                '<option value="72"' + ((p.turnaround_hours || 48) >= 72 ? ' selected' : '') + '>72h SLA</option>' +
+              '</select>' +
+              '<input type="text" data-bid-zip="' + escapeHtml(p.machine_id) + '" value="' + escapeHtml(p.postal_code || '') + '" placeholder="ZIP" />' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px" type="button" data-save-bid="' + escapeHtml(p.machine_id) + '">Save</button>' +
             '</div>' +
-            '<span class="badge blue num">Balance: ' + (p.royalty_wallet_ada || 0).toFixed(2) + ' ADA</span>' +
+            '<div style="font-size:0.74rem;color:var(--text-3);margin-bottom:10px">' +
+              'Settlement: <strong style="color:var(--text-2)">' + escapeHtml(p.settlement_rail) + '</strong> &middot; ' +
+              'Royalty Wallet B: <strong class="num" style="color:#93c5fd">' + (p.royalty_wallet_ada || 0).toFixed(2) + ' ADA</strong>' +
+            '</div>' +
+            '<div style="display:flex;gap:7px;flex-wrap:wrap">' +
+              '<button class="btn btn-secondary btn-sm" data-probe="' + escapeHtml(p.machine_id) + '">Test Printer</button>' +
+              '<button class="btn btn-secondary btn-sm" data-topup="' + escapeHtml(p.machine_id) + '">+200 ADA Bond</button>' +
+              '<button class="btn btn-secondary btn-sm" data-rtopup="' + escapeHtml(p.machine_id) + '">+50 ADA Gas</button>' +
+              '<a class="btn btn-secondary btn-sm" href="' + escapeHtml(p.moonpay_topup_url || 'https://buy.moonpay.com/?currencyCode=ada') + '" target="_blank" rel="noopener">MoonPay ADA</a>' +
+              (p.status === 'Active' ? '<button class="btn btn-danger btn-sm" data-cooldown="' + escapeHtml(p.machine_id) + '">Cooldown</button>' : '') +
+            '</div>' +
           '</div>' +
-          '<div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap">' +
-            '<button class="btn btn-secondary btn-sm" data-rtopup="' + escapeHtml(p.machine_id) + '">+50 ADA Direct Top-Up</button>' +
-            '<a class="btn btn-secondary btn-sm" href="' + escapeHtml(p.moonpay_topup_url || 'https://buy.moonpay.com/?currencyCode=ada') + '" target="_blank" rel="noopener">Top Up ADA via MoonPay</a>' +
-          '</div>' +
-        '</div>' +
-        '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' +
-          '<button class="btn btn-secondary btn-sm" data-probe="' + escapeHtml(p.machine_id) + '">Test Live Printer</button>' +
-          '<button class="btn btn-secondary btn-sm" data-topup="' + escapeHtml(p.machine_id) + '">+200 ADA Bond TopUp</button>' +
-          (p.status === 'Active' ? '<button class="btn btn-danger btn-sm" data-cooldown="' + escapeHtml(p.machine_id) + '">7-Day Cooldown</button>' : '') +
-        '</div>';
+        '</details>';
       wrap.appendChild(el);
     });
 
@@ -2479,6 +2466,8 @@
       toast('Registered ' + res.printer.display_name + ' (' + res.printer.bond_ada + ' ADA bonded)', 'ok');
       e.target.reset();
       syncHardwareFields();
+      var addP = document.getElementById('addPrinterPanel');
+      if (addP) addP.style.display = 'none';
       loadPrinters();
     } catch (err) {
       toast(err.message, 'err');
@@ -2838,7 +2827,7 @@
     var wrap = document.getElementById('openPoolList');
     var badge = document.getElementById('openPoolCountBadge');
     if (!wrap) return;
-    if (badge) badge.textContent = state.poolOrders.length + ' Open';
+    if (badge) badge.textContent = String(state.poolOrders.length);
     if (!state.poolOrders.length) {
       wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem;padding:8px 0">No open jobs waiting right now. Orders broadcast to the Uber Maker Pool or released by another operator appear here in real time.</div>';
       return;
@@ -2905,6 +2894,30 @@
   }
 
   document.getElementById('btnRefreshPool').addEventListener('click', loadOrdersAndAttestations);
+
+  document.querySelectorAll('#opOrdersSubTabs .seg-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = btn.dataset.opsub;
+      document.querySelectorAll('#opOrdersSubTabs .seg-btn').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      document.querySelectorAll('#tab-orders .op-subpanel').forEach(function (p) {
+        p.classList.toggle('active', p.id === 'opSub-' + target);
+      });
+    });
+  });
+
+  document.getElementById('btnToggleAddPrinter').addEventListener('click', function () {
+    var panel = document.getElementById('addPrinterPanel');
+    if (!panel) return;
+    var show = panel.style.display === 'none';
+    panel.style.display = show ? 'block' : 'none';
+    if (show) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+  document.getElementById('btnCloseAddPrinter').addEventListener('click', function () {
+    var panel = document.getElementById('addPrinterPanel');
+    if (panel) panel.style.display = 'none';
+  });
 
   function renderOrders() {
     var wrap = document.getElementById('ordersList');
@@ -3012,16 +3025,21 @@
                       '<input data-track="' + escapeHtml(o.order_id) + '" type="text" placeholder="Tracking #" style="padding:6px 8px" />' +
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                      '<a class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px" href="/api/orders/' + encodeURIComponent(o.order_id) + '/stl-bundle" download>Download STL Bundle (.zip)</a>' +
-                      '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Royalty Proof</button>' +
-                      '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">Print 4x6 Label</a>' +
-                      '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +
-                      '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
-                      '<button class="btn btn-secondary btn-sm" data-flagcad="' + escapeHtml(orderDesignKey) + '" data-flagord="' + escapeHtml(o.order_id) + '">Flag CAD Defect (No Slash)</button>' +
-                      '<button class="btn btn-secondary btn-sm" data-kitswap="' + escapeHtml(o.order_id) + '">Kit Swap (0% Fee)</button>' +
-                      '<button class="btn btn-secondary btn-sm" data-release-pool="' + escapeHtml(o.order_id) + '">Release to Uber Pool</button>' +
-                      '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue -> Backup Printer</button>' +
-                    '</div>'
+                      '<a class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px" href="/api/orders/' + encodeURIComponent(o.order_id) + '/stl-bundle" download>Download STL (.zip)</a>' +
+                      '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Mark Shipped</button>' +
+                      '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">4x6 Label</a>' +
+                    '</div>' +
+                    '<details class="op-more-menu">' +
+                      '<summary>More Actions &#9662;</summary>' +
+                      '<div class="op-more-actions">' +
+                        '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +
+                        '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
+                        '<button class="btn btn-secondary btn-sm" data-release-pool="' + escapeHtml(o.order_id) + '">Release to Pool</button>' +
+                        '<button class="btn btn-secondary btn-sm" data-flagcad="' + escapeHtml(orderDesignKey) + '" data-flagord="' + escapeHtml(o.order_id) + '">Flag CAD Defect</button>' +
+                        '<button class="btn btn-secondary btn-sm" data-kitswap="' + escapeHtml(o.order_id) + '">Kit Swap</button>' +
+                        '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue -> Backup</button>' +
+                      '</div>' +
+                    '</details>'
                   : '<div style="color:var(--text-3)">Awaiting USD payment (Visa / Apple Pay or riverArk).</div>'
             ) +
           '</div>' +
