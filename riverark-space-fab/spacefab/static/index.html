@@ -108,83 +108,118 @@
         </div>
       </div>
 
-      <details class="verify-explainer">
-        <summary>
-          <span class="verify-sum-left">
-            <span class="badge green">HOW PARTS ARE VERIFIED</span>
-            <span>3-Tier Physical Verification Pipeline &amp; Zero-Fee Replacement Guarantee</span>
-          </span>
-          <span class="verify-sum-hint">Click to inspect criteria</span>
-        </summary>
-        <div class="verify-tiers-grid">
-          <div class="verify-tier-card">
-            <span class="badge">TIER 1 &middot; CAD-CHECKED (BETA)</span>
-            <h4>Automated Geometry Audit</h4>
-            <p>Binary STL verified for 0 open boundary edges (100% watertight), finite normals, positive volume, z=0 bed contact, and 220x220x250 mm build-plate fit. Not yet physically test-printed - eligible for a <strong>5 ADA First-Print Test Bounty</strong> for operators.</p>
+      <div class="search-command-bar">
+        <div class="search-primary-row">
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5" stroke-linecap="round"/></svg>
+            <input id="marketSearch" type="text" autocomplete="off" placeholder="Search 4,000+ designs &amp; multi-part kits (water filter, irrigation, hinge, clamp, rack...)" />
+            <button id="btnClearSearch" class="search-clear-btn" type="button" aria-label="Clear search" style="display:none">&times;</button>
+            <kbd id="searchKbdHint" class="search-kbd">/</kbd>
           </div>
-          <div class="verify-tier-card">
-            <span class="badge blue">TIER 2 &middot; PRINT-TESTED</span>
-            <h4>Operator Physical Bench Test</h4>
-            <p>At least 1 ADA-bonded Printer Operator printed the physical hardware, verified threads/clearances/assembly on the bench (Fit Score &ge; 4/5), and published a verified slicer profile &amp; material report.</p>
-          </div>
-          <div class="verify-tier-card">
-            <span class="badge green">TIER 3 &middot; VERIFIED FIT</span>
-            <h4>Community Delivery Proven</h4>
-            <p>Passed Operator Bench Test plus <strong>3+ Verified Buyer Delivery Reviews</strong> averaging &ge; 4.0/5.0 on Design Fit &amp; Function with &ge; 80% confirmed working as described (anchored via Cardano review hashes).</p>
-          </div>
-          <div class="verify-tier-card">
-            <span class="badge orange">IF A PART IS WRONG</span>
-            <h4>Zero-Fee Replacement (No 1%+1% Burn)</h4>
-            <p>Fiat refunds burn 1%+1% on Verified Cash App/Strike and 2.9%+$0.30 on Stripe. Instead: bad CAD files are <strong>Auto-Quarantined</strong> (operator ADA bond is never slashed), and buyers receive a <strong>Free v2 Replacement Reprint</strong> (ADA-funded) or an instant <strong>Same-Operator Equal-Value Kit Swap</strong> at 0% payment fee loss.</p>
-          </div>
-        </div>
-      </details>
 
-      <div class="filter-shell">
-        <div class="filter-toolbar">
-          <div class="search-wrap">
-            <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5" stroke-linecap="round"/></svg>
-            <input id="marketSearch" type="text" placeholder="Search 4,000+ designs &amp; kits (water filter, clamp, battery vault, organizer, hinge...)" />
-            <kbd class="search-kbd">/</kbd>
-          </div>
-          <div class="filter-selects">
-            <select id="marketCategorySelect" class="filter-select" aria-label="All categories">
-              <option value="all">All Categories</option>
-            </select>
-            <select id="marketVerification" class="filter-select" aria-label="Verification tier">
-              <option value="all">All Verification Tiers</option>
-              <option value="tested">Print-Tested &amp; Verified Only</option>
-              <option value="verified">Tier 3: Verified Fit Only</option>
-              <option value="print_tested">Tier 2: Print-Tested Only</option>
-              <option value="beta">Tier 1: CAD-Checked Beta</option>
-              <option value="quarantined">Quarantined (Needs v2)</option>
-            </select>
-            <select id="marketSort" class="filter-select" aria-label="Sort designs">
-              <option value="featured">Featured Kits First</option>
-              <option value="price_asc">Price: Low to High</option>
-              <option value="price_desc">Price: High to Low</option>
-              <option value="fastest">Fastest Print Time</option>
-              <option value="name">Name: A to Z</option>
-            </select>
-            <select id="marketMaxPrice" class="filter-select" aria-label="Max budget">
-              <option value="">Any Budget</option>
-              <option value="18">Under $18 USD</option>
-              <option value="25">Under $25 USD</option>
-              <option value="40">Under $40 USD</option>
-            </select>
-            <select id="marketMaxHours" class="filter-select" aria-label="Max print time">
-              <option value="">Any Print Time</option>
-              <option value="3">Quick (&le; 3 hrs)</option>
-              <option value="6">Same-Day (&le; 6 hrs)</option>
-            </select>
+          <div class="search-controls">
+            <div class="sort-pill-wrap">
+              <span class="sort-pill-lbl">Sort</span>
+              <select id="marketSort" class="sort-select" aria-label="Sort designs">
+                <option value="featured">Featured Kits</option>
+                <option value="price_asc">Price: Low to High</option>
+                <option value="price_desc">Price: High to Low</option>
+                <option value="fastest">Fastest Print</option>
+                <option value="name">Name: A to Z</option>
+              </select>
+            </div>
+            <button id="btnToggleFilters" class="filter-toggle-btn" type="button" aria-expanded="false" aria-controls="filterDrawer">
+              <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" stroke-linecap="round"/></svg>
+              <span>Filters</span>
+              <span id="filterCountBadge" class="filter-count-badge num" style="display:none">0</span>
+            </button>
           </div>
         </div>
 
-        <div class="chips-bar">
-          <div id="marketCategoryChips" class="cat-chips"></div>
-          <div class="results-meta">
-            <span id="marketResultCount" class="num">Loading...</span>
-            <button id="btnResetFilters" class="link-reset" type="button" style="display:none">Reset filters</button>
+        <div id="filterDrawer" class="filter-drawer" style="display:none">
+          <div class="filter-drawer-grid">
+            <div class="fd-col">
+              <label class="fd-label" for="marketCategorySelect">Category</label>
+              <select id="marketCategorySelect" aria-label="All categories">
+                <option value="all">All Categories</option>
+              </select>
+            </div>
+            <div class="fd-col">
+              <label class="fd-label" for="marketVerification">Verification Tier</label>
+              <select id="marketVerification" aria-label="Verification tier">
+                <option value="all">All Verification Tiers</option>
+                <option value="tested">Print-Tested &amp; Verified Only</option>
+                <option value="verified">Tier 3: Verified Fit Only</option>
+                <option value="print_tested">Tier 2: Print-Tested Only</option>
+                <option value="beta">Tier 1: CAD-Checked Beta</option>
+                <option value="quarantined">Quarantined (Needs v2)</option>
+              </select>
+            </div>
+            <div class="fd-col">
+              <label class="fd-label" for="marketMaxPrice">Max Budget</label>
+              <select id="marketMaxPrice" aria-label="Max budget">
+                <option value="">Any Budget</option>
+                <option value="18">Under $18 USD</option>
+                <option value="25">Under $25 USD</option>
+                <option value="40">Under $40 USD</option>
+              </select>
+            </div>
+            <div class="fd-col">
+              <label class="fd-label" for="marketMaxHours">Max Print Time</label>
+              <select id="marketMaxHours" aria-label="Max print time">
+                <option value="">Any Print Time</option>
+                <option value="3">Quick (&le; 3 hrs)</option>
+                <option value="6">Same-Day (&le; 6 hrs)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="discovery-ribbon">
+          <div id="marketTypeSeg" class="type-seg" role="group" aria-label="Filter by product type">
+            <button class="type-seg-btn active" data-type="all" type="button">All</button>
+            <button class="type-seg-btn" data-type="kit" type="button">Kits <span id="typeCountKits" class="seg-cnt num"></span></button>
+            <button class="type-seg-btn" data-type="single" type="button">Parts <span id="typeCountSingles" class="seg-cnt num"></span></button>
+          </div>
+          <div class="cat-rail-wrap">
+            <div id="marketCategoryChips" class="cat-scroll-rail"></div>
+          </div>
+        </div>
+
+        <div class="results-strip">
+          <div class="results-strip-left">
+            <span id="marketResultCount" class="results-count num">Loading catalog...</span>
+            <div id="activeFilterTags" class="active-filter-tags"></div>
+            <button id="btnResetFilters" class="link-reset" type="button" style="display:none">Reset all</button>
+          </div>
+          <button id="btnToggleVerifyInfo" class="verify-info-link" type="button" aria-expanded="false">
+            <span class="dot green"></span>
+            <span>How parts are verified &amp; replacement guarantee</span>
+          </button>
+        </div>
+
+        <div id="verifyExplainerPanel" class="verify-explainer-panel" style="display:none">
+          <div class="verify-tiers-grid">
+            <div class="verify-tier-card">
+              <span class="badge">TIER 1 &middot; CAD-CHECKED (BETA)</span>
+              <h4>Automated Geometry Audit</h4>
+              <p>Binary STL verified for 0 open boundary edges (100% watertight), finite normals, positive volume, z=0 bed contact, and 220x220x250 mm build-plate fit. Eligible for a <strong>5 ADA First-Print Test Bounty</strong> for operators.</p>
+            </div>
+            <div class="verify-tier-card">
+              <span class="badge blue">TIER 2 &middot; PRINT-TESTED</span>
+              <h4>Operator Physical Bench Test</h4>
+              <p>At least 1 ADA-bonded Printer Operator printed the physical hardware, verified threads/clearances/assembly on the bench (Fit Score &ge; 4/5), and published a verified slicer profile &amp; material report.</p>
+            </div>
+            <div class="verify-tier-card">
+              <span class="badge green">TIER 3 &middot; VERIFIED FIT</span>
+              <h4>Community Delivery Proven</h4>
+              <p>Passed Operator Bench Test plus <strong>3+ Verified Buyer Delivery Reviews</strong> averaging &ge; 4.0/5.0 on Design Fit &amp; Function with &ge; 80% confirmed working as described (anchored via Cardano review hashes).</p>
+            </div>
+            <div class="verify-tier-card">
+              <span class="badge orange">IF A PART IS WRONG</span>
+              <h4>Zero-Fee Replacement (No 1%+1% Burn)</h4>
+              <p>Bad CAD files are <strong>Auto-Quarantined</strong> (operator ADA bond is never slashed), and buyers receive a <strong>Free v2 Replacement Reprint</strong> (ADA-funded) or an instant <strong>Same-Operator Equal-Value Kit Swap</strong> at 0% payment fee loss.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -194,68 +229,225 @@
     </section>
 
     <!-- ================================================================
-         TAB 2: 3D PRINT STUDIO & PART CONFIGURATOR
+         TAB 2: PRODUCT DETAIL & 3D PRINT STUDIO
          ================================================================ -->
     <section id="tab-studio" class="tab-panel">
-      <div class="studio-crumb">
-        <button id="btnBackToMarket" class="btn btn-secondary btn-sm" type="button">
-          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12.5 5 7.5 10l5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Back to Marketplace
-        </button>
-        <div class="crumb-hint">Drag to orbit &middot; Scroll to zoom &middot; Hardware WebGL Z-Buffer</div>
+      <div class="pdp-topbar">
+        <div class="pdp-crumb-left">
+          <button id="btnBackToMarket" class="btn btn-secondary btn-sm" type="button">
+            <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12.5 5 7.5 10l5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Marketplace
+          </button>
+          <span class="pdp-crumb-sep">/</span>
+          <span id="pdpCategoryCrumb" class="pdp-crumb-cat">Hardware Catalog</span>
+        </div>
+        <div class="pdp-topbar-right">
+          <button id="btnUploadSTL" class="btn btn-secondary btn-sm" type="button">
+            <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
+            Upload Custom .STL
+          </button>
+          <input id="stlFileInput" type="file" accept=".stl" hidden />
+        </div>
       </div>
 
-      <div class="studio-grid">
-        <!-- Left: Sticky WebGL 3D Print Bed Studio -->
-        <div class="studio-stage">
-          <div class="stage-toolbar">
-            <div class="stage-title-group">
-              <span id="stageModelName" class="stage-model-name">Loading catalog...</span>
+      <!-- Above-the-Fold 2-Column Product Hero -->
+      <div class="pdp-hero-grid">
+        <!-- Left: Sticky 3D Build Plate + Visual Kit Component Gallery -->
+        <div class="pdp-media-col">
+          <div class="pdp-stage-card">
+            <div class="canvas-frame pdp-canvas-frame" id="stageDropzone">
+              <canvas id="stlCanvas"></canvas>
+
+              <div class="stage-float-top">
+                <div id="stageInspectPill" class="stage-float-pill">Full 3D Build Plate</div>
+                <div class="stage-tools">
+                  <button id="btnSpin" class="tool-chip active" type="button">Turntable</button>
+                  <button id="btnWire" class="tool-chip" type="button">Wireframe</button>
+                  <button id="btnResetCam" class="tool-chip" type="button">Reset</button>
+                </div>
+              </div>
+
+              <div class="hud-overlay">
+                <div class="hud-pill"><strong id="hudDims" class="num">-</strong> mm</div>
+                <div class="hud-pill"><strong id="hudVol" class="num">-</strong> cm&sup3;</div>
+                <div class="hud-pill"><strong id="hudGrams" class="num">-</strong> g &middot; <strong id="hudHours" class="num">-</strong> h</div>
+              </div>
+              <div class="stage-orbit-hint">Drag to orbit &middot; Scroll to zoom</div>
+            </div>
+
+            <!-- Visual Kit Component Gallery Strip (for Multi-Part Kits) -->
+            <div id="kitInspector" class="kit-gallery-strip">
+              <div class="kit-gallery-head">
+                <span class="kit-inspector-label">KIT COMPONENTS</span>
+                <span class="kit-inspector-tip">Select any component to solo it in 3D</span>
+              </div>
+              <div id="kitPartsRow" class="kit-thumbs-rail"></div>
+              <div id="kitDesc" class="kit-active-caption"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Clean Single-Focus Product Buy Box -->
+        <aside class="pdp-buybox">
+          <div class="pdp-head">
+            <div class="pdp-badges-row">
               <span id="stageVerBadge" class="badge">CAD-Checked (Beta)</span>
               <span id="stageTypeTag" class="badge orange" style="display:none">MULTI-PART KIT</span>
               <span id="stageRoyaltyTag" class="badge blue" style="display:none">0 ADA Royalty</span>
-              <span id="stageEngineTag" class="badge">Analytical Slicer</span>
             </div>
-            <div class="stage-tools">
-              <button id="btnSpin" class="tool-chip active" type="button">Turntable</button>
-              <button id="btnWire" class="tool-chip" type="button">Wireframe</button>
-              <button id="btnResetCam" class="tool-chip" type="button">Reset View</button>
+            <h1 id="stageModelName" class="pdp-title">Loading design...</h1>
+            <p id="pdpShortDesc" class="pdp-short-desc"></p>
+          </div>
+
+          <div class="pdp-price-bar">
+            <div>
+              <div id="configLivePrice" class="pdp-hero-price num">$0.00 <small>USD</small></div>
+              <div id="pdpPriceSub" class="pdp-price-sub">Includes on-demand print &amp; shipping</div>
+            </div>
+            <div class="pdp-qty-box">
+              <span class="pdp-qty-lbl">Qty</span>
+              <div class="qty-stepper pdp-qty-stepper">
+                <button id="btnQtyDec" type="button" aria-label="Decrease quantity">-</button>
+                <input id="qtyInput" type="number" min="1" max="20" value="1" aria-label="Quantity" />
+                <button id="btnQtyInc" type="button" aria-label="Increase quantity">+</button>
+              </div>
             </div>
           </div>
 
-          <div class="canvas-frame" id="stageDropzone">
-            <canvas id="stlCanvas"></canvas>
-            <div class="hud-overlay">
-              <div class="hud-pill"><strong id="hudDims" class="num">-</strong> mm</div>
-              <div class="hud-pill"><strong id="hudVol" class="num">-</strong> cm&sup3;</div>
-              <div class="hud-pill"><strong id="hudGrams" class="num">-</strong> g &middot; <strong id="hudHours" class="num">-</strong> h</div>
+          <!-- Core Choices: Material & Color -->
+          <div class="pdp-section">
+            <div class="section-label"><span>Material</span><span id="matLabel" class="val">PETG Tough</span></div>
+            <div id="materialSeg" class="seg-group">
+              <button class="seg-btn" data-mat="PLA" type="button">PLA</button>
+              <button class="seg-btn active" data-mat="PETG" type="button">PETG</button>
+              <button class="seg-btn" data-mat="ABS" type="button">ABS</button>
+              <button class="seg-btn" data-mat="TPU" type="button">TPU</button>
             </div>
-            <button id="btnUploadSTL" class="upload-fab" type="button">
-              <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
-              Drop .STL
+            <div id="materialSafetyNote" class="safety-note" style="display:none"></div>
+          </div>
+
+          <div class="pdp-section">
+            <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Signal Orange</span></div>
+            <div id="swatchRow" class="swatch-row"></div>
+          </div>
+
+          <!-- Shipping Method -->
+          <div class="pdp-section">
+            <div class="section-label"><span>Shipping Speed</span><span id="parcelWeight" class="val num"></span></div>
+            <div id="shipGrid" class="ship-grid"></div>
+          </div>
+
+          <!-- Progressive Disclosure Drawers: Slicer & Printer Node -->
+          <div class="pdp-drawers">
+            <details class="pdp-drawer">
+              <summary class="pdp-drawer-sum">
+                <span class="pdp-drawer-title">Print Profile</span>
+                <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm Std &middot; 20% Infill &middot; No Supports</span>
+              </summary>
+              <div class="pdp-drawer-body">
+                <div class="section-label" style="margin-bottom:7px"><span>Layer Resolution</span><span id="infillLabel" class="val num">20% Infill</span></div>
+                <div id="layerSeg" class="seg-group">
+                  <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
+                  <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
+                  <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
+                </div>
+                <div class="slicer-row">
+                  <input id="infillRange" type="range" min="15" max="100" step="5" value="20" aria-label="Infill percentage" />
+                  <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
+                </div>
+              </div>
+            </details>
+
+            <details class="pdp-drawer">
+              <summary class="pdp-drawer-sum">
+                <span class="pdp-drawer-title">Maker Node</span>
+                <span id="pdpPrinterSummary" class="pdp-drawer-val">Auto-matched ADA-bonded node</span>
+              </summary>
+              <div class="pdp-drawer-body">
+                <div id="printerSelector"></div>
+              </div>
+            </details>
+
+            <details class="pdp-drawer" open>
+              <summary class="pdp-drawer-sum">
+                <span class="pdp-drawer-title">Ship To</span>
+                <span class="pdp-drawer-val">Carrier label details</span>
+              </summary>
+              <div class="pdp-drawer-body">
+                <div class="field-grid">
+                  <input id="buyerName" type="text" placeholder="Full Name" />
+                  <input id="shippingZip" type="text" placeholder="ZIP Code (e.g. 33101)" />
+                  <input id="shippingAddress" class="field-full" type="text" placeholder="Street Address, City, State" />
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
+
+          <label id="fitCheckWrap" class="check-row" style="display:none">
+            <input id="fitCheckInput" type="checkbox" />
+            <span id="fitCheckLabel"></span>
+          </label>
+
+          <!-- Primary Purchase Actions -->
+          <div class="checkout-cta-stack">
+            <button id="checkoutBtn" class="btn btn-cta" type="button">
+              Buy Now - Visa / Apple Pay or riverArk USD
             </button>
-            <input id="stlFileInput" type="file" accept=".stl" hidden />
+            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
+              + Add to Cart (Combine Box Shipping)
+            </button>
           </div>
 
-          <div id="kitInspector" class="kit-inspector">
-            <div class="kit-inspector-head">
-              <span class="kit-inspector-label">INTERACTIVE KIT BILL OF MATERIALS</span>
-              <span class="kit-inspector-tip">Click any part to solo on the build plate</span>
+          <details class="pdp-cost-details">
+            <summary>
+              <span>Itemized print &amp; shipping breakdown</span>
+              <span class="pdp-cost-caret">View</span>
+            </summary>
+            <div id="priceSummary" class="price-summary" style="margin-top:10px"></div>
+          </details>
+
+          <div id="betaNoticePill" class="beta-notice-pill" style="display:none">
+            <strong>CAD-Checked Beta:</strong> Watertight geometry verified, awaiting first physical bench test. Covered by our <strong>0%-fee Free v2 Replacement or Same-Operator Swap Guarantee</strong>.
+          </div>
+
+          <div class="riverark-micro">
+            <img src="/assets/riverark-mark.png" alt="riverArk" />
+            <span><strong>Visa / Apple Pay</strong> or <strong>riverArk</strong> (Verified Cash App &amp; Strike +1%)</span>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Below-the-Fold Full-Width Tabbed Product Details -->
+      <div class="pdp-details-section">
+        <div class="pdp-tabs-bar" role="tablist" aria-label="Product details">
+          <button class="pdp-tab-btn active" data-pdptab="overview" type="button" role="tab">Overview &amp; Kit Contents</button>
+          <button class="pdp-tab-btn" data-pdptab="reviews" type="button" role="tab">Verification &amp; Reviews <span id="pdpReviewTabCount" class="pdp-tab-cnt num">0</span></button>
+          <button class="pdp-tab-btn" data-pdptab="specs" type="button" role="tab">Technical Specs &amp; Royalties</button>
+        </div>
+
+        <!-- Tab 1: Overview & Full Visual Kit BOM -->
+        <div id="pdpPanel-overview" class="pdp-tab-panel active">
+          <div id="pdpOverviewBody" class="pdp-overview-body"></div>
+          <div id="pdpBomSection" style="display:none">
+            <div class="pdp-subhead">
+              <h3>Included Parts in This Kit</h3>
+              <span id="pdpBomMeta" class="num"></span>
             </div>
-            <div id="kitPartsRow" class="kit-parts-row"></div>
-            <div id="kitDesc" class="kit-desc"></div>
+            <div id="pdpBomGrid" class="pdp-bom-grid"></div>
           </div>
+        </div>
 
-          <div id="modelStrip" class="model-strip"></div>
-
-          <!-- Verification Status, Hardware Notes & Dual Reviews (Operator + Buyer) -->
-          <div id="studioVerificationPanel" class="studio-verify-panel">
+        <!-- Tab 2: Verification Pipeline & Dual Reviews -->
+        <div id="pdpPanel-reviews" class="pdp-tab-panel">
+          <div id="studioVerificationPanel" class="studio-verify-panel pdp-verify-clean">
             <div class="sv-head">
               <div>
                 <div class="kit-inspector-label">VERIFICATION STATUS &amp; PRINTABILITY REVIEWS</div>
                 <div id="svSummaryLine" class="sv-summary">Checking verification history...</div>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button id="btnLogBenchTest" class="btn btn-secondary btn-sm" type="button">Log Operator Test-Print</button>
                 <button id="btnFlagCadDefect" class="btn btn-danger btn-sm" type="button">Flag CAD Defect</button>
               </div>
@@ -263,7 +455,7 @@
             <div id="svChecklist" class="sv-checklist"></div>
             <div id="svExtraNotes" class="sv-extra" style="display:none"></div>
 
-            <!-- Inline Operator Bench Test Form (replaces native browser prompt) -->
+            <!-- Inline Operator Bench Test Form -->
             <form id="benchTestForm" class="inline-action-form" style="display:none">
               <div class="iaf-title">Log Physical Operator Bench Test (Promotes to Print-Tested)</div>
               <div class="field-grid">
@@ -286,7 +478,7 @@
               </div>
             </form>
 
-            <!-- Inline CAD Defect Quarantine Form (Bond-Safe, replaces native browser prompt) -->
+            <!-- Inline CAD Defect Quarantine Form (Bond-Safe) -->
             <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none">
               <div class="iaf-title">Flag CAD / Tolerance Defect (Auto-Quarantines Design - Operator Bond Protected)</div>
               <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue for the v2 fix..." required />
@@ -300,92 +492,22 @@
           </div>
         </div>
 
-        <!-- Right: Precision Print & Shipping Configurator -->
-        <aside class="config-panel">
-          <div class="config-live-header">
-            <div>
-              <div class="clh-label">ESTIMATED TOTAL (INCL. SHIPPING)</div>
-              <div id="configLivePrice" class="clh-price num">$0.00 <small>USD</small></div>
-            </div>
-            <button id="btnQuickCheckout" class="btn btn-cta btn-sm" style="width:auto;padding:9px 15px" type="button">Buy Now</button>
+        <!-- Tab 3: Technical Specs & Cardano Designer Royalty -->
+        <div id="pdpPanel-specs" class="pdp-tab-panel">
+          <div class="pdp-specs-grid" id="pdpSpecsGrid"></div>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <span id="stageEngineTag" class="badge">Analytical Slicer</span>
           </div>
-          <div class="config-block">
-            <div class="section-label"><span>1. Filament Material</span><span id="matLabel" class="val">PETG Tough</span></div>
-            <div id="materialSeg" class="seg-group">
-              <button class="seg-btn" data-mat="PLA" type="button">PLA</button>
-              <button class="seg-btn active" data-mat="PETG" type="button">PETG</button>
-              <button class="seg-btn" data-mat="ABS" type="button">ABS</button>
-              <button class="seg-btn" data-mat="TPU" type="button">TPU</button>
-            </div>
-            <div id="materialSafetyNote" class="safety-note" style="display:none"></div>
-          </div>
+        </div>
+      </div>
 
-          <div class="config-block">
-            <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Signal Orange</span></div>
-            <div id="swatchRow" class="swatch-row"></div>
-          </div>
-
-          <div class="config-block">
-            <div class="section-label"><span>2. Slicer Profile</span><span id="infillLabel" class="val num">20% Infill</span></div>
-            <div id="layerSeg" class="seg-group">
-              <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
-              <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
-              <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
-            </div>
-            <div class="slicer-row">
-              <input id="infillRange" type="range" min="15" max="100" step="5" value="20" aria-label="Infill percentage" />
-              <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
-            </div>
-          </div>
-
-          <div class="config-block">
-            <div class="section-label"><span>3. Carrier Shipping</span><span id="parcelWeight" class="val num"></span></div>
-            <div id="shipGrid" class="ship-grid"></div>
-          </div>
-
-          <div class="config-block">
-            <div class="section-label"><span>4. ADA-Bonded Printer Node</span><span class="val badge-inline">Yield-Backed</span></div>
-            <div id="printerSelector"></div>
-          </div>
-
-          <div class="config-block">
-            <div class="section-label">
-              <span>5. Shipping Destination</span>
-              <span class="val qty-inline">Qty <input id="qtyInput" type="number" min="1" max="20" value="1" /></span>
-            </div>
-            <div class="field-grid">
-              <input id="buyerName" type="text" placeholder="Full Name" />
-              <input id="shippingZip" type="text" placeholder="ZIP Code (e.g. 33101)" />
-              <input id="shippingAddress" class="field-full" type="text" placeholder="Street Address, City, State (for carrier label)" />
-            </div>
-          </div>
-
-          <div id="priceSummary" class="price-summary"></div>
-
-          <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
-
-          <div id="betaNoticePill" class="beta-notice-pill" style="display:none">
-            <strong>CAD-Checked Beta:</strong> Watertight geometry verified, awaiting first physical bench test. Protected by our <strong>0%-fee Free v2 Replacement or Same-Operator Swap Guarantee</strong>.
-          </div>
-
-          <label id="fitCheckWrap" class="check-row" style="display:none">
-            <input id="fitCheckInput" type="checkbox" />
-            <span id="fitCheckLabel"></span>
-          </label>
-
-          <div class="checkout-cta-stack">
-            <button id="checkoutBtn" class="btn btn-cta" type="button">
-              Checkout - Visa / Apple Pay or riverArk USD
-            </button>
-            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add to Cart (Combined Box Shipping)
-            </button>
-            <div class="riverark-micro">
-              <img src="/assets/riverark-mark.png" alt="riverArk" />
-              <span>Pay with <strong>Visa / Apple Pay</strong> or <strong>riverArk</strong> (Verified Cash App / Strike +1%)</span>
-            </div>
-          </div>
-        </aside>
+      <!-- Related Designs & Kits Shelf (Cleanly separated at page bottom) -->
+      <div class="pdp-related-section">
+        <div class="pdp-subhead">
+          <h3>More Featured Kits &amp; Hardware</h3>
+          <button id="btnRelatedBrowseAll" class="link-reset" type="button">Browse full catalog &rarr;</button>
+        </div>
+        <div id="modelStrip" class="model-strip pdp-related-strip"></div>
       </div>
     </section>
 

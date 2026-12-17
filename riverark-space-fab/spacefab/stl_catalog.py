@@ -592,20 +592,22 @@ class ModelCatalog:
             max_y = max(max_y, stats.size_y_mm)
             max_z = max(max_z, stats.size_z_mm)
 
-            if not thumb_url:
-                kf = self._indexed_kit_files.get(rel_key) or {}
-                copy_of = str(kf.get("copy_of") or "").strip()
-                src_id = str(kf.get("source_id") or "").strip().replace("/", "--")
-                cands = [
-                    f"{kit_id}--{p_path.stem}.png",
-                    f"{src_id}.png" if src_id else "",
-                    f"{copy_of}.png" if copy_of else "",
-                    f"{p_path.stem}.png",
-                ]
-                for cand in cands:
-                    if cand and cand in self._thumb_files:
-                        thumb_url = f"/api/thumbs/{cand}"
-                        break
+            kf = self._indexed_kit_files.get(rel_key) or {}
+            copy_of = str(kf.get("copy_of") or "").strip()
+            src_id = str(kf.get("source_id") or "").strip().replace("/", "--")
+            cands = [
+                f"{kit_id}--{p_path.stem}.png",
+                f"{src_id}.png" if src_id else "",
+                f"{copy_of}.png" if copy_of else "",
+                f"{p_path.stem}.png",
+            ]
+            part_thumb_url = ""
+            for cand in cands:
+                if cand and cand in self._thumb_files:
+                    part_thumb_url = f"/api/thumbs/{cand}"
+                    break
+            if not thumb_url and part_thumb_url:
+                thumb_url = part_thumb_url
 
             parts_out.append(
                 {
@@ -619,12 +621,37 @@ class ModelCatalog:
                     "size_y_mm": stats.size_y_mm,
                     "size_z_mm": stats.size_z_mm,
                     "volume_cm3": stats.volume_cm3,
+                    "thumb_url": part_thumb_url,
                     "stl_url": f"/api/kits/{kit_id}/parts/{stats.filename}",
                 }
             )
 
         if not parts_out:
             raise ValueError(f"Kit {kit_id} has no valid STL parts.")
+
+        # Showcase up to 4 visually distinct hero components (largest volume first)
+        # so multi-part kits display a meaningful collage instead of one tiny piece.
+        seen_thumbs: set = set()
+        part_thumbs: List[Dict[str, Any]] = []
+        ranked_parts = sorted(
+            enumerate(parts_out),
+            key=lambda pair: (-float(pair[1]["volume_cm3"]), pair[0]),
+        )
+        for _, pt in ranked_parts:
+            tu = str(pt.get("thumb_url") or "")
+            if tu and tu not in seen_thumbs:
+                seen_thumbs.add(tu)
+                part_thumbs.append(
+                    {
+                        "name": pt["name"],
+                        "quantity": pt["quantity"],
+                        "thumb_url": tu,
+                    }
+                )
+                if len(part_thumbs) >= 4:
+                    break
+        if part_thumbs:
+            thumb_url = part_thumbs[0]["thumb_url"]
 
         designer_addr = str(meta.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
         kit_name = str(meta.get("name") or _pretty_name(kit_id))
@@ -661,6 +688,7 @@ class ModelCatalog:
             "size_z_mm": round(max_z, 1),
             "volume_cm3": round(total_vol_cm3, 2),
             "thumb_url": thumb_url,
+            "part_thumbs": part_thumbs,
             "designer_handle": str(meta.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE),
             "designer_address": designer_addr,
             "designer_pkh": str(meta.get("designer_pkh") or derive_pkh_from_address(designer_addr)),
