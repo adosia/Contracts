@@ -330,9 +330,14 @@
             </div>
           </div>
 
-          <!-- Core Choices: Material & Color -->
+          <!-- Core Choices: Material, Color & Print Quality -->
           <div class="pdp-section">
-            <div class="section-label"><span>Material</span><span id="matLabel" class="val">PETG Tough</span></div>
+            <div class="section-label">
+              <span class="lbl-with-tip">Material
+                <button id="matInfoTip" class="info-tip" type="button" aria-label="About filament materials" data-tip="PLA: Everyday indoor parts, crisp detail.&#10;PETG: Tough, water-resistant, outdoor-ready (recommended all-rounder).&#10;ABS: High heat resistance for appliances &amp; engine bays.&#10;ASA: UV-stabilized outdoor &amp; automotive grade.&#10;TPU: Flexible, rubber-like gaskets &amp; bumpers.">?</button>
+              </span>
+              <span id="matLabel" class="val">PETG Tough</span>
+            </div>
             <div id="materialSeg" class="seg-group">
               <button class="seg-btn" data-mat="PLA" type="button">PLA</button>
               <button class="seg-btn active" data-mat="PETG" type="button">PETG</button>
@@ -344,16 +349,35 @@
           </div>
 
           <div class="pdp-section">
-            <div class="section-label"><span>Filament Color</span><span id="colorLabel" class="val">Signal Orange</span></div>
+            <div class="section-label"><span>Color</span><span id="colorLabel" class="val">Matte Black</span></div>
             <div id="swatchRow" class="swatch-row"></div>
           </div>
 
+          <div class="pdp-section">
+            <div class="section-label">
+              <span class="lbl-with-tip">Print Quality
+                <button id="qualInfoTip" class="info-tip" type="button" aria-label="About print quality tiers" data-tip="Good (0.28mm): Faster, budget-friendly utility prints with visible layer lines.&#10;Better (0.20mm): Recommended everyday balance of strength, smooth fit &amp; speed.&#10;Best (0.12mm): Ultra-smooth surface finish &amp; tightest threads/tolerances.">?</button>
+              </span>
+              <span id="qualLabel" class="val">Better &middot; Balanced</span>
+            </div>
+            <div id="layerSeg" class="seg-group">
+              <button class="seg-btn" data-lh="0.28" type="button">Good</button>
+              <button class="seg-btn active" data-lh="0.20" type="button">Better</button>
+              <button class="seg-btn" data-lh="0.12" type="button">Best</button>
+            </div>
+          </div>
+
+          <div id="integrityAlert" class="integrity-alert" style="display:none"></div>
+
           <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
 
-          <label id="fitCheckWrap" class="check-row" style="display:none">
-            <input id="fitCheckInput" type="checkbox" />
-            <span id="fitCheckLabel"></span>
-          </label>
+          <div id="fitCheckWrap" class="check-row fit-check-row" style="display:none">
+            <label class="fit-check-main">
+              <input id="fitCheckInput" type="checkbox" />
+              <span id="fitCheckLabel"></span>
+            </label>
+            <button id="fitCheckTip" class="info-tip" type="button" aria-label="Measurement guide" data-tip="Measure across the outside of your part with calipers or a ruler before ordering to confirm an exact fit.">?</button>
+          </div>
 
           <!-- Primary Purchase Actions (Above the fold, clean & direct) -->
           <div class="checkout-cta-stack">
@@ -365,22 +389,27 @@
             </button>
           </div>
 
-          <!-- Print Quality Settings (collapsed by default for everyday shoppers) -->
+          <!-- Advanced Print Settings (shows layer specs, infill strength & supports) -->
           <details id="pdpAdvancedDrawer" class="pdp-drawer pdp-advanced-drawer">
             <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">Print Quality</span>
-              <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm Std &middot; 20% Infill</span>
+              <span class="pdp-drawer-title">Advanced Settings</span>
+              <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm &middot; 20% Infill</span>
             </summary>
             <div class="pdp-drawer-body">
-              <div class="section-label" style="margin-bottom:7px"><span>Layer Resolution</span><span id="infillLabel" class="val num">20% Infill</span></div>
-              <div id="layerSeg" class="seg-group">
-                <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
-                <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
-                <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
+              <div class="adv-tier-specs">
+                <div class="adv-tier-row"><strong>Good</strong><span>0.28mm layers &middot; Fastest &amp; lowest cost</span></div>
+                <div class="adv-tier-row"><strong>Better</strong><span>0.20mm layers &middot; Recommended strength &amp; fit</span></div>
+                <div class="adv-tier-row"><strong>Best</strong><span>0.12mm layers &middot; Finest detail &amp; smooth threads</span></div>
+              </div>
+              <div class="section-label" style="margin:10px 0 6px">
+                <span class="lbl-with-tip">Infill Strength
+                  <button class="info-tip" type="button" aria-label="About infill strength" data-tip="Controls how solid the interior is. 20% is standard for everyday parts; 35-50% is recommended for clamps, brackets &amp; tools. Below 15% risks cracking under load.">?</button>
+                </span>
+                <span id="infillLabel" class="val num">20% Infill</span>
               </div>
               <div class="slicer-row">
-                <input id="infillRange" type="range" min="15" max="100" step="5" value="20" aria-label="Infill percentage" />
-                <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
+                <input id="infillRange" type="range" min="10" max="100" step="5" value="20" aria-label="Infill percentage" />
+                <button id="btnSupports" class="toggle-chip" type="button">Supports: Off</button>
               </div>
             </div>
           </details>
@@ -1216,61 +1245,38 @@
   </div>
 
   <!-- ================================================================
-       UNIFIED SIGN-IN SHEET (GOOGLE OAUTH + PASSWORDLESS MAGIC LINK)
+       UNIFIED SIGN-IN MODAL (MINIMAL DARK GLASS - GOOGLE + EMAIL)
        ================================================================ -->
   <div id="authModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
-    <div class="pay-sheet auth-sheet">
-      <div class="pay-sheet-head">
-        <div class="pay-brand">
-          <img class="pay-brand-icon" src="/assets/adosia-icon.png" alt="Adosia" />
-          <div class="pay-brand-copy">
-            <img class="pay-brand-wordmark" src="/assets/adosia-wordmark-dark.png" alt="Adosia" />
-            <span id="authModalTitle" class="pay-brand-sub">Sign in to Space Fab</span>
-          </div>
-        </div>
-        <button id="btnCloseAuthModal" class="btn-icon-light" type="button" aria-label="Close">&times;</button>
+    <div class="auth-card-dark">
+      <button id="btnCloseAuthModal" class="auth-close-btn" type="button" aria-label="Close">&times;</button>
+
+      <div class="auth-brand-center">
+        <img class="auth-emblem" src="/assets/adosia-icon.png" alt="Adosia" />
+        <h2 id="authModalTitle" class="auth-title">Sign in to Adosia</h2>
+        <p class="auth-sub">Save orders, publish designs, or manage printers.<br />Guest checkout is always open.</p>
       </div>
 
-      <p class="auth-lead">One account for Shopping, Designer Studio &amp; Operator Portal. Guest checkout is always available.</p>
-
-      <div class="auth-role-pick">
-        <label class="co-lbl" for="authIntendedRole">Sign in as</label>
-        <select id="authIntendedRole">
-          <option value="buyer">Shopper (Save Orders &amp; Pre-Fill Checkout)</option>
-          <option value="designer">Designer (Publish STLs &amp; Track Royalties)</option>
-          <option value="operator">Printer Operator (Manage My Bonded Fleet)</option>
-        </select>
-      </div>
-
-      <button id="btnGoogleSignIn" class="btn-google" type="button">
+      <button id="btnGoogleSignIn" class="auth-google-btn" type="button">
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>
         <span id="btnGoogleSignInLbl">Continue with Google</span>
       </button>
 
-      <div id="devGoogleBox" class="auth-dev-box" style="display:none">
-        <div class="auth-dev-title">Local Dev Mode (set GOOGLE_CLIENT_ID &amp; GOOGLE_CLIENT_SECRET for live OAuth)</div>
-        <div class="co-form">
-          <input id="devGoogleEmail" type="email" placeholder="you@gmail.com" />
-          <input id="devGoogleName" type="text" placeholder="Display Name (e.g. Kyle Solomon)" />
-          <button id="btnDevGoogleSubmit" class="btn btn-cta btn-sm" type="button">Complete Local Google Sign-In</button>
+      <div id="devGoogleBox" class="auth-inline-google" style="display:none">
+        <div class="auth-inline-row">
+          <input id="devGoogleEmail" type="email" placeholder="Enter your Google email" autocomplete="email" />
+          <button id="btnDevGoogleSubmit" class="btn btn-cta btn-sm" style="width:auto;padding:0 16px;height:42px" type="button">Go</button>
         </div>
       </div>
 
-      <div class="auth-divider"><span>or sign in with email</span></div>
+      <div class="auth-or"><span>or</span></div>
 
-      <form id="magicLinkForm" class="co-form">
-        <div>
-          <label class="co-lbl" for="magicEmail">Email Address</label>
-          <input id="magicEmail" type="email" placeholder="you@domain.com" required />
-        </div>
-        <div>
-          <label class="co-lbl" for="magicName">Name (optional)</label>
-          <input id="magicName" type="text" placeholder="Your name or studio" />
-        </div>
-        <button id="btnSendMagic" class="btn pay-strike" type="submit">Send One-Click Sign-In Link</button>
+      <form id="magicLinkForm" class="auth-email-form">
+        <input id="magicEmail" type="email" placeholder="name@email.com" autocomplete="email" required />
+        <button id="btnSendMagic" class="auth-email-btn" type="submit">Continue with Email</button>
       </form>
 
-      <div id="magicResultBox" class="auth-magic-result" style="display:none"></div>
+      <div id="magicResultBox" class="auth-magic-ok" style="display:none"></div>
     </div>
   </div>
 

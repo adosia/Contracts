@@ -2,12 +2,14 @@
   'use strict';
 
   var COLORS = [
-    { id: 'obsidian', name: 'Obsidian Black', hex: '#3f3f46' },
-    { id: 'chalk', name: 'Arctic White', hex: '#e4e4e7' },
-    { id: 'signal', name: 'Signal Orange', hex: '#f97316' },
-    { id: 'titanium', name: 'Titanium Grey', hex: '#71717a' },
-    { id: 'cobalt', name: 'Cardano Cobalt', hex: '#3b82f6' },
-    { id: 'sage', name: 'Olive Sage', hex: '#65a30d' },
+    { id: 'black', name: 'Matte Black', hex: '#27272a' },
+    { id: 'white', name: 'White', hex: '#f4f4f5' },
+    { id: 'gray', name: 'Charcoal Gray', hex: '#6b7280' },
+    { id: 'red', name: 'Crimson Red', hex: '#dc2626' },
+    { id: 'orange', name: 'Safety Orange', hex: '#f97316' },
+    { id: 'blue', name: 'Royal Blue', hex: '#2563eb' },
+    { id: 'green', name: 'Forest Green', hex: '#2f6f4e' },
+    { id: 'tan', name: 'Warm Tan', hex: '#c2a378' },
   ];
 
   var ALL_MATERIALS = ['PLA', 'PETG', 'ABS', 'ASA', 'TPU'];
@@ -44,7 +46,7 @@
     selectedKey: null,
     activePartIndex: -1,
     material: 'PETG',
-    color: COLORS[2],
+    color: COLORS[0],
     layerHeight: '0.20',
     infillPct: 20,
     supports: false,
@@ -64,6 +66,7 @@
     designerFiles: [],       // [{ file, base64, preflight, name, quantity, role }]
     authUser: null,
     authProviders: { google_live: false, smtp_live: false },
+    authIntendedRole: 'buyer',
     operatorPrinters: [],
     sortStrategy: 'best_value', // 'best_value' | 'cheapest' | 'fastest'
     poolOrders: [],
@@ -1024,11 +1027,78 @@
     });
   });
 
+  function renderIntegrityWarning() {
+    var box = document.getElementById('integrityAlert');
+    if (!box) return;
+    var item = currentItem();
+    var hay = item ? ((item.name || '') + ' ' + (item.category || '') + ' ' + (item.description || '') + ' ' + (item.tagline || '')).toLowerCase() : '';
+    var isStructural = /(mount|bracket|clamp|conduit|emt|tool|adapter|rack|holder|hanger|wrench|hitch|pipe|coupler|clip|handle|hook|riser)/.test(hay);
+    var isPrecision = /(thread|cap|lid|screw|nut|valve|nozzle|gear|bearing|latch|case|capsule|funnel|gland|connector)/.test(hay);
+
+    var level = '';
+    var title = '';
+    var msg = '';
+    var recInfill = isStructural ? 30 : 20;
+    var recLh = '0.20';
+
+    if (state.infillPct < 15) {
+      level = 'danger';
+      title = 'Low Structural Integrity (' + state.infillPct + '% Infill)';
+      msg = 'Very hollow internal structure can crack or flex under light clamping or load. Raise infill to at least ' + recInfill + '% for reliable strength.';
+    } else if (isStructural && state.infillPct < 20) {
+      level = 'danger';
+      title = 'Weak Load-Bearing Infill (' + state.infillPct + '%)';
+      msg = 'This functional hardware part handles mechanical stress. Recommend at least 25-30% infill so mounting ears and walls stay rigid.';
+    } else if (isPrecision && state.layerHeight === '0.28') {
+      level = 'warn';
+      title = 'Draft Resolution Warning (Good · 0.28mm)';
+      msg = 'Thicker 0.28mm draft layers can make threads, latches, or snug snap-fits feel rough. Switch to Better (0.20mm) or Best (0.12mm) for clean tolerances.';
+    } else if (state.infillPct < 20) {
+      level = 'warn';
+      title = 'Reduced Part Strength (' + state.infillPct + '% Infill)';
+      msg = 'Below standard 20% infill reduces wall support and impact durability.';
+    }
+
+    if (!level) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+
+    box.className = 'integrity-alert ' + level;
+    box.style.display = 'flex';
+    box.innerHTML =
+      '<div class="integrity-alert-head">' +
+        '<span>' + (level === 'danger' ? '&#9888; ' : '&#9432; ') + escapeHtml(title) + '</span>' +
+      '</div>' +
+      '<div>' + escapeHtml(msg) + '</div>' +
+      '<button type="button" class="integrity-fix-btn" id="btnFixIntegrity">Restore Recommended (' + (recLh === '0.20' ? 'Better' : 'Best') + ' · ' + recInfill + '% Infill)</button>';
+    var fixBtn = document.getElementById('btnFixIntegrity');
+    if (fixBtn) {
+      fixBtn.addEventListener('click', function () {
+        state.infillPct = recInfill;
+        state.layerHeight = recLh;
+        var rng = document.getElementById('infillRange');
+        if (rng) rng.value = String(recInfill);
+        document.getElementById('infillLabel').textContent = recInfill + '% Infill';
+        document.querySelectorAll('#layerSeg .seg-btn').forEach(function (b) {
+          b.classList.toggle('active', b.dataset.lh === recLh);
+        });
+        updateSlicerSummary();
+        loadCatalog();
+      });
+    }
+  }
+
   function updateSlicerSummary() {
     var el = document.getElementById('pdpSlicerSummary');
-    if (!el) return;
-    var lhName = state.layerHeight === '0.12' ? '0.12mm Fine' : (state.layerHeight === '0.28' ? '0.28mm Draft' : '0.20mm Std');
-    el.textContent = lhName + ' · ' + state.infillPct + '% Infill' + (state.supports ? ' · Supports' : '');
+    var qLbl = document.getElementById('qualLabel');
+    var tierName = state.layerHeight === '0.12' ? 'Best · Fine Detail' : (state.layerHeight === '0.28' ? 'Good · Fast' : 'Better · Balanced');
+    if (qLbl) qLbl.textContent = tierName;
+    if (el) {
+      el.textContent = state.layerHeight + 'mm · ' + state.infillPct + '% Infill' + (state.supports ? ' · Supports' : '');
+    }
+    renderIntegrityWarning();
   }
 
   document.querySelectorAll('#layerSeg .seg-btn').forEach(function (btn) {
@@ -1050,7 +1120,7 @@
   document.getElementById('btnSupports').addEventListener('click', function (e) {
     state.supports = !state.supports;
     e.target.classList.toggle('active', state.supports);
-    e.target.textContent = 'Tree Supports: ' + (state.supports ? 'On' : 'Off');
+    e.target.textContent = 'Supports: ' + (state.supports ? 'On' : 'Off');
     updateSlicerSummary();
     loadCatalog();
   });
@@ -1323,10 +1393,25 @@
     }
 
     var promptMsg = item.fit_check_prompt || '';
+    var fitTipBtn = document.getElementById('fitCheckTip');
     if (promptMsg && !ver.quarantined) {
       fitWrap.style.display = 'flex';
       fitLbl.textContent = promptMsg;
       if (fitInp) fitInp.checked = false;
+      if (fitTipBtn) {
+        var low = promptMsg.toLowerCase();
+        var tipText = 'Measure across the outside of your hardware with calipers or a ruler before ordering to guarantee a clean fit.';
+        if (low.indexOf('emt') !== -1 || low.indexOf('conduit') !== -1) {
+          tipText = 'EMT (Electrical Metallic Tubing) is thin-wall galvanized steel conduit. Trade sizes like "3/4 in" refer to the inside bore, not the outside width: 3/4" EMT measures 23.4 mm (0.922 in) outside, whereas 3/4" PVC pipe is wider at 26.7 mm (1.05 in) and will not fit.';
+        } else if (low.indexOf('pvc') !== -1 || low.indexOf('pipe') !== -1) {
+          tipText = 'Plumbing pipe trade sizes (1/2", 3/4", 1") name the inside bore, not the outer diameter. Measure straight across the outside edge of your pipe to confirm it matches.';
+        } else if (low.indexOf('jar') !== -1 || low.indexOf('bottle') !== -1 || low.indexOf('neck') !== -1) {
+          tipText = 'Bottle and jar threads vary by brand. Measure across the outer lip of the threads (outside-to-outside) before ordering so the cap screws on smoothly.';
+        } else if (low.indexOf('rail') !== -1 || low.indexOf('rack') !== -1 || low.indexOf('extrusion') !== -1) {
+          tipText = 'Confirm your rail or profile width (for example 2020 = 20x20 mm aluminum extrusion) so clips and mounts seat cleanly without play.';
+        }
+        fitTipBtn.setAttribute('data-tip', tipText);
+      }
     } else {
       fitWrap.style.display = 'none';
       if (fitInp) fitInp.checked = true;
@@ -1526,10 +1611,15 @@
       : '';
 
     var itemPriceFinal = Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd);
+    var designerFeeUsd = Number(q.designer_fee_usd || 0);
+    var designerFeeRow = designerFeeUsd > 0
+      ? '<div class="p-row"><span>Creator License Fee (' + escapeHtml(item.designer_handle || 'Designer') + ')</span><span class="num">$' + designerFeeUsd.toFixed(2) + '</span></div>'
+      : '';
     document.getElementById('priceSummary').innerHTML =
       '<div class="p-row"><span>Filament (' + escapeHtml(q.material) + ' &middot; ' + q.filament_grams + 'g)</span><span class="num">$' + q.material_usd.toFixed(2) + '</span></div>' +
       '<div class="p-row"><span>Print Time (' + q.layer_height + 'mm &middot; ' + q.print_hours + 'h)</span><span class="num">$' + q.machine_usd.toFixed(2) + '</span></div>' +
       discountRow +
+      designerFeeRow +
       '<div class="p-row total"><span>Item Price</span><span class="num">$' + itemPriceFinal.toFixed(2) + ' USD</span></div>' +
       '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Free Ground $50+</span></div>';
 
@@ -3129,8 +3219,7 @@
   // ---------------------------------------------------------------------------
 
   function openAuthModal(intendedRole) {
-    var sel = document.getElementById('authIntendedRole');
-    if (sel && intendedRole) sel.value = intendedRole;
+    state.authIntendedRole = intendedRole || 'buyer';
     document.getElementById('magicResultBox').style.display = 'none';
     document.getElementById('devGoogleBox').style.display = 'none';
     document.getElementById('authModal').classList.add('open');
@@ -3172,9 +3261,7 @@
     var acctWrap = document.getElementById('accountMenuWrap');
     var gLbl = document.getElementById('btnGoogleSignInLbl');
     if (gLbl) {
-      gLbl.textContent = state.authProviders.google_live
-        ? 'Continue with Google'
-        : 'Continue with Google (Local Dev)';
+      gLbl.textContent = 'Continue with Google';
     }
 
     if (u) {
@@ -3408,7 +3495,7 @@
   });
 
   document.getElementById('btnGoogleSignIn').addEventListener('click', function () {
-    var role = document.getElementById('authIntendedRole').value || 'buyer';
+    var role = state.authIntendedRole || 'buyer';
     if (state.authProviders.google_live) {
       window.location.href = '/api/auth/google?role=' + encodeURIComponent(role);
     } else {
@@ -3419,21 +3506,27 @@
     }
   });
 
+  document.getElementById('devGoogleEmail').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('btnDevGoogleSubmit').click();
+    }
+  });
+
   document.getElementById('btnDevGoogleSubmit').addEventListener('click', async function () {
     var email = document.getElementById('devGoogleEmail').value.trim();
-    var name = document.getElementById('devGoogleName').value.trim();
-    var role = document.getElementById('authIntendedRole').value || 'buyer';
-    if (!email) { toast('Enter an email for local Google sign-in.', 'err'); return; }
+    var role = state.authIntendedRole || 'buyer';
+    if (!email) { toast('Enter your email address.', 'err'); return; }
     try {
       var res = await api('/api/auth/dev-google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email, display_name: name, intended_role: role }),
+        body: JSON.stringify({ email: email, intended_role: role }),
       });
       state.authUser = res.user;
       renderAuthUI();
       closeAuthModal();
-      toast('Signed in as ' + (res.user.display_name || res.user.email) + '!', 'ok');
+      toast('Signed in as ' + (res.user.display_name || res.user.email), 'ok');
       loadPrinters();
       if (role === 'designer') switchTab('designer');
       else if (role === 'operator') switchTab('orders');
@@ -3443,22 +3536,21 @@
   document.getElementById('magicLinkForm').addEventListener('submit', async function (e) {
     e.preventDefault();
     var email = document.getElementById('magicEmail').value.trim();
-    var name = document.getElementById('magicName').value.trim();
-    var role = document.getElementById('authIntendedRole').value || 'buyer';
+    var role = state.authIntendedRole || 'buyer';
     var box = document.getElementById('magicResultBox');
     try {
       var res = await api('/api/auth/magic-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email, display_name: name, intended_role: role }),
+        body: JSON.stringify({ email: email, intended_role: role }),
       });
       box.style.display = 'block';
       if (res.sent_via_email) {
-        box.innerHTML = '<strong>Sign-in link sent to ' + escapeHtml(res.email) + '!</strong> Check your inbox (expires in 15 minutes).';
+        box.innerHTML = '<strong>Sign-in link sent to ' + escapeHtml(res.email) + '</strong><br/>Check your inbox to finish signing in.';
       } else {
         box.innerHTML =
-          '<strong>Local Dev Magic Link Ready for ' + escapeHtml(res.email) + ':</strong><br/>' +
-          '<a href="' + escapeHtml(res.dev_verify_url) + '">Click to Sign In Instantly &rarr;</a>';
+          'Sign-in link ready for <strong>' + escapeHtml(res.email) + '</strong><br/>' +
+          '<a href="' + escapeHtml(res.dev_verify_url) + '">Open Sign-In Link &rarr;</a>';
       }
     } catch (err) { toast(err.message, 'err'); }
   });
@@ -3533,9 +3625,78 @@
     } catch (err) { toast(err.message, 'err'); }
   });
 
+  // ---------------------------------------------------------------------------
+  // Slick Viewport-Safe Floating ? Info Tooltips
+  // ---------------------------------------------------------------------------
+
+  function initFloatingTooltips() {
+    var pop = document.createElement('div');
+    pop.className = 'floating-tip-pop';
+    pop.setAttribute('role', 'tooltip');
+    document.body.appendChild(pop);
+    var activeBtn = null;
+
+    function showTip(btn) {
+      var text = btn && btn.getAttribute('data-tip');
+      if (!text) return;
+      if (activeBtn && activeBtn !== btn) activeBtn.classList.remove('active');
+      activeBtn = btn;
+      btn.classList.add('active');
+      pop.textContent = text;
+      pop.classList.add('show');
+
+      var rect = btn.getBoundingClientRect();
+      var pw = pop.offsetWidth || 260;
+      var ph = pop.offsetHeight || 80;
+      var left = rect.left + rect.width / 2 - pw / 2;
+      left = Math.max(12, Math.min(window.innerWidth - pw - 12, left));
+      var top = rect.top - ph - 10;
+      if (top < 12) top = rect.bottom + 10;
+      pop.style.left = Math.round(left) + 'px';
+      pop.style.top = Math.round(top) + 'px';
+    }
+
+    function hideTip() {
+      if (activeBtn) activeBtn.classList.remove('active');
+      activeBtn = null;
+      pop.classList.remove('show');
+    }
+
+    document.addEventListener('mouseover', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.info-tip') : null;
+      if (btn) showTip(btn);
+    });
+    document.addEventListener('mouseout', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.info-tip') : null;
+      if (btn && btn === activeBtn) hideTip();
+    });
+    document.addEventListener('focusin', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.info-tip') : null;
+      if (btn) showTip(btn);
+    });
+    document.addEventListener('focusout', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.info-tip') : null;
+      if (btn && btn === activeBtn) hideTip();
+    });
+    document.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.info-tip') : null;
+      if (btn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeBtn === btn && pop.classList.contains('show')) hideTip();
+        else showTip(btn);
+      } else if (activeBtn) {
+        hideTip();
+      }
+    });
+    window.addEventListener('scroll', hideTip, true);
+  }
+
   // Boot
+  initFloatingTooltips();
   renderSwatches();
   syncMaterialButtons();
+  updateSlicerSummary();
   renderCartBadge();
   loadAuthSession().then(function () {
     loadCatalog();

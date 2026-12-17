@@ -65,18 +65,20 @@ MATERIALS: Dict[str, Dict[str, Any]] = {
 ALL_MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU")
 
 FILAMENT_COLORS = [
-    {"id": "obsidian", "name": "Obsidian Black", "hex": "#27272a"},
-    {"id": "chalk", "name": "Arctic White", "hex": "#e4e4e7"},
-    {"id": "signal", "name": "Signal Orange", "hex": "#f97316"},
-    {"id": "titanium", "name": "Titanium Grey", "hex": "#71717a"},
-    {"id": "cobalt", "name": "Cardano Cobalt", "hex": "#3b82f6"},
-    {"id": "sage", "name": "Olive Sage", "hex": "#4d7c0f"},
+    {"id": "black", "name": "Matte Black", "hex": "#27272a"},
+    {"id": "white", "name": "White", "hex": "#f4f4f5"},
+    {"id": "gray", "name": "Charcoal Gray", "hex": "#6b7280"},
+    {"id": "red", "name": "Crimson Red", "hex": "#dc2626"},
+    {"id": "orange", "name": "Safety Orange", "hex": "#f97316"},
+    {"id": "blue", "name": "Royal Blue", "hex": "#2563eb"},
+    {"id": "green", "name": "Forest Green", "hex": "#2f6f4e"},
+    {"id": "tan", "name": "Warm Tan", "hex": "#c2a378"},
 ]
 
 LAYER_HEIGHTS: Dict[str, Dict[str, Any]] = {
-    "0.12": {"label": "0.12mm Fine", "speed_mult": 1.55, "quality_note": "Ultra-smooth detail"},
-    "0.20": {"label": "0.20mm Standard", "speed_mult": 1.00, "quality_note": "Balanced strength & speed"},
-    "0.28": {"label": "0.28mm Draft", "speed_mult": 0.72, "quality_note": "Fast functional prototype"},
+    "0.12": {"label": "Best (0.12mm Fine)", "tier": "Best", "speed_mult": 1.55, "quality_note": "Ultra-smooth detail & tight threads"},
+    "0.20": {"label": "Better (0.20mm Balanced)", "tier": "Better", "speed_mult": 1.00, "quality_note": "Balanced strength, fit & speed"},
+    "0.28": {"label": "Good (0.28mm Fast)", "tier": "Good", "speed_mult": 0.72, "quality_note": "Faster utility print with visible layers"},
 }
 
 BASE_HANDLING_USD = 2.00

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .kits_generator import ensure_flagship_kits
+from .cardano_bond import DEFAULT_ADA_USD
 from .shipping import get_shipping_price, quote_shipping_options
 from .slicer import MATERIALS, estimate_slice
 
@@ -108,20 +109,29 @@ class ModelStats:
         infill_pct: int = 20,
         supports: bool = False,
         shipping_method: str = "usps_ground",
+        royalty_ada: float = 0.0,
+        ada_usd: float = DEFAULT_ADA_USD,
     ) -> Dict[str, object]:
+        qty = max(1, int(quantity))
         sliced = estimate_slice(
             volume_cm3=self.volume_cm3,
             material=material,
             layer_height=layer_height,
             infill_pct=infill_pct,
             supports=supports,
-            quantity=quantity,
+            quantity=qty,
         )
+        designer_fee_usd = round(max(0.0, float(royalty_ada)) * qty * float(ada_usd), 2)
+        item_price_usd = round(float(sliced["item_price_usd"]) + designer_fee_usd, 2)
+        subtotal_usd = round(item_price_usd + float(sliced["handling_usd"]), 2)
         ship = get_shipping_price(shipping_method, float(sliced["filament_grams"]))
         shipping_usd = float(ship["price_usd"])
-        total_usd = round(float(sliced["subtotal_usd"]) + shipping_usd, 2)
+        total_usd = round(subtotal_usd + shipping_usd, 2)
         return {
             **sliced,
+            "designer_fee_usd": designer_fee_usd,
+            "item_price_usd": item_price_usd,
+            "subtotal_usd": subtotal_usd,
             "shipping_method": ship["id"],
             "shipping_label": ship["label"],
             "shipping_carrier": ship["carrier"],
@@ -178,6 +188,7 @@ class ModelStats:
             infill_pct=infill_pct,
             supports=supports,
             shipping_method=shipping_method,
+            royalty_ada=float(out["royalty_ada"]),
         )
         return out
 
@@ -720,7 +731,8 @@ class ModelCatalog:
         )
         raw_print = float(sliced["material_usd"]) + float(sliced["machine_usd"])
         bundle_savings = round(raw_print * KIT_BUNDLE_DISCOUNT, 2)
-        kit_item_price = round(max(1.0, raw_print - bundle_savings), 2)
+        designer_fee_usd = round(max(0.0, float(base.get("royalty_ada") or 0.0)) * qty * float(DEFAULT_ADA_USD), 2)
+        kit_item_price = round(max(1.0, raw_print - bundle_savings) + designer_fee_usd, 2)
         discounted_subtotal = round(kit_item_price + float(sliced["handling_usd"]), 2)
         ship = get_shipping_price(shipping_method, float(sliced["filament_grams"]))
         shipping_usd = float(ship["price_usd"])
@@ -728,6 +740,7 @@ class ModelCatalog:
         quote = {
             **sliced,
             "bundle_discount_usd": bundle_savings,
+            "designer_fee_usd": designer_fee_usd,
             "item_price_usd": kit_item_price,
             "subtotal_usd": discounted_subtotal,
             "shipping_method": ship["id"],

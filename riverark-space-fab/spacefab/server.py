@@ -348,10 +348,7 @@ class SpaceFabApp:
                     shipping_method=shipping_method,
                 )
                 q = kit["quote"]
-                line_print = round(
-                    max(0.5, float(q["material_usd"]) + float(q["machine_usd"]) - float(q.get("bundle_discount_usd", 0.0))),
-                    2,
-                )
+                line_print = round(float(q.get("item_price_usd") or q["subtotal_usd"]), 2)
                 line_vol = round(float(kit["volume_cm3"]) * l_qty, 2)
                 line_roy = round(float(kit.get("royalty_ada") or 0.0) * l_qty, 2)
                 d_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
@@ -383,7 +380,7 @@ class SpaceFabApp:
                     shipping_method=shipping_method,
                 )
                 q = single["quote"]
-                line_print = round(float(q["material_usd"]) + float(q["machine_usd"]), 2)
+                line_print = round(float(q.get("item_price_usd") or q["subtotal_usd"]), 2)
                 line_vol = round(float(single["volume_cm3"]) * l_qty, 2)
                 line_roy = round(float(single.get("royalty_ada") or 0.0) * l_qty, 2)
                 d_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
@@ -887,7 +884,9 @@ class SpaceFabApp:
         pm = float(printer.get("price_multiplier") or 1.0)
         ta_hours = int(printer.get("turnaround_hours") or 48)
         slash_mult = float(printer.get("slash_multiplier") or compute_slash_multiplier(pm, ta_hours))
-        adjusted_total = round(max(1.0, base_print_usd * pm) + BASE_HANDLING_USD + float(shipping_usd), 2)
+        designer_fee_usd = round(max(0.0, float(rplan["total_royalty_ada"])) * float(self.ada_usd), 2)
+        operator_work_usd = max(0.50, round(base_print_usd - designer_fee_usd, 2))
+        adjusted_total = round(max(0.50, operator_work_usd * pm) + designer_fee_usd + BASE_HANDLING_USD + float(shipping_usd), 2)
 
         if adjusted_total > printer["available_cap_usd"]:
             raise ValueError(
