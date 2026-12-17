@@ -2649,10 +2649,10 @@ details.verify-explainer summary::-webkit-details-marker { display: none; }
   box-shadow: var(--shadow-card);
 }
 .pdp-canvas-frame {
-  height: 520px;
+  height: 440px;
 }
 @media (max-width: 820px) {
-  .pdp-canvas-frame { height: 360px; }
+  .pdp-canvas-frame { height: 340px; }
 }
 
 .stage-float-top {
@@ -2705,13 +2705,14 @@ details.verify-explainer summary::-webkit-details-marker { display: none; }
 }
 
 .kit-thumbs-rail {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 9px;
-  overflow-x: auto;
-  padding-bottom: 4px;
+  max-height: 295px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .kit-thumb-tile {
-  flex: 0 0 108px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -3349,6 +3350,158 @@ details.pdp-cost-details summary:hover { color: var(--text); }
 }
 .co-ship-grid .ship-card .s-top { font-size: 0.78rem; color: #09090b; }
 .co-ship-grid .ship-card .s-eta { font-size: 0.69rem; color: #71717a; }
+
+.co-region-select {
+  background-color: #ffffff !important;
+  color: #09090b !important;
+  border: 1px solid #d4d4d8 !important;
+  font-size: 0.83rem !important;
+  font-weight: 600;
+}
+.co-region-select option {
+  background-color: #ffffff;
+  color: #09090b;
+}
+
+/* ==========================================================================
+   CLEAN VERIFICATION & QUALITY GUIDE (ZERO SLOPPINESS)
+   ========================================================================== */
+
+.verify-explainer-panel {
+  background: linear-gradient(180deg, rgba(20, 24, 36, 0.96), rgba(12, 15, 23, 0.98));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  padding: 20px 22px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48);
+}
+.ver-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.ver-panel-eyebrow {
+  font-size: 0.67rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #34d399;
+}
+.ver-panel-title {
+  margin: 4px 0 0;
+  font-size: 1.06rem;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+.ver-steps-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 820px) {
+  .ver-steps-row { grid-template-columns: 1fr; }
+}
+.ver-step-card {
+  background: rgba(7, 8, 12, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 15px 16px;
+}
+.ver-step-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 10px;
+}
+.ver-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+}
+.ver-num.blue { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+.ver-num.green { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.ver-step-card h4 {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  font-weight: 720;
+  color: #f8fafc;
+}
+.ver-step-card p {
+  margin: 0;
+  font-size: 0.79rem;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.ver-guarantee-bar {
+  margin-top: 14px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.09);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+.ver-guarantee-bar strong { color: #ffffff; }
+
+/* Upgraded Product Page Verification Checklist Track */
+.sv-checklist {
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.sv-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 13px;
+}
+.sv-step-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  margin-top: 1px;
+}
+.sv-step.pass .sv-step-icon { background: rgba(16, 185, 129, 0.22); color: #34d399; }
+.sv-step.pending .sv-step-icon { background: rgba(148, 163, 184, 0.14); color: #94a3b8; }
+.sv-step.fail .sv-step-icon { background: rgba(239, 68, 68, 0.24); color: #f87171; }
+.sv-step.pending {
+  border-color: var(--border);
+  background: rgba(7, 8, 12, 0.52);
+  color: var(--text-2);
+}
+.sv-empty-box {
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: rgba(7, 8, 12, 0.55);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  font-size: 0.81rem;
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 
 
 

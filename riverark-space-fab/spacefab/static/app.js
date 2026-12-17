@@ -49,6 +49,7 @@
     infillPct: 20,
     supports: false,
     shippingMethod: 'usps_ground',
+    buyerRegion: 'US',
     quantity: 1,
     selectedPrinterId: 'auto',
     cart: loadCartFromStorage(),
@@ -228,6 +229,27 @@
     var open = panel.style.display === 'none';
     panel.style.display = open ? 'block' : 'none';
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.getElementById('btnCloseVerifyInfo').addEventListener('click', function () {
+    document.getElementById('verifyExplainerPanel').style.display = 'none';
+    document.getElementById('btnToggleVerifyInfo').setAttribute('aria-expanded', 'false');
+  });
+
+  function syncBuyerRegion(val) {
+    state.buyerRegion = val || 'US';
+    var cSel = document.getElementById('cartRegionSelect');
+    var coSel = document.getElementById('checkoutRegionSelect');
+    if (cSel && cSel.value !== state.buyerRegion) cSel.value = state.buyerRegion;
+    if (coSel && coSel.value !== state.buyerRegion) coSel.value = state.buyerRegion;
+  }
+  document.getElementById('cartRegionSelect').addEventListener('change', function (e) {
+    syncBuyerRegion(e.target.value);
+    renderCartDrawer();
+  });
+  document.getElementById('checkoutRegionSelect').addEventListener('change', function (e) {
+    syncBuyerRegion(e.target.value);
+    renderPrinterSelector();
+    refreshShippingStepSummary();
   });
 
   document.querySelectorAll('#marketTypeSeg .type-seg-btn').forEach(function (btn) {
@@ -650,7 +672,7 @@
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
-            '<div class="product-price num">$' + q.total_usd.toFixed(2) + '<small>USD</small></div>' +
+            '<div class="product-price num">$' + q.subtotal_usd.toFixed(2) + '<small>+ ship</small></div>' +
             '<div class="product-actions">' +
               '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">3D Studio</button>' +
               '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
@@ -807,6 +829,8 @@
     });
 
     var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
+    var regSel = document.getElementById('cartRegionSelect');
+    var buyerRegion = (regSel && regSel.value) || state.buyerRegion || 'US';
     try {
       var q = await api('/api/cart/quote', {
         method: 'POST',
@@ -814,10 +838,21 @@
         body: JSON.stringify({
           cart_items: state.cart,
           shipping_method: shipMethod,
+          buyer_region: buyerRegion,
         }),
       });
       var cs = q.combined_shipping;
       var dr = q.dual_rail;
+
+      var splitEl = document.getElementById('cartSplitNotice');
+      if (splitEl) {
+        if (q.shipment_count && q.shipment_count > 1) {
+          splitEl.style.display = 'block';
+          splitEl.textContent = 'Auto-split across ' + q.shipment_count + ' bonded regional maker shipments for material & bond capacity coverage.';
+        } else {
+          splitEl.style.display = 'none';
+        }
+      }
 
       if (cs && cs.combined_savings_usd > 0) {
         savBanner.style.display = 'block';
@@ -833,12 +868,12 @@
         var pct = Math.min(100, Math.round((q.print_subtotal_usd / cs.free_ground_threshold_usd) * 100));
         document.getElementById('cartFreeShipFill').style.width = pct + '%';
         document.getElementById('cartFreeShipText').innerHTML = cs.free_ground_unlocked
-          ? '<strong>Free Standard Ground Shipping unlocked!</strong> ($75+ bundle threshold reached)'
+          ? '<strong>Free Standard Ground Shipping unlocked!</strong> ($' + cs.free_ground_threshold_usd + '+ threshold reached)'
           : 'Add <strong>$' + cs.free_ground_remaining_usd.toFixed(2) + '</strong> more for <strong>Free Standard Ground</strong> combined box shipping';
         document.getElementById('cartWeightLbl').textContent = cs.parcel_grams + 'g packed';
         document.getElementById('cartBoxTierLabel').textContent = 'Auto-Selected Box: ' + cs.box_label;
 
-        // Refresh shipping select labels with exact live prices
+        // Refresh shipping select labels with exact live regional prices
         var sel = document.getElementById('cartShipSelect');
         cs.options.forEach(function (opt) {
           var oEl = sel.querySelector('option[value="' + opt.id + '"]');
@@ -853,17 +888,26 @@
       var eligible = q.eligible_printers || [];
       if (matchLbl) {
         var reqList = (q.required_materials || []).join('/');
-        matchLbl.textContent = eligible.length
-          ? ('Auto-Match (' + eligible.length + ' ' + (reqList ? reqList + ' ' : '') + 'ready)')
-          : ('No node supports ' + (reqList || 'cart'));
+        if (q.shipment_count && q.shipment_count > 1) {
+          matchLbl.textContent = 'Auto-Split (' + q.shipment_count + ' regional nodes)';
+        } else {
+          matchLbl.textContent = eligible.length
+            ? ('Auto-Match (' + eligible.length + ' ' + (reqList ? reqList + ' ' : '') + 'ready)')
+            : ('No node supports ' + (reqList || 'cart'));
+        }
       }
       renderCartPrinterSelect(eligible);
 
+      var rp = q.royalty_plan || {};
+      var royNote = (rp.unique_designers > 1)
+        ? (' (' + rp.unique_designers + ' designers' + (rp.tx_chunk_count > 1 ? ', ' + rp.tx_chunk_count + ' tx chunks' : '') + ')')
+        : '';
+
       sumBox.innerHTML =
         '<div class="p-row"><span>Parts &amp; Kits (' + q.total_grams + 'g &middot; ' + q.total_hours + 'h)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
-        '<div class="p-row"><span>Single-Box Prep &amp; Packing</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
-        '<div class="p-row"><span>Combined Shipping</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
-        '<div class="p-row" style="color:#93c5fd"><span>On-Chain Designer Royalty (Operator-Paid)</span><span class="num">' + q.royalty_ada + ' ADA</span></div>' +
+        '<div class="p-row"><span>Prep &amp; Packing' + (q.shipment_count > 1 ? ' (' + q.shipment_count + ' boxes)' : ' (1 box)') + '</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
+        '<div class="p-row"><span>Shipping (' + escapeHtml(buyerRegion) + ')</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
+        '<div class="p-row" style="color:#93c5fd"><span>Designer Royalties (Operator-Paid)' + royNote + '</span><span class="num">' + q.royalty_ada + ' ADA</span></div>' +
         '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>' +
         '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Visa / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span>riverArk (+1%): $' + dr.riverark_total_usd.toFixed(2) + '</span></div>';
 
@@ -910,6 +954,7 @@
             };
           }),
           shipping_method: document.getElementById('cartShipSelect').value || 'usps_ground',
+          buyer_region: document.getElementById('cartRegionSelect').value || state.buyerRegion || 'US',
           machine_id: printerId,
           buyer_name: document.getElementById('cartBuyerName').value || document.getElementById('buyerName').value || 'Community Buyer',
           shipping_address: document.getElementById('cartShippingAddress').value || document.getElementById('shippingAddress').value || '',
@@ -920,6 +965,9 @@
       state.cart = [];
       saveCart();
       renderCartDrawer();
+      if (res.split_orders && res.split_orders.length > 1) {
+        toast('Cart auto-split into ' + res.split_orders.length + ' regional maker shipments. Completing Shipment 1 now.', 'ok');
+      }
       openCheckoutModal(res, false);
     } catch (e) {
       toast(e.message, 'err');
@@ -1173,7 +1221,7 @@
         '<div class="m-name">' + escapeHtml(item.name) + '</div>' +
         '<div class="m-dims num">' + subLine + '</div>' +
         '<div class="m-foot">' +
-          '<span class="m-price num">$' + item.quote.total_usd.toFixed(2) + '</span>' +
+          '<span class="m-price num">$' + item.quote.subtotal_usd.toFixed(2) + '</span>' +
           '<span class="m-grams num">' + item.quote.filament_grams + 'g &middot; ' + item.quote.print_hours + 'h</span>' +
         '</div>';
       card.addEventListener('click', function () {
@@ -1212,7 +1260,7 @@
     }
     var priceSubEl = document.getElementById('pdpPriceSub');
     if (priceSubEl) {
-      priceSubEl.textContent = q.material + ' · ' + q.filament_grams + 'g · ~' + q.print_hours + 'h print · Incl. ' + q.shipping_label;
+      priceSubEl.textContent = q.material + ' · ' + q.filament_grams + 'g · ~' + q.print_hours + 'h print · + shipping at checkout (Free $50+)';
     }
     updateSlicerSummary();
 
@@ -1258,7 +1306,7 @@
 
     var livePriceEl = document.getElementById('configLivePrice');
     if (livePriceEl) {
-      livePriceEl.innerHTML = '$' + q.total_usd.toFixed(2) + ' <small>USD</small>';
+      livePriceEl.innerHTML = '$' + q.subtotal_usd.toFixed(2) + ' <small>USD</small>';
     }
 
     if (ver.quarantined) {
@@ -1492,7 +1540,7 @@
       '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
-      (isKit ? 'Buy Kit - $' : 'Buy Now - $') + q.total_usd.toFixed(2) + ' USD';
+      (isKit ? 'Buy Kit - $' : 'Buy Now - $') + q.subtotal_usd.toFixed(2) + ' USD';
 
     renderPrinterSelector();
     refreshShippingStepSummary();
@@ -1506,31 +1554,42 @@
       var reviews = data.reviews || [];
       var tabCnt = document.getElementById('pdpReviewTabCount');
       if (tabCnt) tabCnt.textContent = String(reviews.length);
-      document.getElementById('svSummaryLine').textContent =
-        v.tier_label + ' (v' + v.revision_version + ') · ' +
-        v.operator_passed + ' operator bench pass(es) · ' +
-        v.buyer_reviews + ' verified buyer review(s)' +
-        (v.total_reviews ? ' · Avg Fit ' + v.avg_fit_score + '/5 (' + v.worked_pct + '% worked)' : '');
+
+      var summaryText = v.quarantined
+        ? 'Temporarily paused for CAD revision (v' + v.revision_version + ').'
+        : (v.tier === 'VERIFIED'
+          ? ('Verified Fit · ' + v.avg_fit_score + '/5 average across ' + v.buyer_reviews + ' verified customer deliveries (' + v.worked_pct + '% worked).')
+          : (v.tier === 'PRINT_TESTED'
+            ? ('Physically test-printed and verified by ' + v.operator_passed + ' certified maker(s). ' + v.buyer_reviews + ' customer review(s).')
+            : 'Watertight 3D geometry verified · Awaiting first physical print test.'));
+      document.getElementById('svSummaryLine').textContent = summaryText;
 
       var cl = document.getElementById('svChecklist');
       cl.innerHTML =
-        '<div class="sv-step pass"><strong>1. CAD Geometry Check</strong>Watertight manifold &amp; 220mm bed fit passed</div>' +
+        '<div class="sv-step pass">' +
+          '<span class="sv-step-icon">&#10003;</span>' +
+          '<div><strong>1. Watertight CAD Passed</strong>0 open edges &amp; build-plate fit verified</div>' +
+        '</div>' +
         '<div class="sv-step ' + (v.quarantined ? 'fail' : (v.operator_passed >= 1 ? 'pass' : 'pending')) + '">' +
-          '<strong>2. Operator Bench Test</strong>' +
-          (v.quarantined ? 'Quarantined - awaiting v2 fix' : (v.operator_passed >= 1 ? v.operator_passed + ' physical test-print(s) passed' : 'Open - ' + v.first_print_bounty_ada + ' ADA First-Print Bounty')) +
+          '<span class="sv-step-icon">' + (v.quarantined ? '!' : (v.operator_passed >= 1 ? '&#10003;' : '2')) + '</span>' +
+          '<div><strong>2. Physical Bench Test</strong>' +
+            (v.quarantined ? 'Paused for v2 CAD revision' : (v.operator_passed >= 1 ? v.operator_passed + ' certified maker bench test(s) passed' : 'Pending first certified maker bench test')) +
+          '</div>' +
         '</div>' +
         '<div class="sv-step ' + (v.tier === 'VERIFIED' ? 'pass' : 'pending') + '">' +
-          '<strong>3. Verified Buyer Reviews</strong>' +
-          (v.tier === 'VERIFIED' ? v.buyer_reviews + ' deliveries (' + v.avg_fit_score + '★ fit)' : v.buyer_reviews + ' / 3 verified deliveries needed') +
+          '<span class="sv-step-icon">' + (v.tier === 'VERIFIED' ? '&#10003;' : '3') + '</span>' +
+          '<div><strong>3. Community Fit Verified</strong>' +
+            (v.tier === 'VERIFIED' ? v.buyer_reviews + ' deliveries (' + v.avg_fit_score + '/5 fit)' : v.buyer_reviews + ' of 3 verified customer reviews') +
+          '</div>' +
         '</div>';
 
       var extra = document.getElementById('svExtraNotes');
       var lines = [];
       if (item.hardware_needed && item.hardware_needed.length) {
-        lines.push('<strong>Off-the-shelf hardware needed:</strong> ' + escapeHtml(item.hardware_needed.join(', ')));
+        lines.push('<strong>Additional hardware needed:</strong> ' + escapeHtml(item.hardware_needed.join(', ')));
       }
       if (item.print_notes) {
-        lines.push('<strong>Operator print notes:</strong> ' + escapeHtml(item.print_notes));
+        lines.push('<strong>Recommended print notes:</strong> ' + escapeHtml(item.print_notes));
       }
       if (lines.length) {
         extra.style.display = 'block';
@@ -1541,7 +1600,11 @@
 
       var rWrap = document.getElementById('svReviewsList');
       if (!reviews.length) {
-        rWrap.innerHTML = '<div style="font-size:0.78rem;color:var(--text-3)">No customer reviews yet. Backed by our 0%-fee Free Replacement Guarantee.</div>';
+        rWrap.innerHTML =
+          '<div class="sv-empty-box">' +
+            '<span>No customer reviews for this design yet. Reviews unlock automatically on your tracking page after delivery.</span>' +
+            '<span class="badge green">Free Replacement Guarantee</span>' +
+          '</div>';
       } else {
         rWrap.innerHTML = reviews.slice(0, 5).map(function (r) {
           return (
@@ -2324,6 +2387,7 @@
         infill_pct: state.infillPct,
         supports: state.supports,
         shipping_method: state.shippingMethod,
+        buyer_region: document.getElementById('checkoutRegionSelect').value || state.buyerRegion || 'US',
         quantity: state.quantity,
         machine_id: state.selectedPrinterId || 'auto',
         buyer_name: document.getElementById('buyerName').value || 'Community Buyer',

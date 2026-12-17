@@ -214,6 +214,9 @@ class SpaceFabDB:
                     "dispute_kind": "TEXT NOT NULL DEFAULT ''",
                     "dispute_reason": "TEXT NOT NULL DEFAULT ''",
                     "dispute_evidence": "TEXT NOT NULL DEFAULT ''",
+                    "buyer_region": "TEXT NOT NULL DEFAULT 'US'",
+                    "royalty_splits_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "royalty_tx_chunks_json": "TEXT NOT NULL DEFAULT '[]'",
                 },
             )
 
@@ -261,6 +264,38 @@ class SpaceFabDB:
                     "Active",
                     "Prusa MK4S",
                     json.dumps(["PLA", "PETG", "TPU"]),
+                    now,
+                ),
+                (
+                    "ADOSIA-EU-01",
+                    "Berlin Bambu Lab X1C Studio",
+                    "EU-CENTRAL",
+                    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "000643b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4",
+                    900 * LOVELACE_PER_ADA,
+                    38,
+                    0,
+                    38,
+                    "Active",
+                    "Bambu Lab X1C",
+                    json.dumps(["PLA", "PETG", "ABS", "ASA", "TPU"]),
+                    now,
+                ),
+                (
+                    "ADOSIA-UK-01",
+                    "London Bambu Lab P1S Node",
+                    "UK",
+                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                    "000643b0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4",
+                    700 * LOVELACE_PER_ADA,
+                    24,
+                    0,
+                    24,
+                    "Active",
+                    "Bambu Lab P1S",
+                    json.dumps(["PLA", "PETG", "ABS", "ASA", "TPU"]),
                     now,
                 ),
             ]
@@ -494,9 +529,11 @@ class SpaceFabDB:
         self,
         required_materials: List[str],
         min_cap_usd: float = 0.0,
+        buyer_region: str = "",
     ) -> List[Dict[str, Any]]:
-        """Return Active printers that support ALL required materials and have sufficient ADA bond cap."""
+        """Return Active printers supporting ALL required materials and cap, prioritizing local buyer region."""
         req_set = {str(m).strip().upper() for m in required_materials if str(m).strip()}
+        reg_prefix = str(buyer_region or "").strip().upper().split("-")[0]
         eligible: List[Dict[str, Any]] = []
         for p in self.list_printers():
             if p["status"] != "Active":
@@ -507,6 +544,26 @@ class SpaceFabDB:
             if req_set and not req_set.issubset(p_mats):
                 continue
             eligible.append(p)
+
+        def _region_rank(printer: Dict[str, Any]) -> int:
+            if not reg_prefix or reg_prefix == "ANY":
+                return 0
+            p_reg = str(printer.get("region_code") or "").strip().upper()
+            p_pref = p_reg.split("-")[0]
+            if p_pref == reg_prefix:
+                return 0
+            # EU and UK are cross-border neighbors if exact region unavailable
+            if {p_pref, reg_prefix} <= {"EU", "UK"}:
+                return 1
+            return 2
+
+        eligible.sort(
+            key=lambda p: (
+                _region_rank(p),
+                -int(p.get("jobs_completed") or 0),
+                -float(p.get("bond_ada") or 0.0),
+            )
+        )
         return eligible
 
     def topup_royalty_wallet(self, machine_id: str, added_ada: float) -> Dict[str, Any]:
@@ -577,6 +634,9 @@ class SpaceFabDB:
         row_data.setdefault("designer_pkh", "")
         row_data.setdefault("royalty_ada", 0.0)
         row_data.setdefault("oracle_fee_ada", 0.5)
+        row_data.setdefault("buyer_region", "US")
+        row_data.setdefault("royalty_splits_json", "[]")
+        row_data.setdefault("royalty_tx_chunks_json", "[]")
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -585,27 +645,29 @@ class SpaceFabDB:
                     layer_height, infill_pct, supports, quantity,
                     total_usd, shipping_method, shipping_usd,
                     filament_grams, print_hours, machine_id,
-                    buyer_name, shipping_address, shipping_zip,
+                    buyer_name, shipping_address, shipping_zip, buyer_region,
                     trade_no, invoice_ref, bolt11,
                     provider_invoice_id, quote_expiration, quote_expires_at,
                     sandbox, payment_status, fulfillment_status,
                     ship_deadline_at, created_at,
                     payment_rail, stripe_payment_intent_id,
                     designer_handle, designer_address, designer_pkh,
-                    royalty_ada, oracle_fee_ada
+                    royalty_ada, oracle_fee_ada,
+                    royalty_splits_json, royalty_tx_chunks_json
                 ) VALUES (
                     :order_id, :model_id, :model_name, :item_type, :parts_json, :material, :color,
                     :layer_height, :infill_pct, :supports, :quantity,
                     :total_usd, :shipping_method, :shipping_usd,
                     :filament_grams, :print_hours, :machine_id,
-                    :buyer_name, :shipping_address, :shipping_zip,
+                    :buyer_name, :shipping_address, :shipping_zip, :buyer_region,
                     :trade_no, :invoice_ref, :bolt11,
                     :provider_invoice_id, :quote_expiration, :quote_expires_at,
                     :sandbox, :payment_status, :fulfillment_status,
                     :ship_deadline_at, :created_at,
                     :payment_rail, :stripe_payment_intent_id,
                     :designer_handle, :designer_address, :designer_pkh,
-                    :royalty_ada, :oracle_fee_ada
+                    :royalty_ada, :oracle_fee_ada,
+                    :royalty_splits_json, :royalty_tx_chunks_json
                 )
                 """,
                 row_data,
@@ -955,32 +1017,69 @@ class SpaceFabDB:
             return out
 
     def list_designer_earnings(self) -> List[Dict[str, Any]]:
-        """Aggregate verified Cardano ADA royalties earned by designers from shipped orders."""
+        """Aggregate verified Cardano ADA royalties earned by designers from shipped orders (including multi-designer carts)."""
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT designer_handle, designer_address,
-                       COUNT(*) AS shipped_orders,
-                       COALESCE(SUM(quantity), 0) AS total_units,
-                       COALESCE(SUM(royalty_ada), 0.0) AS total_royalty_ada,
-                       COALESCE(SUM(oracle_fee_ada), 0.0) AS total_oracle_ada
+                SELECT designer_handle, designer_address, quantity, royalty_ada, oracle_fee_ada, royalty_splits_json
                 FROM orders
                 WHERE fulfillment_status = 'shipped'
-                GROUP BY designer_handle, designer_address
-                ORDER BY total_royalty_ada DESC
                 """
             ).fetchall()
-            return [
-                {
-                    "designer_handle": r["designer_handle"] or "RiverArk Official",
-                    "designer_address": r["designer_address"] or "",
-                    "shipped_orders": int(r["shipped_orders"]),
-                    "total_units": int(r["total_units"]),
-                    "total_royalty_ada": round(float(r["total_royalty_ada"]), 2),
-                    "total_oracle_ada": round(float(r["total_oracle_ada"]), 2),
-                }
-                for r in rows
-            ]
+
+        agg: Dict[tuple, Dict[str, Any]] = {}
+        for r in rows:
+            splits = []
+            raw_sp = r["royalty_splits_json"] or ""
+            if raw_sp and raw_sp != "[]":
+                try:
+                    parsed = json.loads(raw_sp)
+                    if isinstance(parsed, list) and parsed:
+                        splits = parsed
+                except Exception:
+                    splits = []
+            if splits:
+                for sp in splits:
+                    h = str(sp.get("designer_handle") or "RiverArk Official")
+                    addr = str(sp.get("designer_address") or "")
+                    k = (h, addr)
+                    e = agg.setdefault(
+                        k,
+                        {
+                            "designer_handle": h,
+                            "designer_address": addr,
+                            "shipped_orders": 0,
+                            "total_units": 0,
+                            "total_royalty_ada": 0.0,
+                            "total_oracle_ada": 0.0,
+                        },
+                    )
+                    e["shipped_orders"] += 1
+                    e["total_units"] += int(sp.get("units") or 1)
+                    e["total_royalty_ada"] = round(e["total_royalty_ada"] + float(sp.get("royalty_ada") or 0.0), 2)
+            else:
+                h = str(r["designer_handle"] or "RiverArk Official")
+                addr = str(r["designer_address"] or "")
+                k = (h, addr)
+                e = agg.setdefault(
+                    k,
+                    {
+                        "designer_handle": h,
+                        "designer_address": addr,
+                        "shipped_orders": 0,
+                        "total_units": 0,
+                        "total_royalty_ada": 0.0,
+                        "total_oracle_ada": 0.0,
+                    },
+                )
+                e["shipped_orders"] += 1
+                e["total_units"] += int(r["quantity"] or 1)
+                e["total_royalty_ada"] = round(e["total_royalty_ada"] + float(r["royalty_ada"] or 0.0), 2)
+                e["total_oracle_ada"] = round(e["total_oracle_ada"] + float(r["oracle_fee_ada"] or 0.0), 2)
+
+        out = list(agg.values())
+        out.sort(key=lambda x: -float(x["total_royalty_ada"]))
+        return out
 
     # ------------------------------------------------------------------
     # Design Verification Tiers, Dual Reviews & Bond-Safe Defect Handling

@@ -218,7 +218,7 @@ class TestSTLCatalog(unittest.TestCase):
             self.assertEqual(uploaded.triangles, 12)
             self.assertAlmostEqual(uploaded.volume_cm3, 8.0, places=2)
             q = uploaded.quote("PETG", quantity=2)
-            self.assertGreater(q["total_usd"], 10.0)
+            self.assertGreater(q["total_usd"], 5.0)
 
 
 class TestBondCapLogic(unittest.TestCase):
@@ -1087,6 +1087,48 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         )
         self.assertEqual(code, 201)
         self.assertEqual(asa_ok["order"]["machine_id"], "ADOSIA-PRINTER-02")
+
+        # 13. European Regional Routing (EU buyer routes automatically to Berlin EU-CENTRAL node!)
+        code, eu_ord = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": kit_id,
+                "material": "ASA",
+                "machine_id": "auto",
+                "buyer_region": "EU",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(eu_ord["order"]["machine_id"], "ADOSIA-EU-01")
+        self.assertEqual(eu_ord["order"]["buyer_region"], "EU")
+
+        # 14. Cardano 16 KB Tx Chunking & >= 1.2 ADA Min-UTxO Edge Case (100 items across 55 unique designers)
+        from spacefab.server import MAX_ROYALTY_OUTPUTS_PER_TX, MIN_ROYALTY_UTXO_ADA, build_cardano_royalty_plan
+
+        hundred_lines = []
+        for i in range(100):
+            d_idx = i % 55
+            hundred_lines.append(
+                {
+                    "designer_pkh": f"{d_idx:056x}",
+                    "designer_handle": f"@designer_{d_idx}",
+                    "designer_address": f"addr1qdesigner{d_idx:040d}",
+                    "royalty_ada": 0.50 if d_idx < 10 else 1.50,
+                    "units": 1,
+                }
+            )
+        plan = build_cardano_royalty_plan(hundred_lines)
+        self.assertEqual(plan["unique_designers"], 55)
+        self.assertEqual(plan["tx_chunk_count"], 3)
+        for sp in plan["splits"]:
+            self.assertGreaterEqual(sp["royalty_ada"], MIN_ROYALTY_UTXO_ADA)
+        for ch in plan["chunks"]:
+            self.assertLessEqual(ch["output_count"], MAX_ROYALTY_OUTPUTS_PER_TX)
+            self.assertTrue(ch["within_16kb_limit"])
+        self.assertTrue(plan["chunks"][0]["includes_bond_cip68_update"])
+        self.assertFalse(plan["chunks"][1]["includes_bond_cip68_update"])
 
 
 if __name__ == "__main__":

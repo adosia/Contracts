@@ -46,9 +46,84 @@ from .stripe_client import (
 
 DEFAULT_ORACLE_FEE_ADA = 0.50
 DEFAULT_ORACLE_FEE_PKH = DEFAULT_RA_DESIGNER_PKH
+MIN_ROYALTY_UTXO_ADA = 1.20
+MAX_ROYALTY_OUTPUTS_PER_TX = 20
 
 STATIC_DIR = Path(__file__).parent / "static"
 SHIP_DEADLINE_SECONDS = 72 * 3600  # 72 hours to hand off to carrier
+
+
+def build_cardano_royalty_plan(line_royalties: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregate per-item designer royalties by designer_pkh and chunk into <=20-output Cardano txs.
+
+    Prevents Cardano 16 KB maxTxSize overflows on large multi-designer carts and enforces
+    the ledger min-UTxO floor (>= 1.2 ADA per on-chain designer payout output).
+    """
+    agg: Dict[str, Dict[str, Any]] = {}
+    for entry in line_royalties:
+        raw_ada = round(max(0.0, float(entry.get("royalty_ada") or 0.0)), 2)
+        if raw_ada <= 0.0:
+            continue
+        pkh = str(entry.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH).strip()
+        handle = str(entry.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE).strip()
+        addr = str(entry.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR).strip()
+        units = max(1, int(entry.get("units") or 1))
+        cur = agg.get(pkh)
+        if not cur:
+            agg[pkh] = {
+                "designer_pkh": pkh,
+                "designer_handle": handle,
+                "designer_address": addr,
+                "units": units,
+                "raw_royalty_ada": raw_ada,
+            }
+        else:
+            cur["units"] += units
+            cur["raw_royalty_ada"] = round(cur["raw_royalty_ada"] + raw_ada, 2)
+
+    splits: List[Dict[str, Any]] = []
+    for sp in sorted(agg.values(), key=lambda x: -float(x["raw_royalty_ada"])):
+        raw_ada = float(sp["raw_royalty_ada"])
+        payout_ada = round(max(MIN_ROYALTY_UTXO_ADA, raw_ada), 2)
+        splits.append(
+            {
+                "designer_pkh": sp["designer_pkh"],
+                "designer_handle": sp["designer_handle"],
+                "designer_address": sp["designer_address"],
+                "units": sp["units"],
+                "raw_royalty_ada": raw_ada,
+                "royalty_ada": payout_ada,
+                "min_utxo_floored": payout_ada > raw_ada,
+            }
+        )
+
+    chunks: List[Dict[str, Any]] = []
+    for idx in range(0, len(splits), MAX_ROYALTY_OUTPUTS_PER_TX):
+        batch = splits[idx : idx + MAX_ROYALTY_OUTPUTS_PER_TX]
+        chunk_num = len(chunks) + 1
+        # Conservative Cardano CBOR size estimate: ~2.8 KB base Plutus V3 bond tx + ~140 B per output
+        base_bytes = 2850 if chunk_num == 1 else 620
+        est_bytes = base_bytes + len(batch) * 145
+        chunks.append(
+            {
+                "chunk_index": chunk_num,
+                "includes_bond_cip68_update": chunk_num == 1,
+                "output_count": len(batch),
+                "total_ada": round(sum(float(x["royalty_ada"]) for x in batch), 2),
+                "estimated_tx_bytes": est_bytes,
+                "within_16kb_limit": est_bytes <= 16384,
+                "designers": [x["designer_handle"] for x in batch],
+            }
+        )
+
+    total_ada = round(sum(float(x["royalty_ada"]) for x in splits), 2)
+    return {
+        "splits": splits,
+        "chunks": chunks,
+        "unique_designers": len(splits),
+        "tx_chunk_count": max(1, len(chunks)),
+        "total_royalty_ada": total_ada,
+    }
 
 
 class SpaceFabApp:
@@ -84,6 +159,7 @@ class SpaceFabApp:
         buyer_name = str(payload.get("buyer_name") or "Community Buyer").strip()
         shipping_address = str(payload.get("shipping_address") or "").strip()
         shipping_zip = str(payload.get("shipping_zip") or "").strip()
+        buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
 
         raw_cart = payload.get("cart_items")
         if isinstance(raw_cart, list) and len(raw_cart) > 0:
@@ -94,6 +170,7 @@ class SpaceFabApp:
                 buyer_name=buyer_name,
                 shipping_address=shipping_address,
                 shipping_zip=shipping_zip,
+                buyer_region=buyer_region,
             )
 
         item_type = str(payload.get("item_type") or ("kit" if payload.get("kit_id") else "single")).strip().lower()
@@ -184,6 +261,21 @@ class SpaceFabApp:
                 f"({material} is disabled for heat/durability safety)."
             )
 
+        # Re-quote shipping for the buyer's region (US / EU / UK / CA)
+        reg_ship = get_shipping_price(shipping_method, float(quote["filament_grams"]), region=buyer_region)
+        reg_total = round(float(quote["subtotal_usd"]) + float(reg_ship["price_usd"]), 2)
+        royalty_plan = build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": designer_pkh,
+                    "designer_handle": designer_handle,
+                    "designer_address": designer_address,
+                    "royalty_ada": royalty_ada,
+                    "units": quantity,
+                }
+            ]
+        )
+
         return self._finalize_order(
             item_type=item_type,
             item_id=item_id,
@@ -195,52 +287,36 @@ class SpaceFabApp:
             infill_pct=infill_pct,
             supports=supports,
             quantity=quantity,
-            total_usd=float(quote["total_usd"]),
-            shipping_method=str(quote["shipping_method"]),
-            shipping_usd=float(quote["shipping_usd"]),
+            total_usd=reg_total,
+            shipping_method=str(reg_ship["id"]),
+            shipping_usd=float(reg_ship["price_usd"]),
             filament_grams=float(quote["filament_grams"]),
             print_hours=float(quote["print_hours"]),
             invoice_items=[
                 {
                     "description": f"Adosia {'Kit' if item_type == 'kit' else '3D Print'}: {item_name} ({material} {layer_height}mm x{quantity})",
-                    "amount": float(quote["total_usd"]),
+                    "amount": reg_total,
                 }
             ],
             machine_id=machine_id,
             buyer_name=buyer_name,
             shipping_address=shipping_address,
             shipping_zip=shipping_zip,
+            buyer_region=buyer_region,
             designer_handle=designer_handle,
             designer_address=designer_address,
             designer_pkh=designer_pkh,
-            royalty_ada=royalty_ada,
+            royalty_ada=royalty_plan["total_royalty_ada"],
+            royalty_plan=royalty_plan,
         )
 
-    def quote_cart(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Compute exact backend combined-box shipping, savings, dual-rail pricing, and bond-cap printer matches."""
-        raw_cart = payload.get("cart_items") or []
-        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
-        if not isinstance(raw_cart, list) or not raw_cart:
-            return {
-                "items": [],
-                "print_subtotal_usd": 0.0,
-                "handling_usd": 0.0,
-                "shipping_usd": 0.0,
-                "total_usd": 0.0,
-                "royalty_ada": 0.0,
-                "combined_shipping": None,
-                "dual_rail": compute_dual_rail_pricing(0.50),
-                "eligible_printers": [p for p in self.db.list_printers() if p["status"] == "Active"],
-            }
-
-        priced_lines: List[Dict[str, Any]] = []
-        ship_lines: List[Dict[str, Any]] = []
-        total_print_usd = 0.0
-        total_grams = 0.0
-        total_hours = 0.0
-        total_vol = 0.0
-        total_royalty_ada = 0.0
-
+    def _price_cart_lines(
+        self,
+        raw_cart: list,
+        shipping_method: str,
+        buyer_region: str = "US",
+    ) -> List[Dict[str, Any]]:
+        priced: List[Dict[str, Any]] = []
         for line in raw_cart:
             l_type = str(line.get("item_type") or ("kit" if line.get("kit_id") else "single")).lower()
             l_mat = str(line.get("material") or "PETG").upper()
@@ -268,9 +344,23 @@ class SpaceFabApp:
                 )
                 line_vol = round(float(kit["volume_cm3"]) * l_qty, 2)
                 line_roy = round(float(kit.get("royalty_ada") or 0.0) * l_qty, 2)
+                d_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+                d_addr = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+                d_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(d_addr))
                 name = kit["name"]
                 thumb_url = kit.get("thumb_url", "")
                 part_count = kit["part_count"]
+                parts_expanded = [
+                    {
+                        "part_id": p["part_id"],
+                        "name": f"{p['name']} [{l_mat}/{l_col}]",
+                        "filename": p["filename"],
+                        "kit_id": kit["kit_id"],
+                        "quantity": int(p["quantity"]) * l_qty,
+                        "role": p.get("role", ""),
+                    }
+                    for p in kit["parts"]
+                ]
             else:
                 mid = str(line.get("model_id") or "").strip()
                 single = self.catalog.get_single_item(
@@ -286,19 +376,24 @@ class SpaceFabApp:
                 line_print = round(float(q["material_usd"]) + float(q["machine_usd"]), 2)
                 line_vol = round(float(single["volume_cm3"]) * l_qty, 2)
                 line_roy = round(float(single.get("royalty_ada") or 0.0) * l_qty, 2)
+                d_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+                d_addr = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+                d_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(d_addr))
                 name = str(single["name"])
                 thumb_url = str(single.get("thumb_url") or "")
                 part_count = 1
+                parts_expanded = [
+                    {
+                        "part_id": str(single["model_id"]),
+                        "name": f"{name} [{l_mat}/{l_col}]",
+                        "filename": str(single["filename"]),
+                        "model_id": str(single["model_id"]),
+                        "quantity": l_qty,
+                        "role": "Single printable part",
+                    }
+                ]
 
-            g = float(q["filament_grams"])
-            h = float(q["print_hours"])
-            total_print_usd += line_print
-            total_grams += g
-            total_hours += h
-            total_vol += line_vol
-            total_royalty_ada += line_roy
-            ship_lines.append({"grams": g, "volume_cm3": line_vol, "quantity": l_qty})
-            priced_lines.append(
+            priced.append(
                 {
                     "item_type": l_type,
                     "model_id": line.get("kit_id") if l_type == "kit" else line.get("model_id"),
@@ -307,39 +402,195 @@ class SpaceFabApp:
                     "color": l_col,
                     "layer_height": l_lh,
                     "infill_pct": l_inf,
+                    "supports": l_sup,
                     "quantity": l_qty,
                     "part_count": part_count,
                     "line_print_usd": line_print,
-                    "grams": round(g, 1),
-                    "hours": round(h, 2),
+                    "grams": round(float(q["filament_grams"]), 1),
+                    "hours": round(float(q["print_hours"]), 2),
+                    "volume_cm3": line_vol,
                     "royalty_ada": line_roy,
+                    "designer_handle": d_handle,
+                    "designer_address": d_addr,
+                    "designer_pkh": d_pkh,
                     "thumb_url": thumb_url,
+                    "parts_expanded": parts_expanded,
                 }
             )
+        return priced
+
+    def _plan_cart_shipments(
+        self,
+        priced_lines: List[Dict[str, Any]],
+        shipping_method: str,
+        buyer_region: str = "US",
+        preferred_machine_id: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Partition cart items into the minimum number of bonded operator sub-orders.
+
+        Uses 1 combined box whenever a single regional/material-compatible printer has
+        enough bond cap, and automatically splits large or mixed-material carts across
+        multiple bonded printers so 100-item orders never hit single-node caps.
+        """
+        if not priced_lines:
+            return []
+
+        all_mats = sorted({str(x["material"]).upper() for x in priced_lines})
+        total_print = round(sum(float(x["line_print_usd"]) for x in priced_lines), 2)
+        ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in priced_lines]
+        combined = quote_combined_cart_shipping(ship_lines, shipping_method=shipping_method, print_subtotal_usd=total_print, region=buyer_region)
+        grand_total = round(total_print + BASE_HANDLING_USD + float(combined["selected"]["price_usd"]), 2)
+
+        pref = (preferred_machine_id or "").strip().upper()
+        if pref and pref != "AUTO":
+            p = self.db.get_printer(pref)
+            if p:
+                return [{"printer": p, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+
+        single_eligible = self.db.filter_eligible_printers(all_mats, min_cap_usd=grand_total, buyer_region=buyer_region)
+        if single_eligible:
+            return [{"printer": single_eligible[0], "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+
+        # Greedy multi-operator split: assign each line to an active printer with matching material & remaining bond cap
+        pool = self.db.filter_eligible_printers([], min_cap_usd=0.0, buyer_region=buyer_region)
+        remaining_cap: Dict[str, float] = {p["machine_id"]: float(p["available_cap_usd"]) for p in pool}
+        buckets: Dict[str, Dict[str, Any]] = {}
+        bucket_order: List[str] = []
+
+        for line in sorted(priced_lines, key=lambda x: -float(x["line_print_usd"])):
+            mat = str(line["material"]).upper()
+            needed = float(line["line_print_usd"]) + BASE_HANDLING_USD + 6.0
+            chosen = None
+            # Prefer an operator already in this cart to maximize combined-box shipping
+            for mid in bucket_order:
+                p = buckets[mid]["printer"]
+                if mat in set(p.get("supported_materials") or []) and remaining_cap.get(mid, 0.0) >= float(line["line_print_usd"]):
+                    chosen = p
+                    break
+            if not chosen:
+                for p in pool:
+                    if mat in set(p.get("supported_materials") or []) and remaining_cap.get(p["machine_id"], 0.0) >= needed:
+                        chosen = p
+                        break
+            if not chosen:
+                for p in pool:
+                    if mat in set(p.get("supported_materials") or []) and remaining_cap.get(p["machine_id"], 0.0) >= float(line["line_print_usd"]):
+                        chosen = p
+                        break
+            if not chosen:
+                raise ValueError(
+                    f"Unable to place {line['name']} ({mat}, ${line['line_print_usd']:.2f}) - "
+                    "no active bonded printer has matching material & remaining bond capacity."
+                )
+            mid = chosen["machine_id"]
+            if mid not in buckets:
+                buckets[mid] = {"printer": chosen, "lines": []}
+                bucket_order.append(mid)
+            buckets[mid]["lines"].append(line)
+            remaining_cap[mid] = round(max(0.0, remaining_cap[mid] - float(line["line_print_usd"])), 2)
+
+        groups: List[Dict[str, Any]] = []
+        for mid in bucket_order:
+            glines = buckets[mid]["lines"]
+            g_print = round(sum(float(x["line_print_usd"]) for x in glines), 2)
+            g_ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in glines]
+            g_comb = quote_combined_cart_shipping(g_ship_lines, shipping_method=shipping_method, print_subtotal_usd=g_print, region=buyer_region)
+            g_total = round(g_print + BASE_HANDLING_USD + float(g_comb["selected"]["price_usd"]), 2)
+            groups.append({"printer": buckets[mid]["printer"], "lines": glines, "combined_shipping": g_comb, "total_usd": g_total})
+        return groups
+
+    def quote_cart(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Compute exact backend combined-box shipping, regional routing, multi-operator split & Cardano royalty chunks."""
+        raw_cart = payload.get("cart_items") or []
+        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
+        buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
+        if not isinstance(raw_cart, list) or not raw_cart:
+            return {
+                "items": [],
+                "print_subtotal_usd": 0.0,
+                "handling_usd": 0.0,
+                "shipping_usd": 0.0,
+                "total_usd": 0.0,
+                "royalty_ada": 0.0,
+                "combined_shipping": None,
+                "dual_rail": compute_dual_rail_pricing(0.50),
+                "eligible_printers": self.db.filter_eligible_printers([], min_cap_usd=0.0, buyer_region=buyer_region),
+                "shipment_count": 0,
+                "royalty_plan": build_cardano_royalty_plan([]),
+            }
+
+        priced_lines = self._price_cart_lines(raw_cart, shipping_method=shipping_method, buyer_region=buyer_region)
+        ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in priced_lines]
+        total_print_usd = round(sum(float(x["line_print_usd"]) for x in priced_lines), 2)
+        total_grams = round(sum(float(x["grams"]) for x in priced_lines), 1)
+        total_hours = round(sum(float(x["hours"]) for x in priced_lines), 2)
+        total_vol = round(sum(float(x["volume_cm3"]) for x in priced_lines), 1)
+
+        royalty_plan = build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": x["designer_pkh"],
+                    "designer_handle": x["designer_handle"],
+                    "designer_address": x["designer_address"],
+                    "royalty_ada": x["royalty_ada"],
+                    "units": x["quantity"],
+                }
+                for x in priced_lines
+            ]
+        )
 
         combined = quote_combined_cart_shipping(
             line_items=ship_lines,
             shipping_method=shipping_method,
-            print_subtotal_usd=round(total_print_usd, 2),
+            print_subtotal_usd=total_print_usd,
+            region=buyer_region,
         )
         ship_usd = float(combined["selected"]["price_usd"])
         grand_total = round(total_print_usd + BASE_HANDLING_USD + ship_usd, 2)
         cart_materials = sorted({str(line["material"]).upper() for line in priced_lines})
-        eligible = self.db.filter_eligible_printers(cart_materials, min_cap_usd=grand_total)
+        eligible = self.db.filter_eligible_printers(cart_materials, min_cap_usd=grand_total, buyer_region=buyer_region)
+
+        shipment_plan: List[Dict[str, Any]] = []
+        try:
+            groups = self._plan_cart_shipments(priced_lines, shipping_method=shipping_method, buyer_region=buyer_region)
+            if len(groups) > 1:
+                ship_usd = round(sum(float(g["combined_shipping"]["selected"]["price_usd"]) for g in groups), 2)
+                handling_total = round(BASE_HANDLING_USD * len(groups), 2)
+                grand_total = round(total_print_usd + handling_total + ship_usd, 2)
+            else:
+                handling_total = BASE_HANDLING_USD
+            for g in groups:
+                shipment_plan.append(
+                    {
+                        "machine_id": g["printer"]["machine_id"],
+                        "display_name": g["printer"]["display_name"],
+                        "region_code": g["printer"]["region_code"],
+                        "item_count": len(g["lines"]),
+                        "total_usd": g["total_usd"],
+                    }
+                )
+        except ValueError:
+            handling_total = BASE_HANDLING_USD
+
+        public_items = [{k: v for k, v in x.items() if k != "parts_expanded"} for x in priced_lines]
         return {
-            "items": priced_lines,
-            "print_subtotal_usd": round(total_print_usd, 2),
-            "handling_usd": BASE_HANDLING_USD,
+            "items": public_items,
+            "print_subtotal_usd": total_print_usd,
+            "handling_usd": handling_total,
             "shipping_usd": ship_usd,
             "total_usd": grand_total,
-            "total_grams": round(total_grams, 1),
-            "total_hours": round(total_hours, 2),
-            "total_volume_cm3": round(total_vol, 1),
-            "royalty_ada": round(total_royalty_ada, 2),
+            "total_grams": total_grams,
+            "total_hours": total_hours,
+            "total_volume_cm3": total_vol,
+            "royalty_ada": royalty_plan["total_royalty_ada"],
+            "royalty_plan": royalty_plan,
             "required_materials": cart_materials,
+            "buyer_region": buyer_region,
             "combined_shipping": combined,
             "dual_rail": compute_dual_rail_pricing(grand_total),
             "eligible_printers": eligible,
+            "shipment_count": max(1, len(shipment_plan)),
+            "shipment_plan": shipment_plan,
         }
 
     def _create_cart_order(
@@ -350,134 +601,88 @@ class SpaceFabApp:
         buyer_name: str,
         shipping_address: str,
         shipping_zip: str,
+        buyer_region: str = "US",
     ) -> Dict[str, Any]:
-        """Create a unified multi-item Procurement Cart order with combined single-box shipping."""
-        parts_list = []
-        total_grams = 0.0
-        total_hours = 0.0
-        total_print_usd = 0.0
-        total_qty = 0
-        line_names = []
-        cart_materials_set = set()
-        first_mat = "PETG"
-        first_color = "signal"
-        first_lh = "0.20"
-        first_infill = 20
-        any_supports = False
-
-        for idx, line in enumerate(cart_items):
-            l_type = str(line.get("item_type") or ("kit" if line.get("kit_id") else "single")).lower()
-            l_mat = str(line.get("material") or "PETG").upper()
-            cart_materials_set.add(l_mat)
-            l_col = str(line.get("color") or "signal").lower()
-            l_lh = str(line.get("layer_height") or "0.20")
-            l_inf = max(10, min(100, int(line.get("infill_pct") or 20)))
-            l_sup = bool(line.get("supports", False))
-            l_qty = max(1, int(line.get("quantity") or 1))
-            if idx == 0:
-                first_mat, first_color, first_lh, first_infill = l_mat, l_col, l_lh, l_inf
-            any_supports = any_supports or l_sup
-            total_qty += l_qty
-
-            if l_type == "kit":
-                kid = str(line.get("kit_id") or line.get("model_id") or "").strip()
-                kit = self.catalog.get_kit(
-                    kid,
-                    material=l_mat,
-                    layer_height=l_lh,
-                    infill_pct=l_inf,
-                    supports=l_sup,
-                    quantity=l_qty,
-                    shipping_method=shipping_method,
-                )
-                q = kit["quote"]
-                # Charge material + machine - bundle discount (single handling + shipping across whole cart)
-                line_print = max(
-                    0.5,
-                    float(q["material_usd"]) + float(q["machine_usd"]) - float(q.get("bundle_discount_usd", 0.0)),
-                )
-                total_print_usd += line_print
-                total_grams += float(q["filament_grams"])
-                total_hours += float(q["print_hours"])
-                line_names.append(f"{l_qty}x {kit['name']}")
-                for p in kit["parts"]:
-                    parts_list.append(
-                        {
-                            "part_id": p["part_id"],
-                            "name": f"{p['name']} [{l_mat}/{l_col}]",
-                            "filename": p["filename"],
-                            "kit_id": kit["kit_id"],
-                            "quantity": int(p["quantity"]) * l_qty,
-                            "role": p.get("role", ""),
-                        }
-                    )
-            else:
-                mid = str(line.get("model_id") or "").strip()
-                model = self.catalog.get_model(mid)
-                q = model.quote(
-                    material=l_mat,
-                    quantity=l_qty,
-                    layer_height=l_lh,
-                    infill_pct=l_inf,
-                    supports=l_sup,
-                    shipping_method=shipping_method,
-                )
-                total_print_usd += float(q["material_usd"]) + float(q["machine_usd"])
-                total_grams += float(q["filament_grams"])
-                total_hours += float(q["print_hours"])
-                line_names.append(f"{l_qty}x {model.name}")
-                parts_list.append(
-                    {
-                        "part_id": model.model_id,
-                        "name": f"{model.name} [{l_mat}/{l_col}]",
-                        "filename": model.filename,
-                        "model_id": model.model_id,
-                        "quantity": l_qty,
-                        "role": "Single printable part",
-                    }
-                )
-
-        ship_lines = [{"grams": total_grams, "volume_cm3": total_grams * 0.9, "quantity": total_qty}]
-        combined_ship = quote_combined_cart_shipping(
-            line_items=ship_lines,
+        """Create unified or auto-split multi-operator cart orders with aggregated chunked designer royalties."""
+        priced_lines = self._price_cart_lines(cart_items, shipping_method=shipping_method, buyer_region=buyer_region)
+        groups = self._plan_cart_shipments(
+            priced_lines,
             shipping_method=shipping_method,
-            print_subtotal_usd=round(total_print_usd, 2),
+            buyer_region=buyer_region,
+            preferred_machine_id=machine_id,
         )
-        ship = combined_ship["selected"]
-        shipping_usd = float(ship["price_usd"])
-        total_usd = round(total_print_usd + BASE_HANDLING_USD + shipping_usd, 2)
-        summary_name = (
-            line_names[0]
-            if len(line_names) == 1
-            else f"Procurement Order ({len(cart_items)} items: {', '.join(line_names[:2])}" + ("..." if len(line_names) > 2 else "") + ")"
-        )
-        return self._finalize_order(
-            item_type="bundle",
-            item_id=f"CART-{len(cart_items)}ITEMS",
-            item_name=summary_name[:120],
-            parts_list=parts_list,
-            material=first_mat,
-            color=first_color,
-            layer_height=first_lh,
-            infill_pct=first_infill,
-            supports=any_supports,
-            quantity=total_qty,
-            total_usd=total_usd,
-            shipping_method=ship["id"],
-            shipping_usd=shipping_usd,
-            filament_grams=round(total_grams, 1),
-            print_hours=round(total_hours, 2),
-            invoice_items=[{"description": f"Adosia {summary_name}"[:180], "amount": total_usd}],
-            machine_id=machine_id,
-            buyer_name=buyer_name,
-            shipping_address=shipping_address,
-            shipping_zip=shipping_zip,
-            designer_handle=DEFAULT_RA_DESIGNER_HANDLE,
-            designer_address=DEFAULT_RA_DESIGNER_ADDR,
-            designer_pkh=DEFAULT_RA_DESIGNER_PKH,
-            royalty_ada=round(max(1.0, len(cart_items) * 1.5), 2),
-            required_materials=sorted(cart_materials_set),
-        )
+
+        created_responses: List[Dict[str, Any]] = []
+        for g in groups:
+            glines = g["lines"]
+            g_parts = []
+            for ln in glines:
+                g_parts.extend(ln["parts_expanded"])
+            g_grams = round(sum(float(x["grams"]) for x in glines), 1)
+            g_hours = round(sum(float(x["hours"]) for x in glines), 2)
+            g_qty = sum(int(x["quantity"]) for x in glines)
+            g_mats = sorted({str(x["material"]).upper() for x in glines})
+            g_names = [f"{x['quantity']}x {x['name']}" for x in glines]
+            summary_name = (
+                g_names[0]
+                if len(g_names) == 1
+                else f"Order ({len(glines)} items: {', '.join(g_names[:2])}" + ("..." if len(g_names) > 2 else "") + ")"
+            )
+            g_royalty_plan = build_cardano_royalty_plan(
+                [
+                    {
+                        "designer_pkh": x["designer_pkh"],
+                        "designer_handle": x["designer_handle"],
+                        "designer_address": x["designer_address"],
+                        "royalty_ada": x["royalty_ada"],
+                        "units": x["quantity"],
+                    }
+                    for x in glines
+                ]
+            )
+            top_designer = g_royalty_plan["splits"][0] if g_royalty_plan["splits"] else {
+                "designer_handle": DEFAULT_RA_DESIGNER_HANDLE,
+                "designer_address": DEFAULT_RA_DESIGNER_ADDR,
+                "designer_pkh": DEFAULT_RA_DESIGNER_PKH,
+            }
+            ship = g["combined_shipping"]["selected"]
+            target_mid = str(g["printer"]["machine_id"]) if (not machine_id or machine_id.upper() == "AUTO") else machine_id
+            resp = self._finalize_order(
+                item_type="bundle",
+                item_id=f"CART-{len(glines)}ITEMS",
+                item_name=summary_name[:120],
+                parts_list=g_parts,
+                material=str(glines[0]["material"]),
+                color=str(glines[0]["color"]),
+                layer_height=str(glines[0]["layer_height"]),
+                infill_pct=int(glines[0]["infill_pct"]),
+                supports=any(bool(x["supports"]) for x in glines),
+                quantity=g_qty,
+                total_usd=float(g["total_usd"]),
+                shipping_method=str(ship["id"]),
+                shipping_usd=float(ship["price_usd"]),
+                filament_grams=g_grams,
+                print_hours=g_hours,
+                invoice_items=[{"description": f"Adosia {summary_name}"[:180], "amount": float(g["total_usd"])}],
+                machine_id=target_mid,
+                buyer_name=buyer_name,
+                shipping_address=shipping_address,
+                shipping_zip=shipping_zip,
+                buyer_region=buyer_region,
+                designer_handle=str(top_designer["designer_handle"]),
+                designer_address=str(top_designer["designer_address"]),
+                designer_pkh=str(top_designer["designer_pkh"]),
+                royalty_ada=g_royalty_plan["total_royalty_ada"],
+                required_materials=g_mats,
+                royalty_plan=g_royalty_plan,
+            )
+            created_responses.append(resp)
+
+        primary = created_responses[0]
+        if len(created_responses) > 1:
+            primary["split_orders"] = created_responses
+            primary["shipment_count"] = len(created_responses)
+        return primary
 
     def _finalize_order(
         self,
@@ -501,16 +706,22 @@ class SpaceFabApp:
         buyer_name: str,
         shipping_address: str,
         shipping_zip: str,
+        buyer_region: str = "US",
         designer_handle: str = DEFAULT_RA_DESIGNER_HANDLE,
         designer_address: str = DEFAULT_RA_DESIGNER_ADDR,
         designer_pkh: str = DEFAULT_RA_DESIGNER_PKH,
         royalty_ada: float = 0.0,
         required_materials: Optional[List[str]] = None,
+        royalty_plan: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         req_mats = sorted({str(m).strip().upper() for m in (required_materials or [material]) if str(m).strip()})
         requested_mid = (machine_id or "").strip()
         if not requested_mid or requested_mid.lower() == "auto":
-            eligible = self.db.filter_eligible_printers(req_mats, min_cap_usd=total_usd)
+            eligible = self.db.filter_eligible_printers(
+                req_mats,
+                min_cap_usd=total_usd,
+                buyer_region=buyer_region,
+            )
             if not eligible:
                 raise ValueError(
                     f"No active ADA-bonded printer currently supports {', '.join(req_mats)} "
@@ -553,6 +764,17 @@ class SpaceFabApp:
         meta = inv_data.get("metadata") or {}
         exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
         now = int(time.time())
+        rplan = royalty_plan or build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+                    "designer_handle": designer_handle,
+                    "designer_address": designer_address,
+                    "royalty_ada": royalty_ada,
+                    "units": quantity,
+                }
+            ]
+        )
 
         order_record = {
             "order_id": order_id,
@@ -575,6 +797,7 @@ class SpaceFabApp:
             "buyer_name": buyer_name,
             "shipping_address": shipping_address,
             "shipping_zip": shipping_zip,
+            "buyer_region": buyer_region,
             "trade_no": trade_no,
             "invoice_ref": str(inv_data.get("reference") or ""),
             "bolt11": str(meta.get("bolt11_invoice") or ""),
@@ -591,11 +814,15 @@ class SpaceFabApp:
             "designer_handle": designer_handle,
             "designer_address": designer_address,
             "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
-            "royalty_ada": round(max(0.0, float(royalty_ada)), 2),
+            "royalty_ada": round(max(0.0, float(rplan["total_royalty_ada"])), 2),
             "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
+            "royalty_splits_json": json.dumps(rplan["splits"]),
+            "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
         }
         created = self.db.create_order(order_record)
-        return self._format_order_response(created)
+        out = self._format_order_response(created)
+        out["royalty_plan"] = rplan
+        return out
 
     def pay_order_with_card(self, order_id: str, card_method: str = "visa") -> Dict[str, Any]:
         """Settle an order via Visa / Mastercard / Apple Pay using Stripe Connect Direct Charge."""

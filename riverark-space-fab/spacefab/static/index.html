@@ -199,27 +199,42 @@
         </div>
 
         <div id="verifyExplainerPanel" class="verify-explainer-panel" style="display:none">
-          <div class="verify-tiers-grid">
-            <div class="verify-tier-card">
-              <span class="badge">TIER 1 &middot; CAD-CHECKED (BETA)</span>
+          <div class="ver-panel-head">
+            <div>
+              <div class="ver-panel-eyebrow">QUALITY &amp; FIT STANDARD</div>
+              <h3 class="ver-panel-title">Every design progresses through 3 verification stages</h3>
+            </div>
+            <button id="btnCloseVerifyInfo" class="icon-close-btn" type="button" aria-label="Close verification guide">&times;</button>
+          </div>
+          <div class="ver-steps-row">
+            <div class="ver-step-card">
+              <div class="ver-step-top">
+                <span class="ver-num">1</span>
+                <span class="badge">CAD-Checked</span>
+              </div>
               <h4>Automated Geometry Audit</h4>
-              <p>Binary STL verified for 0 open boundary edges (100% watertight), finite normals, positive volume, z=0 bed contact, and 220x220x250 mm build-plate fit. Eligible for a <strong>5 ADA First-Print Test Bounty</strong> for operators.</p>
+              <p>Verified 100% watertight (0 open edges), valid volume, flat bed contact, and build-plate fit before listing.</p>
             </div>
-            <div class="verify-tier-card">
-              <span class="badge blue">TIER 2 &middot; PRINT-TESTED</span>
-              <h4>Operator Physical Bench Test</h4>
-              <p>At least 1 ADA-bonded Printer Operator printed the physical hardware, verified threads/clearances/assembly on the bench (Fit Score &ge; 4/5), and published a verified slicer profile &amp; material report.</p>
+            <div class="ver-step-card">
+              <div class="ver-step-top">
+                <span class="ver-num blue">2</span>
+                <span class="badge blue">Print-Tested</span>
+              </div>
+              <h4>Physical Bench Test</h4>
+              <p>A certified maker printed the physical part, verified tolerances and assembly on the bench, and confirmed slicer settings.</p>
             </div>
-            <div class="verify-tier-card">
-              <span class="badge green">TIER 3 &middot; VERIFIED FIT</span>
+            <div class="ver-step-card">
+              <div class="ver-step-top">
+                <span class="ver-num green">3</span>
+                <span class="badge green">Verified Fit</span>
+              </div>
               <h4>Community Delivery Proven</h4>
-              <p>Passed Operator Bench Test plus <strong>3+ Verified Buyer Delivery Reviews</strong> averaging &ge; 4.0/5.0 on Design Fit &amp; Function with &ge; 80% confirmed working as described (anchored via Cardano review hashes).</p>
+              <p>Passed bench testing plus 3+ verified customer deliveries averaging 4.0+ stars on real-world fit and durability.</p>
             </div>
-            <div class="verify-tier-card">
-              <span class="badge orange">IF A PART IS WRONG</span>
-              <h4>Zero-Fee Replacement (No 1%+1% Burn)</h4>
-              <p>Bad CAD files are <strong>Auto-Quarantined</strong> (operator ADA bond is never slashed), and buyers receive a <strong>Free v2 Replacement Reprint</strong> (ADA-funded) or an instant <strong>Same-Operator Equal-Value Kit Swap</strong> at 0% payment fee loss.</p>
-            </div>
+          </div>
+          <div class="ver-guarantee-bar">
+            <span class="badge green">FIT &amp; REPLACEMENT GUARANTEE</span>
+            <span>If a part doesn't fit or arrives defective, we immediately quarantine the file and send a <strong>free revised replacement</strong> or an equal-value swap at zero cost to you.</span>
           </div>
         </div>
       </div>
@@ -293,7 +308,6 @@
             <div class="pdp-badges-row">
               <span id="stageVerBadge" class="badge">CAD-Checked (Beta)</span>
               <span id="stageTypeTag" class="badge orange" style="display:none">MULTI-PART KIT</span>
-              <span id="stageRoyaltyTag" class="badge blue" style="display:none">0 ADA Royalty</span>
             </div>
             <h1 id="stageModelName" class="pdp-title">Loading design...</h1>
             <p id="pdpShortDesc" class="pdp-short-desc"></p>
@@ -443,6 +457,7 @@
           <div class="pdp-specs-grid" id="pdpSpecsGrid"></div>
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <span id="stageEngineTag" class="badge">Analytical Slicer</span>
+            <span id="stageRoyaltyTag" class="badge blue" style="display:none">0 ADA Royalty</span>
           </div>
         </div>
       </div>
@@ -904,14 +919,24 @@
         <div id="cartItemsList"></div>
         <div id="cartConfigSection" style="display:none;flex-direction:column;gap:14px">
           <div>
-            <div class="section-label"><span>Combined Box Shipping</span><span id="cartWeightLbl" class="val num"></span></div>
+            <div class="section-label"><span>Delivery Region &amp; Combined Box Shipping</span><span id="cartWeightLbl" class="val num"></span></div>
             <div id="cartBoxTierLabel" class="box-tier-pill"></div>
-            <select id="cartShipSelect">
-              <option value="usps_ground">USPS Ground Advantage (3-5d)</option>
-              <option value="usps_priority">USPS Priority Mail (2-3d)</option>
-              <option value="ups_ground">UPS Ground (2-4d)</option>
-              <option value="local_pickup">Local Maker Pickup (Free)</option>
-            </select>
+            <div class="field-grid" style="margin-bottom:8px">
+              <select id="cartRegionSelect" aria-label="Delivery region">
+                <option value="US">United States (US)</option>
+                <option value="EU">Europe (EU)</option>
+                <option value="UK">United Kingdom (UK)</option>
+                <option value="CA">Canada (CA)</option>
+                <option value="ANY">Global / Any Region</option>
+              </select>
+              <select id="cartShipSelect">
+                <option value="usps_ground">Standard Ground (3-5d)</option>
+                <option value="usps_priority">Express Tracked (1-3d)</option>
+                <option value="ups_ground">Parcel Ground (2-4d)</option>
+                <option value="local_pickup">Local Maker Pickup (Free)</option>
+              </select>
+            </div>
+            <div id="cartSplitNotice" class="box-tier-pill" style="display:none;background:rgba(249,115,22,0.12);border-color:rgba(249,115,22,0.35);color:#fed7aa"></div>
           </div>
           <div>
             <div class="section-label"><span>Shipping Address</span></div>
@@ -960,6 +985,22 @@
       <!-- STEP 1: SHIPPING SPEED & DELIVERY ADDRESS (Single-Item Checkout) -->
       <div id="checkoutShippingView" class="co-ship-view" style="display:none">
         <div id="coShipSummary" class="co-order-summary"></div>
+
+        <div class="co-field-block">
+          <div class="co-field-head">
+            <span>Delivery Region</span>
+            <span>Local Maker Routing</span>
+          </div>
+          <div class="card-inputs">
+            <select id="checkoutRegionSelect" class="co-region-select" aria-label="Delivery region">
+              <option value="US">United States (US Makers)</option>
+              <option value="EU">Europe (EU Makers - Local DHL/DPD)</option>
+              <option value="UK">United Kingdom (UK Makers - Royal Mail)</option>
+              <option value="CA">Canada (North America Makers)</option>
+              <option value="ANY">International / Any Region</option>
+            </select>
+          </div>
+        </div>
 
         <div class="co-field-block">
           <div class="co-field-head">

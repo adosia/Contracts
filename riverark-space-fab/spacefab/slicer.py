@@ -18,45 +18,45 @@ MATERIALS: Dict[str, Dict[str, Any]] = {
     "PLA": {
         "label": "PLA Matte",
         "density_g_cm3": 1.24,
-        "usd_per_gram": 0.045,
-        "machine_usd_per_hour": 1.75,
-        "cm3_per_hour": 12.5,
+        "usd_per_gram": 0.030,
+        "machine_usd_per_hour": 1.15,
+        "cm3_per_hour": 28.0,
         "nozzle_c": 215,
         "bed_c": 60,
     },
     "PETG": {
         "label": "PETG Tough",
         "density_g_cm3": 1.27,
-        "usd_per_gram": 0.055,
-        "machine_usd_per_hour": 2.00,
-        "cm3_per_hour": 10.5,
+        "usd_per_gram": 0.036,
+        "machine_usd_per_hour": 1.30,
+        "cm3_per_hour": 22.0,
         "nozzle_c": 245,
         "bed_c": 80,
     },
     "ABS": {
         "label": "ABS Engineering",
         "density_g_cm3": 1.04,
-        "usd_per_gram": 0.060,
-        "machine_usd_per_hour": 2.25,
-        "cm3_per_hour": 9.5,
+        "usd_per_gram": 0.042,
+        "machine_usd_per_hour": 1.45,
+        "cm3_per_hour": 20.0,
         "nozzle_c": 265,
         "bed_c": 100,
     },
     "ASA": {
         "label": "ASA UV-Outdoor",
         "density_g_cm3": 1.07,
-        "usd_per_gram": 0.065,
-        "machine_usd_per_hour": 2.35,
-        "cm3_per_hour": 9.2,
+        "usd_per_gram": 0.046,
+        "machine_usd_per_hour": 1.50,
+        "cm3_per_hour": 20.0,
         "nozzle_c": 260,
         "bed_c": 100,
     },
     "TPU": {
         "label": "TPU 95A Flex",
         "density_g_cm3": 1.21,
-        "usd_per_gram": 0.075,
-        "machine_usd_per_hour": 2.50,
-        "cm3_per_hour": 6.5,
+        "usd_per_gram": 0.055,
+        "machine_usd_per_hour": 1.65,
+        "cm3_per_hour": 12.0,
         "nozzle_c": 230,
         "bed_c": 50,
     },
@@ -79,7 +79,7 @@ LAYER_HEIGHTS: Dict[str, Dict[str, Any]] = {
     "0.28": {"label": "0.28mm Draft", "speed_mult": 0.72, "quality_note": "Fast functional prototype"},
 }
 
-BASE_HANDLING_USD = 3.50
+BASE_HANDLING_USD = 2.00
 
 
 def detect_installed_slicer() -> Optional[Dict[str, str]]:
