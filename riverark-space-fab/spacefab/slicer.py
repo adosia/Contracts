@@ -127,8 +127,9 @@ def estimate_slice(
 
     material_usd = round(grams_each * mat["usd_per_gram"] * qty, 2)
     machine_usd = round(hours_each * mat["machine_usd_per_hour"] * qty, 2)
+    item_price_usd = round(max(0.50, material_usd + machine_usd), 2)
     handling_usd = round(BASE_HANDLING_USD, 2)
-    subtotal_usd = round(material_usd + machine_usd + handling_usd, 2)
+    subtotal_usd = round(item_price_usd + handling_usd, 2)
 
     detected = detect_installed_slicer()
     return {
@@ -143,6 +144,7 @@ def estimate_slice(
         "print_hours": round(hours_each * qty, 2),
         "material_usd": material_usd,
         "machine_usd": machine_usd,
+        "item_price_usd": item_price_usd,
         "handling_usd": handling_usd,
         "subtotal_usd": subtotal_usd,
         "slicer_engine": detected["engine"] if detected else "analytical",

@@ -576,8 +576,10 @@ class TestEndToEndSpaceFabServer(unittest.TestCase):
         # 15. Faceted Marketplace sort/filter + Multi-Item Procurement Cart BOM checkout
         code, sorted_cat = self._req("GET", "/api/catalog?sort=price_asc&max_hours=4")
         self.assertEqual(code, 200)
-        prices = [x["quote"]["total_usd"] for x in sorted_cat["items"]]
+        prices = [x["quote"]["item_price_usd"] for x in sorted_cat["items"]]
         self.assertEqual(prices, sorted(prices))
+        for x in sorted_cat["items"]:
+            self.assertLess(x["quote"]["item_price_usd"], x["quote"]["total_usd"])
 
         code, cart_ord = self._req(
             "POST",

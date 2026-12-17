@@ -720,13 +720,15 @@ class ModelCatalog:
         )
         raw_print = float(sliced["material_usd"]) + float(sliced["machine_usd"])
         bundle_savings = round(raw_print * KIT_BUNDLE_DISCOUNT, 2)
-        discounted_subtotal = round(max(1.0, float(sliced["subtotal_usd"]) - bundle_savings), 2)
+        kit_item_price = round(max(1.0, raw_print - bundle_savings), 2)
+        discounted_subtotal = round(kit_item_price + float(sliced["handling_usd"]), 2)
         ship = get_shipping_price(shipping_method, float(sliced["filament_grams"]))
         shipping_usd = float(ship["price_usd"])
         total_usd = round(discounted_subtotal + shipping_usd, 2)
         quote = {
             **sliced,
             "bundle_discount_usd": bundle_savings,
+            "item_price_usd": kit_item_price,
             "subtotal_usd": discounted_subtotal,
             "shipping_method": ship["id"],
             "shipping_label": ship["label"],
@@ -944,7 +946,7 @@ class ModelCatalog:
                 return False
             if cat_filter and cat_filter != "all" and str(item["category"]).lower() != cat_filter:
                 return False
-            if max_price is not None and float(item["quote"]["total_usd"]) > max_price:
+            if max_price is not None and float(item["quote"]["item_price_usd"]) > max_price:
                 return False
             if max_hours is not None and float(item["quote"]["print_hours"]) > max_hours:
                 return False
@@ -970,9 +972,9 @@ class ModelCatalog:
 
         s = (sort_by or "featured").strip().lower()
         if s == "price_asc":
-            combined.sort(key=lambda x: float(x["quote"]["total_usd"]))
+            combined.sort(key=lambda x: float(x["quote"]["item_price_usd"]))
         elif s == "price_desc":
-            combined.sort(key=lambda x: float(x["quote"]["total_usd"]), reverse=True)
+            combined.sort(key=lambda x: float(x["quote"]["item_price_usd"]), reverse=True)
         elif s == "fastest":
             combined.sort(key=lambda x: float(x["quote"]["print_hours"]))
         elif s == "name":

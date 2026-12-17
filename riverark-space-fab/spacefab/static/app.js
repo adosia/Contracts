@@ -677,7 +677,7 @@
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
-            '<div class="product-price num">$' + q.subtotal_usd.toFixed(2) + '<small>+ ship</small></div>' +
+            '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
             '<div class="product-actions">' +
               '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">3D Studio</button>' +
               '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
@@ -1221,7 +1221,7 @@
           '<div class="rel-cat">' + escapeHtml(item.category) + '</div>' +
           '<div class="rel-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="rel-foot">' +
-            '<span class="rel-price num">$' + item.quote.subtotal_usd.toFixed(2) + '</span>' +
+            '<span class="rel-price num">$' + Number(item.quote.item_price_usd != null ? item.quote.item_price_usd : item.quote.subtotal_usd).toFixed(2) + '</span>' +
             '<span class="rel-meta num">' + item.quote.filament_grams + 'g &middot; ' + item.quote.print_hours + 'h</span>' +
           '</div>' +
         '</div>';
@@ -1305,9 +1305,10 @@
     var coBtn = document.getElementById('checkoutBtn');
     var addCartBtn = document.getElementById('btnAddStudioToCart');
 
+    var itemPrice = Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd);
     var livePriceEl = document.getElementById('configLivePrice');
     if (livePriceEl) {
-      livePriceEl.innerHTML = '$' + q.subtotal_usd.toFixed(2) + ' <small>USD</small>';
+      livePriceEl.innerHTML = '$' + itemPrice.toFixed(2) + ' <small>USD</small>';
     }
 
     if (ver.quarantined) {
@@ -1528,16 +1529,16 @@
       ? '<div class="p-row" style="color:#34d399"><span>Multi-Part Kit Discount (10%)</span><span class="num">-$' + q.bundle_discount_usd.toFixed(2) + '</span></div>'
       : '';
 
+    var itemPriceFinal = Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd);
     document.getElementById('priceSummary').innerHTML =
       '<div class="p-row"><span>Filament (' + escapeHtml(q.material) + ' &middot; ' + q.filament_grams + 'g)</span><span class="num">$' + q.material_usd.toFixed(2) + '</span></div>' +
       '<div class="p-row"><span>Print Time (' + q.layer_height + 'mm &middot; ' + q.print_hours + 'h)</span><span class="num">$' + q.machine_usd.toFixed(2) + '</span></div>' +
       discountRow +
-      '<div class="p-row"><span>Handling &amp; Quality Check</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
-      '<div class="p-row total"><span>Item Subtotal</span><span class="num">$' + q.subtotal_usd.toFixed(2) + ' USD</span></div>' +
-      '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Shipping calculated at checkout</span><span>Free Ground $50+</span></div>';
+      '<div class="p-row total"><span>Item Price</span><span class="num">$' + itemPriceFinal.toFixed(2) + ' USD</span></div>' +
+      '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Free Ground $50+</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
-      (isKit ? 'Buy Kit - $' : 'Buy Now - $') + q.subtotal_usd.toFixed(2) + ' USD';
+      (isKit ? 'Buy Kit - $' : 'Buy Now - $') + itemPriceFinal.toFixed(2) + ' USD';
 
     renderPrinterSelector();
     refreshShippingStepSummary();
