@@ -36,6 +36,8 @@ def infer_category(filename: str) -> str:
     low = filename.lower()
     if any(k in low for k in ("doomsday", "survival", "capsule", "filter", "water", "battery", "vault", "emergency", "hurricane", "solar", "radio", "seed")):
         return "Doomsday & Off-Grid"
+    if any(k in low for k in ("landscape", "landscaping", "irrigation", "sprinkler", "drip", "lawn", "edging", "trellis", "mulch", "paver", "spigot", "fence", "pathway", "sapling")):
+        return "Landscaping & Irrigation"
     if any(k in low for k in ("whistle", "wrench", "clamp", "tool", "tensioner", "spool", "hook", "bracket", "clip", "mount", "jig", "funnel")):
         return "Field Tools"
     if any(k in low for k in ("nozzle", "rocket", "space", "drone", "adapter", "gear")):
@@ -63,7 +65,7 @@ def infer_safety_guardrails(name: str, text: str, explicit_req: Any = None, expl
     if not req:
         if any(k in hay for k in ("dishwasher", "hot water", "boiling", "exhaust", "oven")):
             req = ["ABS"]
-        elif any(k in hay for k in ("car ", "dash", "vehicle", "overland", "starlink", "solar", "outdoor", "boat", "marine", "kayak", "rv ", "rain barrel", "hose")):
+        elif any(k in hay for k in ("car ", "dash", "vehicle", "overland", "starlink", "solar", "outdoor", "boat", "marine", "kayak", "rv ", "rain barrel", "hose", "landscape", "landscaping", "irrigation", "sprinkler", "drip", "lawn", "edging", "trellis", "mulch", "paver", "spigot", "fence", "pathway", "sapling")):
             req = ["PETG", "ABS"]
     fit_prompt = (explicit_fit or "").strip()
     if not fit_prompt:
