@@ -316,7 +316,7 @@
           <div class="pdp-price-bar">
             <div>
               <div id="configLivePrice" class="pdp-hero-price num">$0.00 <small>USD</small></div>
-              <div id="pdpPriceSub" class="pdp-price-sub">Includes on-demand print &amp; standard shipping</div>
+              <div id="pdpPriceSub" class="pdp-price-sub">On-demand print &middot; Shipping calculated at checkout</div>
             </div>
             <div class="pdp-qty-box">
               <span class="pdp-qty-lbl">Qty</span>
@@ -359,55 +359,40 @@
               Buy Now - $0.00 USD
             </button>
             <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add to Cart (Combine Box Shipping)
+              + Add to Cart
             </button>
           </div>
 
-          <div class="pdp-auto-bar">
-            <span class="dot green"></span>
-            <span id="pdpFulfillReassure">Auto-routed to best certified local maker</span>
-          </div>
-
-          <!-- Single Progressive-Disclosure Drawer for Pro / Sophisticated Users -->
+          <!-- Print Quality Settings (collapsed by default for everyday shoppers) -->
           <details id="pdpAdvancedDrawer" class="pdp-drawer pdp-advanced-drawer">
             <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">Advanced Print &amp; Operator Options</span>
-              <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm Std &middot; Auto Maker</span>
+              <span class="pdp-drawer-title">Print Quality</span>
+              <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm Std &middot; 20% Infill</span>
             </summary>
-            <div class="pdp-drawer-body pdp-adv-body">
-              <div>
-                <div class="section-label" style="margin-bottom:7px"><span>Slicer Profile</span><span id="infillLabel" class="val num">20% Infill</span></div>
-                <div id="layerSeg" class="seg-group">
-                  <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
-                  <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
-                  <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
-                </div>
-                <div class="slicer-row">
-                  <input id="infillRange" type="range" min="15" max="100" step="5" value="20" aria-label="Infill percentage" />
-                  <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
-                </div>
+            <div class="pdp-drawer-body">
+              <div class="section-label" style="margin-bottom:7px"><span>Layer Resolution</span><span id="infillLabel" class="val num">20% Infill</span></div>
+              <div id="layerSeg" class="seg-group">
+                <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
+                <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
+                <button class="seg-btn" data-lh="0.28" type="button">0.28mm Draft</button>
               </div>
-
-              <div style="border-top:1px solid rgba(255,255,255,0.07);padding-top:12px">
-                <div class="section-label" style="margin-bottom:7px">
-                  <span>Print Operator Node</span>
-                  <span id="pdpPrinterSummary" class="val">Auto-Match Certified</span>
-                </div>
-                <div id="printerSelector"></div>
+              <div class="slicer-row">
+                <input id="infillRange" type="range" min="15" max="100" step="5" value="20" aria-label="Infill percentage" />
+                <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
               </div>
             </div>
           </details>
 
           <details class="pdp-cost-details">
             <summary>
-              <span>Itemized print &amp; shipping breakdown</span>
+              <span>Itemized print breakdown</span>
               <span class="pdp-cost-caret">View</span>
             </summary>
             <div id="priceSummary" class="price-summary" style="margin-top:10px"></div>
           </details>
 
           <div id="betaNoticePill" class="beta-notice-pill" style="display:none">
-            <strong>CAD-Checked Beta:</strong> Watertight geometry verified. Covered by our <strong>0%-fee Free v2 Replacement or Same-Operator Swap Guarantee</strong>.
+            <strong>CAD-Checked Beta:</strong> Geometry verified. Backed by our <strong>Free Replacement Guarantee</strong>.
           </div>
 
           <div class="riverark-micro">
@@ -462,13 +447,13 @@
         </div>
       </div>
 
-      <!-- Related Designs & Kits Shelf (Cleanly separated at page bottom) -->
+      <!-- Related Designs & Kits Shelf (Uniform 4-Column Storefront Grid) -->
       <div class="pdp-related-section">
         <div class="pdp-subhead">
           <h3>More Featured Kits &amp; Hardware</h3>
           <button id="btnRelatedBrowseAll" class="link-reset" type="button">Browse full catalog &rarr;</button>
         </div>
-        <div id="modelStrip" class="model-strip pdp-related-strip"></div>
+        <div id="modelStrip" class="pdp-related-grid"></div>
       </div>
     </section>
 
@@ -1029,6 +1014,16 @@
             <input id="shippingAddress" type="text" placeholder="Street Address, City, Region / Country" autocomplete="street-address" />
           </div>
         </div>
+
+        <details class="co-adv-drawer">
+          <summary class="co-adv-sum">
+            <span>Advanced: Print Operator</span>
+            <span id="pdpPrinterSummary" class="co-adv-val">Auto-Match Local Maker</span>
+          </summary>
+          <div class="co-adv-body">
+            <div id="printerSelector"></div>
+          </div>
+        </details>
 
         <div class="pay-actions" style="margin-top:14px">
           <button id="btnProceedToPay" class="btn btn-cta" type="button">Continue to Payment</button>

@@ -3070,11 +3070,11 @@ details.pdp-cost-details summary:hover { color: var(--text); }
 .pdp-bom-card {
   display: flex;
   gap: 12px;
-  align-items: center;
+  align-items: flex-start;
   background: rgba(7, 8, 12, 0.7);
   border: 1px solid var(--border);
   border-radius: 13px;
-  padding: 10px 12px;
+  padding: 12px;
   cursor: pointer;
   transition: all 0.14s ease;
 }
@@ -3501,6 +3501,206 @@ details.pdp-cost-details summary:hover { color: var(--text); }
   gap: 12px;
   flex-wrap: wrap;
 }
+
+/* ==========================================================================
+   UNIFORM 4-COLUMN RELATED HARDWARE SHELF & LIGHT CHECKOUT OPERATOR DRAWER
+   ========================================================================== */
+
+.pdp-related-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 1060px) {
+  .pdp-related-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .pdp-related-grid { grid-template-columns: 1fr; }
+}
+
+.rel-card {
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(22, 26, 38, 0.72), rgba(16, 19, 28, 0.94));
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.rel-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(249, 115, 22, 0.45);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
+}
+.rel-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.35);
+}
+.rel-media {
+  position: relative;
+  height: 138px;
+  background: radial-gradient(circle at 50% 45%, #ffffff 0%, #eef2f7 68%, #dde5f0 100%);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  gap: 6px;
+  overflow: hidden;
+}
+.rel-media img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+}
+.rel-media.is-duo {
+  padding: 10px;
+}
+.rel-media.is-duo .rel-duo-cell {
+  flex: 1;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  overflow: hidden;
+}
+.rel-media.is-fallback {
+  background: radial-gradient(circle at 50% 42%, #171c2b 0%, #0a0c12 100%);
+}
+.rel-media.is-fallback img {
+  width: 48px;
+  height: 48px;
+  opacity: 0.72;
+  mix-blend-mode: normal;
+}
+.rel-badge-pos {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(11, 14, 22, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  font-size: 0.63rem;
+  font-weight: 760;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.rel-badge-pos.is-kit {
+  background: rgba(154, 52, 18, 0.92);
+  border-color: rgba(251, 146, 60, 0.45);
+  color: #ffedd5;
+}
+.rel-body {
+  padding: 13px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 5px;
+}
+.rel-cat {
+  font-size: 0.65rem;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-3);
+}
+.rel-title {
+  font-size: 0.9rem;
+  font-weight: 720;
+  color: #f8fafc;
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rel-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rel-price {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #ffffff;
+}
+.rel-meta {
+  font-size: 0.72rem;
+  color: var(--text-3);
+}
+
+/* Light-Theme Advanced Print Operator Drawer inside Checkout Sheet */
+details.co-adv-drawer {
+  background: #fafafa;
+  border: 1px solid #e4e4e7;
+  border-radius: 11px;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+.co-adv-sum {
+  list-style: none;
+  cursor: pointer;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #52525b;
+}
+.co-adv-sum::-webkit-details-marker { display: none; }
+.co-adv-val {
+  color: #09090b;
+  font-weight: 650;
+  font-size: 0.75rem;
+}
+.co-adv-body {
+  padding: 10px 10px 10px;
+  border-top: 1px solid #e4e4e7;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.co-adv-body .printer-opt {
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  color: #09090b;
+  padding: 9px 10px;
+  border-radius: 9px;
+}
+.co-adv-body .printer-opt.selected {
+  border-color: #f97316;
+  background: #fff7ed;
+}
+.co-adv-body .printer-opt-name { color: #09090b; font-size: 0.8rem; }
+.co-adv-body .printer-opt-sub { color: #52525b; font-size: 0.7rem; }
+.co-adv-body .mat-tag {
+  background: #f4f4f5;
+  border-color: #d4d4d8;
+  color: #3f3f46;
+}
+.co-adv-body .mat-tag.active-mat {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+.co-adv-body .mat-tag.missing-mat {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+.co-adv-body .cap-bar { background: #e4e4e7; }
+
 
 
 
