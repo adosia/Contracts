@@ -21,25 +21,30 @@ from urllib import parse as urlparse
 from urllib import request as urlrequest
 
 STRIPE_API_BASE = "https://api.stripe.com/v1"
-CARD_PROCESSING_PCT = 0.029
-CARD_PROCESSING_FIXED_USD = 0.30
-CASHAPP_STRIKE_EXTRA_PCT = 0.01  # Verified Cash App / Strike 1% fee
-DEFAULT_PLATFORM_FEE_PCT = 0.03  # Optional Stripe Connect application_fee_amount (3%)
+CARD_SURCHARGE_PCT = 0.02          # +2% credit / debit card fee
+CARD_FIXED_FEE_USD = 1.00          # +$1.00 flat card & chargeback protection fee
+RIVERARK_DISCOUNT_PCT = 0.02       # -2% instant buyer discount for Bitcoin / riverArk (offsets Strike/Cash App 1% + rewards buyer)
+RIVERARK_PLATFORM_FEE_PCT = 0.01   # 1% riverArk platform fee
+DEFAULT_PLATFORM_FEE_PCT = 0.03    # Optional Stripe Connect application_fee_amount (3%)
 
 
 def compute_dual_rail_pricing(base_total_usd: float) -> Dict[str, Any]:
-    """Compute transparent totals for both mainstream Visa/Apple Pay and riverArk USD rails."""
+    """Compute transparent dual-rail totals: Bitcoin/riverArk (-2% off) vs Credit Card (+2% + $1.00)."""
     base = round(max(0.50, float(base_total_usd)), 2)
-    card_fee = round(base * CARD_PROCESSING_PCT + CARD_PROCESSING_FIXED_USD, 2)
+    card_fee = round(CARD_FIXED_FEE_USD + base * CARD_SURCHARGE_PCT, 2)
     card_total = round(base + card_fee, 2)
-    riverark_rail_fee = round(base * CASHAPP_STRIKE_EXTRA_PCT, 2)
-    riverark_total = round(base + riverark_rail_fee, 2)
+    riverark_discount = round(base * RIVERARK_DISCOUNT_PCT, 2)
+    riverark_total = round(max(0.50, base - riverark_discount), 2)
     riverark_savings = round(max(0.0, card_total - riverark_total), 2)
     return {
         "base_usd": base,
+        "card_surcharge_pct": 2,
+        "card_fixed_fee_usd": CARD_FIXED_FEE_USD,
         "card_processing_usd": card_fee,
         "card_total_usd": card_total,
-        "riverark_rail_fee_usd": riverark_rail_fee,
+        "riverark_discount_pct": 2,
+        "riverark_discount_usd": riverark_discount,
+        "riverark_rail_fee_usd": 0.0,
         "riverark_total_usd": riverark_total,
         "riverark_savings_usd": riverark_savings,
     }

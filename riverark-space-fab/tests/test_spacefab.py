@@ -891,7 +891,7 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertGreaterEqual(cat["total_pages"], 2)
         self.assertGreaterEqual(cat["catalog_kits_count"], 5)
 
-        # 4. Combined shipping cart quote shows savings & dual-rail Visa vs riverArk (+1%) pricing
+        # 4. Combined shipping cart quote shows savings & dual-rail Bitcoin/riverArk (-2% off) vs Card (+2%) pricing
         code, cq = self._req(
             "POST",
             "/api/cart/quote",
@@ -905,8 +905,14 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertGreater(cq["combined_shipping"]["combined_savings_usd"], 0.0)
-        self.assertGreater(cq["dual_rail"]["card_total_usd"], cq["dual_rail"]["riverark_total_usd"])
-        self.assertGreater(cq["dual_rail"]["riverark_rail_fee_usd"], 0.0)
+        self.assertGreater(cq["dual_rail"]["card_total_usd"], cq["dual_rail"]["base_usd"])
+        self.assertLess(cq["dual_rail"]["riverark_total_usd"], cq["dual_rail"]["base_usd"])
+        self.assertGreater(cq["dual_rail"]["riverark_discount_usd"], 0.0)
+        self.assertAlmostEqual(
+            cq["dual_rail"]["riverark_savings_usd"],
+            round(cq["dual_rail"]["card_total_usd"] - cq["dual_rail"]["riverark_total_usd"], 2),
+            places=2,
+        )
 
         # 5. Create order for the designer's kit and pay via Visa / Apple Pay rail
         code, created = self._req(

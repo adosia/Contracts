@@ -428,7 +428,7 @@
 
           <div class="riverark-micro">
             <img src="/assets/riverark-mark.png" alt="riverArk" />
-            <span><strong>Visa / Apple Pay</strong> or <strong>riverArk</strong> (Verified Cash App &amp; Strike +1%)</span>
+            <span><strong>Pay with Bitcoin (2% off via riverArk)</strong> &middot; or Credit Card (+2% + $1)</span>
           </div>
         </aside>
       </div>
@@ -1166,27 +1166,53 @@
         </div>
       </div>
 
-      <!-- STEP 2: DUAL-RAIL PAYMENT (VISA / APPLE PAY OR RIVERARK USD) -->
+      <!-- STEP 2: DUAL-RAIL PAYMENT (LEAD WITH BITCOIN / RIVERARK 2% OFF, THEN CREDIT CARD +2%) -->
       <div id="checkoutActiveView" style="display:none">
         <div class="rail-tabs" id="checkoutRailTabs">
-          <button id="tabRailCard" class="rail-tab active" data-rail="card" type="button">
-            Visa / Apple Pay
-            <span id="railCardPrice" class="rail-sub num">$0.00</span>
-          </button>
-          <button id="tabRailRiverark" class="rail-tab" data-rail="riverark" type="button">
-            riverArk USD
+          <button id="tabRailRiverark" class="rail-tab active" data-rail="riverark" type="button">
+            Pay with Bitcoin (2% Off)
             <span id="railRaPrice" class="rail-sub num">$0.00</span>
+          </button>
+          <button id="tabRailCard" class="rail-tab" data-rail="card" type="button">
+            Credit Card / Apple Pay
+            <span id="railCardPrice" class="rail-sub num" style="color:#71717a">$0.00</span>
           </button>
         </div>
 
         <div id="modalPayAmt" class="pay-amt num">$0.00</div>
         <div id="modalOrderMeta" class="pay-meta"></div>
 
-        <!-- RAIL 1: VISA / MASTERCARD / APPLE PAY (STRIPE CONNECT DIRECT CHARGE) -->
-        <div id="panelRailCard" class="rail-panel active">
+        <!-- RAIL 1 (DEFAULT): PAY WITH BITCOIN / RIVERARK (2% INSTANT DISCOUNT) -->
+        <div id="panelRailRiverark" class="rail-panel active">
+          <div class="rail-savings-pill" id="riverarkSavingsNote">
+            2% Instant Discount with Bitcoin via riverArk (Verified Cash App, Strike, or Lightning)
+          </div>
+          <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
+          <div id="modalCountdown" class="pay-timer"></div>
+
+          <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
+
+          <div class="pay-actions">
+            <a id="btnLightning" class="btn pay-strike">Pay with Bitcoin (Lightning Wallet)</a>
+            <div class="pay-secondary-row">
+              <a id="btnCashApp" class="btn pay-cashapp btn-sm" target="_blank" rel="noopener">Verified Cash App</a>
+              <a id="btnStrike" class="btn pay-apple btn-sm" target="_blank" rel="noopener">Strike</a>
+            </div>
+            <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy Bitcoin Lightning Invoice (BOLT11)</button>
+            <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
+              Sandbox Mode: Simulate Instant Bitcoin / riverArk Payment
+            </button>
+            <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
+              Invoice Expired - Generate Fresh Code
+            </button>
+          </div>
+        </div>
+
+        <!-- RAIL 2: CREDIT / DEBIT CARD & APPLE PAY (+2% CARD FEE) -->
+        <div id="panelRailCard" class="rail-panel">
           <div class="card-rail-box">
             <div class="card-rail-note" id="cardRailBreakdown">
-              Direct Charge to Operator's Stripe Connect account (2.9% + $0.30 card fee).
+              Includes +2% card processing &amp; chargeback protection fee. Switch to Pay with Bitcoin above to waive it and get 2% off.
             </div>
             <div class="card-inputs">
               <input id="cardNumberInput" type="text" placeholder="Card Number (4242 4242 4242 4242 in Sandbox)" autocomplete="cc-number" />
@@ -1199,32 +1225,6 @@
               <button id="btnPayVisa" class="btn pay-strike" type="button">Pay with Visa / Mastercard</button>
               <button id="btnPayApple" class="btn pay-apple" type="button">Pay with Apple Pay</button>
             </div>
-          </div>
-        </div>
-
-        <!-- RAIL 2: RIVERARK INSTANT USD (VERIFIED CASH APP / STRIKE +1% / LIGHTNING) -->
-        <div id="panelRailRiverark" class="rail-panel">
-          <div class="rail-savings-pill" id="riverarkSavingsNote">
-            Verified Cash App / Strike (+1% rail fee) - instant finality, zero chargebacks
-          </div>
-          <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
-          <div id="modalCountdown" class="pay-timer"></div>
-
-          <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
-
-          <div class="pay-actions">
-            <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Verified Cash App (+1%)</a>
-            <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike (+1%)</a>
-            <div class="pay-secondary-row">
-              <a id="btnLightning" class="btn pay-ln btn-sm">Lightning Wallet</a>
-              <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
-            </div>
-            <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
-              Sandbox Mode: Simulate Instant riverArk Payment
-            </button>
-            <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
-              Invoice Expired - Generate Fresh Code
-            </button>
           </div>
         </div>
 

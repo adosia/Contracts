@@ -57,7 +57,7 @@
     cart: loadCartFromStorage(),
     activeOrder: null,
     activeOrderResp: null,
-    activePayRail: 'card',   // 'card' | 'riverark'
+    activePayRail: 'riverark', // Lead with Bitcoin / riverArk (2% off) by default
     pollTimer: null,
     tickTimer: null,
     quoteEndsAtMs: 0,
@@ -907,9 +907,9 @@
         '<div class="p-row"><span>Prep &amp; Packing' + (q.shipment_count > 1 ? ' (' + q.shipment_count + ' boxes)' : ' (1 box)') + '</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Shipping (' + escapeHtml(buyerRegion) + ')</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
         '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>' +
-        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Visa / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span>riverArk (+1%): $' + dr.riverark_total_usd.toFixed(2) + '</span></div>';
+        '<div class="p-row" style="font-size:0.74rem;color:#34d399"><span>Bitcoin / riverArk (2% off): $' + dr.riverark_total_usd.toFixed(2) + '</span><span style="color:var(--text-3)">Card (+2%+$1): $' + dr.card_total_usd.toFixed(2) + '</span></div>';
 
-      btn.textContent = 'Checkout $' + q.total_usd.toFixed(2) + ' - Visa / Apple Pay or riverArk';
+      btn.textContent = 'Checkout $' + dr.riverark_total_usd.toFixed(2) + ' with Bitcoin (2% Off) or Card';
     } catch (e) {
       sumBox.innerHTML = '<div class="p-row"><span>Unable to quote cart: ' + escapeHtml(e.message) + '</span></div>';
     }
@@ -2664,13 +2664,12 @@
       riverark_savings_usd: 0,
     };
 
-    document.getElementById('railCardPrice').textContent = '$' + dr.card_total_usd.toFixed(2);
-    document.getElementById('railRaPrice').textContent = '$' + dr.riverark_total_usd.toFixed(2) + (dr.riverark_savings_usd > 0 ? ' (-$' + dr.riverark_savings_usd.toFixed(2) + ')' : '');
+    document.getElementById('railCardPrice').textContent = '$' + dr.card_total_usd.toFixed(2) + ' (+2% + $1)';
+    document.getElementById('railRaPrice').textContent = '$' + dr.riverark_total_usd.toFixed(2) + (dr.riverark_savings_usd > 0 ? ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')' : '');
     document.getElementById('cardRailBreakdown').textContent =
-      'Direct Charge to Operator Stripe Connect ($' + dr.base_usd.toFixed(2) + ' order + $' + dr.card_processing_usd.toFixed(2) + ' card processing). ' +
-      (pay.stripe_live ? 'Live Stripe Connect.' : 'Sandbox mode active.');
+      'Order $' + dr.base_usd.toFixed(2) + ' + $' + dr.card_processing_usd.toFixed(2) + ' ($1.00 + 2% card & chargeback protection fee). Switch to Pay with Bitcoin to waive it and save $' + dr.riverark_savings_usd.toFixed(2) + '!';
     document.getElementById('riverarkSavingsNote').textContent =
-      'Verified Cash App / Strike (+1% = $' + dr.riverark_rail_fee_usd.toFixed(2) + ') - saves $' + dr.riverark_savings_usd.toFixed(2) + ' vs Visa/Card';
+      '2% Instant Discount (-$' + (dr.riverark_discount_usd || 0).toFixed(2) + ' off list, saves $' + dr.riverark_savings_usd.toFixed(2) + ' vs Card) - zero chargeback fee via Bitcoin Lightning, Verified Cash App & Strike';
 
     document.getElementById('modalOrderMeta').textContent =
       resp.order.model_name + ' -> ' + resp.order.machine_id;
@@ -2681,7 +2680,7 @@
     document.getElementById('btnLightning').href = pay.lightning_url;
     document.getElementById('btnCopyInv').onclick = function () {
       navigator.clipboard && navigator.clipboard.writeText(pay.bolt11);
-      toast('Copied BOLT11 invoice to clipboard.', 'ok');
+      toast('Copied Bitcoin Lightning BOLT11 invoice to clipboard.', 'ok');
     };
 
     document.getElementById('btnSimPay').style.display = pay.sandbox ? 'inline-flex' : 'none';
@@ -2689,7 +2688,7 @@
 
     var cardEnabled = pay.card_enabled !== false;
     document.getElementById('tabRailCard').style.display = cardEnabled ? 'flex' : 'none';
-    setCheckoutRail(cardEnabled ? 'card' : 'riverark');
+    setCheckoutRail('riverark');
 
     state.quoteTotalSec = Math.max(15, pay.remaining_seconds || 60);
     state.quoteEndsAtMs = Date.now() + state.quoteTotalSec * 1000;

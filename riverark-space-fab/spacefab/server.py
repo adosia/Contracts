@@ -910,10 +910,11 @@ class SpaceFabApp:
         est_deliv_hrs = float(printer.get("active_queue_hours") or 0.0) + float(print_hours or 2.0) + ta_hours + transit_hrs
         est_delivery_days = max(1, int(round(est_deliv_hrs / 24.0)))
 
-        # Keep invoice line item synchronized with the matched operator's competitive bid price
+        # Bill the discounted (-2%) Bitcoin / riverArk USD amount on the Lightning/riverArk invoice
+        ra_invoice_usd = float(compute_dual_rail_pricing(adjusted_total)["riverark_total_usd"])
         final_invoice_items = list(invoice_items)
         if final_invoice_items:
-            final_invoice_items = [dict(final_invoice_items[0], amount=adjusted_total)]
+            final_invoice_items = [dict(final_invoice_items[0], amount=ra_invoice_usd)]
 
         client, is_sandbox = self._riverark_for_printer(printer)
 
@@ -1103,13 +1104,14 @@ class SpaceFabApp:
         base_trade = re.sub(r"-R\d+$", "", order["trade_no"])
         new_trade_no = f"{base_trade}-R{next_n}"
 
+        ra_renew_usd = float(compute_dual_rail_pricing(float(order["total_usd"]))["riverark_total_usd"])
         inv_resp = client.create_invoice(
             machine_id=order["machine_id"],
             trade_no=new_trade_no,
             items=[
                 {
                     "description": f"Adosia 3D Print: {order['model_name']} ({order['material']} x{order['quantity']})",
-                    "amount": order["total_usd"],
+                    "amount": ra_renew_usd,
                 }
             ],
             currency="USD",
@@ -1475,13 +1477,14 @@ class SpaceFabApp:
         # Unpaid broadcast order: generate direct riverArk invoice for the claiming operator (zero MTL!)
         client, is_sandbox = self._riverark_for_printer(printer)
         trade_no = f"FAB-{order_id}-C1"
+        ra_claim_usd = float(compute_dual_rail_pricing(final_total)["riverark_total_usd"])
         inv_resp = client.create_invoice(
             machine_id=mid,
             trade_no=trade_no,
             items=[
                 {
                     "description": f"Adosia 3D Print: {order['model_name']} ({order['material']} x{order['quantity']})",
-                    "amount": final_total,
+                    "amount": ra_claim_usd,
                 }
             ],
             currency="USD",
