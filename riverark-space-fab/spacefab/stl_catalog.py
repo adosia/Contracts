@@ -1,6 +1,6 @@
 """Pure-Python 3D STL catalog, mesh analyzer, USD quoter, and sample generator.
 
-Drop any Claude-generated binary or ASCII `.stl` file into `models/` (or upload
+Drop any binary or ASCII `.stl` file into `models/` (or upload
 through the web UI) to compute bounding box, volume (cm^3), estimated filament
 grams, print duration, and exact USD quote without external slicer binaries.
 """

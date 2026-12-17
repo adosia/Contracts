@@ -1466,7 +1466,7 @@
   loadCatalog();
   loadPrinters();
 
-  // Auto-watch models/ & models/kits/ every 5s so Claude's newly generated designs appear live!
+  // Auto-watch models/ & models/kits/ every 5s so newly added designs & kits appear live!
   var knownKeys = null;
   setInterval(async function () {
     if (state.mode !== 'buyer') return;

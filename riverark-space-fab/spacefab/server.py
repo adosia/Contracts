@@ -1003,7 +1003,7 @@ def make_handler(app: SpaceFabApp):
                 if path == "/api/models/upload":
                     if not self._require_operator():
                         return
-                    filename = (qs.get("filename") or [self.headers.get("X-Filename") or "claude-model.stl"])[0]
+                    filename = (qs.get("filename") or [self.headers.get("X-Filename") or "custom-model.stl"])[0]
                     length = int(self.headers.get("Content-Length") or 0)
                     raw = self.rfile.read(length)
                     stats = app.catalog.save_uploaded_stl(filename, raw)

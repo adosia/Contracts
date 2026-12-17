@@ -28,7 +28,7 @@ def main() -> None:
         ada_usd=args.ada_usd,
     )
     print(f"Adosia Space Fab running at http://{args.host}:{args.port}")
-    print(f"  Drop Claude .stl files into: {Path(args.models_dir).resolve()}")
+    print(f"  Drop .stl files or kits into: {Path(args.models_dir).resolve()}")
     print(f"  Cardano Oracle Ed25519 vkey: {srv.app.oracle.vkey_hex}")  # type: ignore[attr-defined]
     try:
         srv.serve_forever()
