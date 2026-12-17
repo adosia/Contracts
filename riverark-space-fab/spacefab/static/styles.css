@@ -4824,6 +4824,147 @@ details.co-adv-drawer {
   color: var(--text-3);
 }
 
+/* Header subtle maker link & footer link pill */
+.btn-link-muted {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 620;
+  padding: 6px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.btn-link-muted:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+.btn-link-muted.is-operator {
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, 0.35);
+  background: rgba(249, 115, 22, 0.1);
+}
+.footer-link-pill {
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.footer-link-pill:hover {
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #fff;
+}
+
+/* Auth-Gated Portal Wall (Operator Portal & Designer Studio before Sign-In) */
+.portal-auth-gate {
+  max-width: 520px;
+  margin: 46px auto 64px;
+  padding: 36px 32px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(22, 26, 38, 0.94), rgba(13, 16, 24, 0.98));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+.portal-gate-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  margin: 0 auto 14px;
+  display: grid;
+  place-items: center;
+  background: rgba(249, 115, 22, 0.12);
+  border: 1px solid rgba(249, 115, 22, 0.3);
+}
+.portal-gate-icon img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+}
+.portal-auth-gate h2 {
+  margin: 0 0 8px;
+  font-size: 1.38rem;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+.portal-auth-gate p {
+  margin: 0 auto 20px;
+  max-width: 410px;
+  font-size: 0.87rem;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.portal-gate-points {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  margin: 0 0 22px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+.portal-gate-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+}
+.portal-gate-actions .btn-cta {
+  width: 100%;
+  justify-content: center;
+  padding: 12px 18px;
+}
+
+/* 3-Step Operator Readiness Strip */
+.op-readiness-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+@media (max-width: 780px) {
+  .op-readiness-strip { grid-template-columns: 1fr; }
+}
+.op-ready-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  background: rgba(15, 18, 28, 0.78);
+  border: 1px solid var(--border);
+  font-size: 0.79rem;
+}
+.op-ready-card.ok {
+  border-color: rgba(16, 185, 129, 0.32);
+  background: rgba(16, 185, 129, 0.06);
+}
+.op-ready-card.warn {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.06);
+}
+.op-ready-title {
+  font-weight: 700;
+  color: #f8fafc;
+  font-size: 0.8rem;
+}
+.op-ready-sub {
+  color: var(--text-3);
+  font-size: 0.73rem;
+  margin-top: 2px;
+}
+.field-invalid {
+  border-color: #ef4444 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22) !important;
+}
+
 
 
 

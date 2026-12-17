@@ -1832,6 +1832,81 @@ class TestSecurityAndRoyaltySolvency(unittest.TestCase):
             else:
                 os.environ["ADOSIA_REQUIRE_AUTH"] = prev_req
 
+    def test_catalog_explicit_storefront_fields_and_non_admin_official_guard(self) -> None:
+        from spacefab.stl_catalog import ModelCatalog, infer_safety_guardrails
+        import base64
+
+        # 1. Explicit empty [] required_materials & "" fit_check_prompt must NOT fall back to keyword heuristics
+        g_balloon = infer_safety_guardrails(
+            "Balloon Car Toy",
+            "Indoor desk balloon car toy for kids",
+            explicit_req=[],
+            explicit_fit="",
+        )
+        self.assertEqual(g_balloon["required_materials"], [])
+        self.assertEqual(g_balloon["fit_check_prompt"], "")
+
+        g_barbell = infer_safety_guardrails(
+            "1:12 Scale Barbell Set",
+            "Mini bar 183 mm dollhouse gym prop",
+            explicit_req=[],
+            explicit_fit="",
+        )
+        self.assertEqual(g_barbell["fit_check_prompt"], "")
+
+        # 2. Single designs read all 4 storefront fields from _catalog/catalog.json
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp)
+            (mdir / "solar-clamp.stl").write_bytes(ASCII_CUBE_STL)
+            cat_dir = mdir / "_catalog"
+            cat_dir.mkdir(parents=True, exist_ok=True)
+            (cat_dir / "catalog.json").write_text(
+                json.dumps(
+                    {
+                        "models": [
+                            {
+                                "id": "solar-clamp",
+                                "name": "Solar Clamp 25mm",
+                                "file": "solar-clamp.stl",
+                                "category": "Outdoor",
+                                "material": "PETG",
+                                "size_mm": [20.0, 20.0, 20.0],
+                                "volume_cm3": 4.0,
+                                "triangles": 12,
+                                "required_materials": ["PETG", "ASA", "ABS"],
+                                "fit_check_prompt": "Confirm your rail is 25 mm OD before ordering.",
+                                "hardware_needed": ["2x M4x16 bolt", "2x M4 locknut"],
+                                "print_notes": "Print flat on flange, 4 perimeters.",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cat = ModelCatalog(mdir)
+            single = cat.get_single_item("solar-clamp")
+            self.assertEqual(single["required_materials"], ["PETG", "ASA", "ABS"])
+            self.assertEqual(single["fit_check_prompt"], "Confirm your rail is 25 mm OD before ordering.")
+            self.assertEqual(single["hardware_needed"], ["2x M4x16 bolt", "2x M4 locknut"])
+            self.assertEqual(single["print_notes"], "Print flat on flange, 4 perimeters.")
+
+        # 3. Public designer cannot spoof is_ra_official=True without ADOSIA_ADMIN_TOKEN
+        b64_cube = base64.b64encode(ASCII_CUBE_STL).decode("ascii")
+        code, pub, _ = self._req(
+            "POST",
+            "/api/designer/publish",
+            body={
+                "publish_type": "single",
+                "name": "Spoof Attempt Part",
+                "filename": "spoof.stl",
+                "stl_base64": b64_cube,
+                "is_ra_official": True,
+                "royalty_ada": 2.0,
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertFalse(pub["item"]["is_ra_official"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,25 +54,41 @@ def normalize_material(raw: str) -> str:
     return "PETG"
 
 
-def infer_safety_guardrails(name: str, text: str, explicit_req: Any = None, explicit_fit: str = "") -> Dict[str, Any]:
-    """Return required_materials & fit_check_prompt from explicit kit metadata or smart safety heuristics."""
+def infer_safety_guardrails(
+    name: str,
+    text: str,
+    explicit_req: Any = None,
+    explicit_fit: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return required_materials & fit_check_prompt from explicit catalog/kit metadata or smart fallbacks.
+
+    When explicit_req is provided (even an empty list [] meaning PLA-safe), or explicit_fit is
+    provided (even an empty string "" meaning no fit check), honor it directly without falling back
+    to keyword heuristics.
+    """
     req: List[str] = []
-    if isinstance(explicit_req, list) and explicit_req:
-        for m in explicit_req:
-            up = str(m).strip().upper()
-            if up in ("PLA", "PETG", "ABS", "ASA", "TPU") and up not in req:
-                req.append(up)
-    hay = f"{name} {text}".lower()
-    if not req:
+    if explicit_req is not None:
+        if isinstance(explicit_req, list):
+            for m in explicit_req:
+                up = str(m).strip().upper()
+                if up in ("PLA", "PETG", "ABS", "ASA", "TPU") and up not in req:
+                    req.append(up)
+    else:
+        hay = f"{name} {text}".lower()
         if any(k in hay for k in ("dishwasher", "hot water", "boiling", "exhaust", "oven")):
             req = ["ABS", "ASA"]
         elif any(k in hay for k in ("car ", "dash", "vehicle", "overland", "starlink", "solar", "outdoor", "boat", "marine", "kayak", "rv ", "rain barrel", "hose", "landscape", "landscaping", "irrigation", "sprinkler", "drip", "lawn", "edging", "trellis", "mulch", "paver", "spigot", "fence", "pathway", "sapling")):
             req = ["PETG", "ASA", "ABS"]
-    fit_prompt = (explicit_fit or "").strip()
-    if not fit_prompt:
+
+    if explicit_fit is not None:
+        fit_prompt = str(explicit_fit).strip()
+    else:
+        hay = f"{name} {text}".lower()
+        fit_prompt = ""
         m = re.search(r"(\d+(?:\.\d+)?\s*mm|\d+/\d+\s*in\b|wide[- ]mouth|regular[- ]mouth)", hay)
         if m and any(k in hay for k in ("pipe", "conduit", "mason", "bottle", "clamp", "bar", "pole", "slat", "tube", "hose", "vial", "container", "cereal")):
             fit_prompt = f"Confirm your matching hardware/item size ({m.group(1)}) before ordering this custom-fitted part."
+
     return {
         "required_materials": req,
         "fit_check_prompt": fit_prompt,
@@ -173,8 +189,8 @@ class ModelStats:
         guards = infer_safety_guardrails(
             self.name,
             f"{out['tagline']} {out['description']}",
-            explicit_req=meta.get("required_materials"),
-            explicit_fit=str(meta.get("fit_check_prompt") or ""),
+            explicit_req=meta["required_materials"] if "required_materials" in meta else None,
+            explicit_fit=str(meta["fit_check_prompt"] or "") if "fit_check_prompt" in meta else None,
         )
         out["required_materials"] = guards["required_materials"]
         out["fit_check_prompt"] = guards["fit_check_prompt"]
@@ -536,6 +552,14 @@ class ModelCatalog:
                     merged_meta["material"] = idx_meta.get("material") or "PLA"
                     merged_meta["demand_tier"] = idx_meta.get("demand_tier") or "B"
                     merged_meta["thumb_url"] = self._resolve_thumb_url(str(idx_meta.get("thumb") or ""))
+                    if "required_materials" in idx_meta:
+                        merged_meta["required_materials"] = idx_meta["required_materials"]
+                    if "fit_check_prompt" in idx_meta:
+                        merged_meta["fit_check_prompt"] = idx_meta["fit_check_prompt"]
+                    if "hardware_needed" in idx_meta:
+                        merged_meta["hardware_needed"] = idx_meta["hardware_needed"]
+                    if "print_notes" in idx_meta:
+                        merged_meta["print_notes"] = idx_meta["print_notes"]
                 merged_meta.update(sidecar)
                 out.append((stats, merged_meta))
             except Exception:
@@ -675,8 +699,8 @@ class ModelCatalog:
         guards = infer_safety_guardrails(
             kit_name,
             f"{meta.get('tagline', '')} {kit_desc} {kit_notes}",
-            explicit_req=meta.get("required_materials"),
-            explicit_fit=str(meta.get("fit_check_prompt") or ""),
+            explicit_req=meta["required_materials"] if "required_materials" in meta else None,
+            explicit_fit=str(meta["fit_check_prompt"] or "") if "fit_check_prompt" in meta else None,
         )
         base = {
             "item_type": "kit",
@@ -843,6 +867,14 @@ class ModelCatalog:
             merged_meta["material"] = idx_meta.get("material") or "PLA"
             merged_meta["demand_tier"] = idx_meta.get("demand_tier") or "B"
             merged_meta["thumb_url"] = self._resolve_thumb_url(str(idx_meta.get("thumb") or ""))
+            if "required_materials" in idx_meta:
+                merged_meta["required_materials"] = idx_meta["required_materials"]
+            if "fit_check_prompt" in idx_meta:
+                merged_meta["fit_check_prompt"] = idx_meta["fit_check_prompt"]
+            if "hardware_needed" in idx_meta:
+                merged_meta["hardware_needed"] = idx_meta["hardware_needed"]
+            if "print_notes" in idx_meta:
+                merged_meta["print_notes"] = idx_meta["print_notes"]
         merged_meta.update(sidecar)
         return stats.to_dict(
             material=material,

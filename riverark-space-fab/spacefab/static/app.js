@@ -143,27 +143,55 @@
   // Mode & Tab Navigation (Buyer Storefront + Designer Studio vs Operator Portal)
   // ---------------------------------------------------------------------------
 
+  function hasAdminToken() {
+    try { return Boolean((localStorage.getItem('adosia_operator_token') || '').trim()); } catch (_) { return false; }
+  }
+
+  function isOperatorUnlocked() {
+    if (hasAdminToken()) return true;
+    var u = state.authUser;
+    return Boolean(u && Array.isArray(u.roles) && u.roles.indexOf('operator') !== -1);
+  }
+
+  function isDesignerUnlocked() {
+    if (hasAdminToken()) return true;
+    return Boolean(state.authUser);
+  }
+
   function switchTab(tabId) {
+    if (tabId === 'custom-stl') {
+      switchTab('studio');
+      var stlInp = document.getElementById('stlFileInput');
+      if (stlInp) stlInp.click();
+      return;
+    }
     state.activeTab = tabId;
     var isOp = (tabId === 'orders' || tabId === 'fleet');
+    var opOpen = isOperatorUnlocked();
     state.mode = isOp ? 'operator' : 'buyer';
 
     document.getElementById('buyerNav').style.display = isOp ? 'none' : 'flex';
-    document.getElementById('operatorNav').style.display = isOp ? 'flex' : 'none';
+    document.getElementById('operatorNav').style.display = (isOp && opOpen) ? 'flex' : 'none';
     var modeBtn = document.getElementById('btnModeToggle');
-    modeBtn.textContent = isOp ? '← Back to Storefront' : 'Operator Portal';
-    modeBtn.classList.toggle('is-operator', isOp);
+    if (modeBtn) {
+      modeBtn.textContent = isOp ? '← Back to Marketplace' : 'For Makers';
+      modeBtn.classList.toggle('is-operator', isOp);
+    }
 
+    // Keep Marketplace highlighted when viewing a product detail page (#tab-studio)
+    var navHighlight = tabId === 'studio' ? 'marketplace' : tabId;
     document.querySelectorAll('.tab-btn').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.tab === tabId);
+      b.classList.toggle('active', b.dataset.tab === navHighlight);
     });
     document.querySelectorAll('.tab-panel').forEach(function (p) {
       p.classList.toggle('active', p.id === 'tab-' + tabId);
     });
 
-    if (tabId === 'orders') loadOrdersAndAttestations();
-    if (tabId === 'fleet') loadPrinters();
-    if (tabId === 'designer') loadDesignerEarnings();
+    if (typeof renderPortalAuthGates === 'function') renderPortalAuthGates();
+
+    if (tabId === 'orders' && opOpen) loadOrdersAndAttestations();
+    if (tabId === 'fleet' && opOpen) loadPrinters();
+    if (tabId === 'designer' && isDesignerUnlocked()) loadDesignerEarnings();
     if (tabId === 'studio') {
       renderCatalogStrip();
       renderSelectedItem(true);
@@ -177,6 +205,13 @@
   document.getElementById('btnModeToggle').addEventListener('click', function () {
     switchTab(state.mode === 'buyer' ? 'orders' : 'marketplace');
   });
+  var btnFooterOp = document.getElementById('btnFooterOperator');
+  if (btnFooterOp) {
+    btnFooterOp.addEventListener('click', function () {
+      switchTab('orders');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
   document.getElementById('brandHome').addEventListener('click', function () { switchTab('marketplace'); });
   document.getElementById('brandHome').addEventListener('keydown', function (e) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab('marketplace'); }
@@ -186,8 +221,10 @@
     switchTab('marketplace');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
-  document.getElementById('btnHeroStudio').addEventListener('click', function () { switchTab('studio'); });
-  document.getElementById('btnHeroPublish').addEventListener('click', function () { switchTab('designer'); });
+  var btnHeroSt = document.getElementById('btnHeroStudio');
+  if (btnHeroSt) btnHeroSt.addEventListener('click', function () { switchTab('studio'); });
+  var btnHeroPub = document.getElementById('btnHeroPublish');
+  if (btnHeroPub) btnHeroPub.addEventListener('click', function () { switchTab('designer'); });
   document.getElementById('btnHeroUpload').addEventListener('click', function () {
     document.getElementById('stlFileInput').click();
   });
@@ -668,7 +705,7 @@
           mediaHtml +
           '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
           creatorIconHtml +
-          '<div class="thumb-hover-pill">Inspect in 3D Studio &rarr;</div>' +
+          '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>' +
         '</div>' +
         '<div class="product-body">' +
           '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
@@ -684,7 +721,7 @@
           '<div class="product-footer">' +
             '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
             '<div class="product-actions">' +
-              '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">3D Studio</button>' +
+              '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">View Details</button>' +
               '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
             '</div>' +
           '</div>' +
@@ -936,9 +973,44 @@
   });
   document.getElementById('cartShipSelect').addEventListener('change', renderCartDrawer);
 
+  function validateShippingFields(nameEl, addrEl, zipEl, shipMethod) {
+    [nameEl, addrEl, zipEl].forEach(function (el) {
+      if (el) el.classList.remove('field-invalid');
+    });
+    var nameVal = (nameEl && nameEl.value || '').trim();
+    var addrVal = (addrEl && addrEl.value || '').trim();
+    var zipVal = (zipEl && zipEl.value || '').trim();
+    if (nameVal.length < 2) {
+      if (nameEl) { nameEl.classList.add('field-invalid'); nameEl.focus(); }
+      toast('Please enter your full name for delivery.', 'err');
+      return null;
+    }
+    if (shipMethod !== 'local_pickup') {
+      if (addrVal.length < 5) {
+        if (addrEl) { addrEl.classList.add('field-invalid'); addrEl.focus(); }
+        toast('Please enter a valid street address for shipping.', 'err');
+        return null;
+      }
+      if (zipVal.length < 3) {
+        if (zipEl) { zipEl.classList.add('field-invalid'); zipEl.focus(); }
+        toast('Please enter your postal / ZIP code.', 'err');
+        return null;
+      }
+    }
+    return { buyer_name: nameVal, shipping_address: addrVal, shipping_zip: zipVal };
+  }
+
   document.getElementById('btnCartCheckout').addEventListener('click', async function () {
     if (!state.cart.length) return;
     var printerId = document.getElementById('cartPrinterSelect').value || 'auto';
+    var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
+    var validated = validateShippingFields(
+      document.getElementById('cartBuyerName'),
+      document.getElementById('cartShippingAddress'),
+      document.getElementById('cartShippingZip'),
+      shipMethod
+    );
+    if (!validated) return;
     try {
       var res = await api('/api/orders', {
         method: 'POST',
@@ -957,12 +1029,12 @@
               quantity: c.quantity,
             };
           }),
-          shipping_method: document.getElementById('cartShipSelect').value || 'usps_ground',
+          shipping_method: shipMethod,
           buyer_region: document.getElementById('cartRegionSelect').value || state.buyerRegion || 'US',
           machine_id: printerId,
-          buyer_name: document.getElementById('cartBuyerName').value || document.getElementById('buyerName').value || 'Community Buyer',
-          shipping_address: document.getElementById('cartShippingAddress').value || document.getElementById('shippingAddress').value || '',
-          shipping_zip: document.getElementById('cartShippingZip').value || document.getElementById('shippingZip').value || '33101',
+          buyer_name: validated.buyer_name,
+          shipping_address: validated.shipping_address,
+          shipping_zip: validated.shipping_zip,
         }),
       });
       document.getElementById('cartDrawerBackdrop').classList.remove('open');
@@ -1441,10 +1513,14 @@
       royTag.style.display = 'none';
     }
 
-    document.getElementById('stageEngineTag').textContent =
-      q.slicer_engine === 'analytical' ? 'Analytical Slicer' : (q.slicer_engine + ' CLI');
-    document.getElementById('slicerBadge').innerHTML =
-      '<span class="dot"></span> ' + (q.slicer_engine === 'analytical' ? 'Slicer Ready' : (q.slicer_engine + ' Live'));
+    var stEng = document.getElementById('stageEngineTag');
+    if (stEng) {
+      stEng.textContent = q.slicer_engine === 'analytical' ? 'Analytical Slicer' : (q.slicer_engine + ' CLI');
+    }
+    var sBadge = document.getElementById('slicerBadge');
+    if (sBadge) {
+      sBadge.innerHTML = '<span class="dot"></span> ' + (q.slicer_engine === 'analytical' ? 'Slicer Ready' : (q.slicer_engine + ' Live'));
+    }
     document.getElementById('matLabel').textContent = q.material_label || state.material;
 
     var inspectPill = document.getElementById('stageInspectPill');
@@ -1980,7 +2056,6 @@
       designer_address: document.getElementById('desAddress').value.trim(),
       royalty_ada: parseFloat(document.getElementById('desRoyalty').value) || 0,
       tags: document.getElementById('desTags').value.trim(),
-      is_ra_official: document.getElementById('desRaOfficial').checked,
       designer_icon_url: state.designerIconUrl || (state.authUser && state.authUser.badge_icon_url) || '',
     };
     if (state.designerMode === 'kit') {
@@ -2024,7 +2099,7 @@
       var wrap = document.getElementById('designerEarningsList');
       var list = data.earnings || [];
       if (!list.length) {
-        wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">Ship an order in the Operator Portal to settle the first atomic Cardano Plutus V3 Designer Royalty tx.</div>';
+        wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">No completed shipments yet. Once shoppers order your published designs, every settled ADA payout appears here automatically.</div>';
         return;
       }
       wrap.innerHTML = list.map(function (row) {
@@ -2074,7 +2149,10 @@
     }
     renderPrinterSelector();
     renderCartPrinterSelect();
-    renderFleetList();
+    if (isOperatorUnlocked()) {
+      renderFleetList();
+      if (typeof renderOperatorReadiness === 'function') renderOperatorReadiness();
+    }
   }
 
   function renderCartPrinterSelect(overrideList) {
@@ -2237,7 +2315,9 @@
 
   function renderFleetList() {
     var wrap = document.getElementById('fleetList');
+    if (!wrap) return;
     wrap.innerHTML = '';
+    if (!isOperatorUnlocked()) return;
     var fleetNodes = state.authUser ? state.operatorPrinters : state.printers;
     fleetNodes.forEach(function (p) {
       var pMats = p.supported_materials || ALL_MATERIALS;
@@ -2571,6 +2651,13 @@
   document.getElementById('btnProceedToPay').addEventListener('click', async function () {
     var item = currentItem();
     if (!item) return;
+    var validated = validateShippingFields(
+      document.getElementById('buyerName'),
+      document.getElementById('shippingAddress'),
+      document.getElementById('shippingZip'),
+      state.shippingMethod
+    );
+    if (!validated) return;
     var btn = document.getElementById('btnProceedToPay');
     btn.disabled = true;
     try {
@@ -2588,9 +2675,9 @@
         quantity: state.quantity,
         machine_id: state.selectedPrinterId || 'auto',
         sort_strategy: state.sortStrategy || 'best_value',
-        buyer_name: document.getElementById('buyerName').value || 'Community Buyer',
-        shipping_address: document.getElementById('shippingAddress').value || '',
-        shipping_zip: document.getElementById('shippingZip').value || '33101',
+        buyer_name: validated.buyer_name,
+        shipping_address: validated.shipping_address,
+        shipping_zip: validated.shipping_zip,
       };
       var res = await api('/api/orders', {
         method: 'POST',
@@ -2657,17 +2744,25 @@
     if (e.target.files && e.target.files[0]) uploadCornerBadgeIcon(e.target.files[0]);
   });
 
+  function persistActiveCheckoutOrder(orderId) {
+    try {
+      if (orderId) localStorage.setItem('adosia_active_checkout_order_id', String(orderId));
+      else localStorage.removeItem('adosia_active_checkout_order_id');
+    } catch (_) {}
+  }
+
   function showOrderReceipt(order) {
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
+    persistActiveCheckoutOrder('');
     setCheckoutStep(3);
     document.getElementById('receiptMeta').textContent =
-      order.model_name + ' · Paid via ' + (order.payment_rail === 'stripe_card' ? 'Visa / Apple Pay' : 'riverArk USD');
+      order.model_name + ' · Paid via ' + (order.payment_rail === 'stripe_card' ? 'Visa / Apple Pay' : 'Bitcoin / riverArk USD');
     document.getElementById('receiptDetails').innerHTML =
       '<div><span>Order ID</span><strong class="mono">' + escapeHtml(order.order_id) + '</strong></div>' +
       '<div><span>Total Paid</span><strong class="num">$' + Number(order.total_usd || 0).toFixed(2) + ' USD</strong></div>' +
-      '<div><span>Assigned Maker Node</span><strong>' + escapeHtml(order.machine_id) + '</strong></div>' +
-      '<div><span>Print Queue Status</span><strong>' + escapeHtml(order.print_job_id || order.fulfillment_status || 'Queued') + '</strong></div>';
+      '<div><span>Assigned Maker</span><strong>' + escapeHtml(order.machine_id) + '</strong></div>' +
+      '<div><span>Order Status</span><strong>' + escapeHtml(order.print_job_id || order.fulfillment_status || 'Queued') + '</strong></div>';
     document.getElementById('btnReceiptTrack').href = '/track/' + encodeURIComponent(order.order_id);
     document.getElementById('btnReceiptSlip').href = '/api/orders/' + encodeURIComponent(order.order_id) + '/packing-slip';
   }
@@ -2679,6 +2774,9 @@
     if (backBtn) backBtn.style.display = checkoutFromSingle ? 'inline-flex' : 'none';
     state.activeOrder = resp.order;
     state.activeOrderResp = resp;
+    if (resp.order && resp.order.order_id && resp.order.payment_status !== 'paid') {
+      persistActiveCheckoutOrder(resp.order.order_id);
+    }
 
     // Uber-style Open Maker Pool Broadcast: wait live for first bonded operator to accept
     if (resp.awaiting_operator_claim || (resp.order && resp.order.fulfillment_status === 'open_for_claim')) {
@@ -2751,6 +2849,7 @@
     document.getElementById('checkoutModal').classList.remove('open');
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
+    persistActiveCheckoutOrder('');
     state.activeOrder = null;
     state.activeOrderResp = null;
   }
@@ -2843,6 +2942,12 @@
   // ---------------------------------------------------------------------------
 
   async function loadOrdersAndAttestations() {
+    if (!isOperatorUnlocked()) {
+      state.orders = [];
+      state.attestations = [];
+      state.poolOrders = [];
+      return;
+    }
     var ordersUrl = state.authUser ? '/api/orders?scope=mine' : '/api/orders';
     var [ordData, attData, poolData] = await Promise.all([
       api(ordersUrl),
@@ -3245,18 +3350,26 @@
     });
   }
 
-  document.getElementById('btnAdminToken').addEventListener('click', function () {
-    var current = localStorage.getItem('adosia_operator_token') || '';
-    var next = window.prompt('Enter ADOSIA_ADMIN_TOKEN (leave blank to clear):', current);
-    if (next === null) return;
-    if (next.trim()) {
-      localStorage.setItem('adosia_operator_token', next.trim());
-      toast('Operator token saved in browser storage.', 'ok');
-    } else {
-      localStorage.removeItem('adosia_operator_token');
-      toast('Operator token cleared.', 'ok');
-    }
-  });
+  var btnAdmTok = document.getElementById('btnAdminToken');
+  if (btnAdmTok) {
+    btnAdmTok.addEventListener('click', function () {
+      var current = localStorage.getItem('adosia_operator_token') || '';
+      var next = window.prompt('Enter ADOSIA_ADMIN_TOKEN (leave blank to clear):', current);
+      if (next === null) return;
+      if (next.trim()) {
+        localStorage.setItem('adosia_operator_token', next.trim());
+        toast('Operator token saved in browser storage.', 'ok');
+      } else {
+        localStorage.removeItem('adosia_operator_token');
+        toast('Operator token cleared.', 'ok');
+      }
+      renderAuthUI();
+      if (isOperatorUnlocked()) {
+        loadPrinters();
+        if (state.activeTab === 'orders') loadOrdersAndAttestations();
+      }
+    });
+  }
 
   document.getElementById('btnSyncCardano').addEventListener('click', async function () {
     var addr = document.getElementById('syncScriptAddr').value.trim();
@@ -3436,6 +3549,153 @@
         if (bOpS) bOpS.addEventListener('click', function () { openAuthModal('operator'); });
       }
     }
+
+    renderPortalAuthGates();
+    renderOperatorReadiness();
+  }
+
+  function renderOperatorReadiness() {
+    var strip = document.getElementById('opReadinessStrip');
+    if (!strip || !isOperatorUnlocked()) return;
+    var u = state.authUser;
+    var myNodes = state.authUser ? state.operatorPrinters : state.printers;
+    var activeNodes = (myNodes || []).filter(function (p) { return p.status === 'Active'; });
+    var hasWallet = Boolean((u && u.cardano_address) || activeNodes.some(function (p) { return p.operator_pkh && p.operator_pkh !== '0'.repeat(56); }));
+    var minRoyalty = activeNodes.length
+      ? Math.min.apply(null, activeNodes.map(function (p) { return Number(p.available_royalty_ada != null ? p.available_royalty_ada : (p.royalty_wallet_ada || 0)); }))
+      : 0;
+    var royaltyOk = activeNodes.length > 0 && minRoyalty >= 5.0;
+    var onchainCount = activeNodes.filter(function (p) { return p.onchain_verified; }).length;
+
+    strip.innerHTML =
+      '<div class="op-ready-card ' + (hasWallet ? 'ok' : 'warn') + '">' +
+        '<div>' +
+          '<div class="op-ready-title">' + (hasWallet ? '✓ 1. Cardano Wallet Linked' : '1. Link Cardano Wallet') + '</div>' +
+          '<div class="op-ready-sub">' + (u && u.cardano_address ? escapeHtml(u.cardano_address.slice(0, 16)) + '...' : 'Connect Lace/Eternl or address for ADA bonds') + '</div>' +
+        '</div>' +
+        (!hasWallet ? '<button type="button" class="btn btn-secondary btn-sm" id="btnReadyWallet">Connect</button>' : '') +
+      '</div>' +
+      '<div class="op-ready-card ' + (activeNodes.length ? 'ok' : 'warn') + '">' +
+        '<div>' +
+          '<div class="op-ready-title">' + (activeNodes.length ? ('✓ 2. ' + activeNodes.length + ' Active Bonded Printer' + (activeNodes.length > 1 ? 's' : '')) : '2. Register a Printer Node') + '</div>' +
+          '<div class="op-ready-sub">' + (activeNodes.length ? (onchainCount ? (onchainCount + ' synced on-chain via Koios/Kupo') : 'Active in local/staging fleet') : 'Add your printer & lock min 200 ADA bond') + '</div>' +
+        '</div>' +
+        (!activeNodes.length ? '<button type="button" class="btn btn-secondary btn-sm" id="btnReadyFleet">Add Node</button>' : '') +
+      '</div>' +
+      '<div class="op-ready-card ' + (royaltyOk ? 'ok' : 'warn') + '">' +
+        '<div>' +
+          '<div class="op-ready-title">' + (royaltyOk ? '✓ 3. Wallet B Royalty ADA Ready' : '3. Fund Wallet B (Royalties & Gas)') + '</div>' +
+          '<div class="op-ready-sub">' + (activeNodes.length ? (minRoyalty.toFixed(1) + ' ADA available for creator payouts') : 'Required before claiming paid jobs') + '</div>' +
+        '</div>' +
+        (!royaltyOk ? '<button type="button" class="btn btn-secondary btn-sm" id="btnReadyGas">Top Up</button>' : '') +
+      '</div>';
+
+    var bW = document.getElementById('btnReadyWallet');
+    if (bW) bW.addEventListener('click', openWalletModal);
+    var bF = document.getElementById('btnReadyFleet');
+    if (bF) bF.addEventListener('click', function () {
+      switchTab('fleet');
+      var p = document.getElementById('addPrinterPanel');
+      if (p) p.style.display = 'block';
+    });
+    var bG = document.getElementById('btnReadyGas');
+    if (bG) bG.addEventListener('click', function () { switchTab('fleet'); });
+  }
+
+  function renderPortalAuthGates() {
+    var u = state.authUser;
+    var opOpen = isOperatorUnlocked();
+    var desOpen = isDesignerUnlocked();
+
+    // Update Operator Nav visibility strictly based on unlocked status
+    var opNav = document.getElementById('operatorNav');
+    if (opNav) {
+      opNav.style.display = (state.mode === 'operator' && opOpen) ? 'flex' : 'none';
+    }
+
+    // 1. Operator Portal Auth Gates (#tab-orders & #tab-fleet)
+    var opGateHtml = '';
+    if (!u && !hasAdminToken()) {
+      opGateHtml =
+        '<div class="portal-gate-icon"><img src="/assets/adosia-icon.png" alt="Adosia" /></div>' +
+        '<h2>Operator Portal</h2>' +
+        '<p>Sign in with your maker account to view your assigned print queue, claim local jobs, manage your bonded 3D printers, and generate shipping labels.</p>' +
+        '<div class="portal-gate-points">' +
+          '<div>&bull; <strong>Private Fulfillment Queue:</strong> Buyer shipping details &amp; STL bundles are isolated to your signed-in operator account.</div>' +
+          '<div>&bull; <strong>Direct USD Payouts:</strong> Receive 100% direct USD via Stripe Connect &amp; riverArk (Verified Cash App / Strike).</div>' +
+          '<div>&bull; <strong>Refundable Cardano Bond:</strong> Stake min 200 ADA to earn print orders and keep 100% of your staking rewards.</div>' +
+        '</div>' +
+        '<div class="portal-gate-actions">' +
+          '<button type="button" class="btn btn-cta" data-gate-signin="operator">Sign In to Operator Portal</button>' +
+          '<button type="button" class="btn-link-muted" data-gate-back="marketplace">&larr; Back to Marketplace</button>' +
+        '</div>';
+    } else if (u && !opOpen) {
+      opGateHtml =
+        '<div class="portal-gate-icon"><img src="/assets/adosia-icon.png" alt="Adosia" /></div>' +
+        '<h2>Activate Operator Access</h2>' +
+        '<p>You are signed in as <strong>' + escapeHtml(u.display_name || u.email) + '</strong>. Enable the Operator role to register 3D printers, claim open jobs, and manage local fulfillment.</p>' +
+        '<div class="portal-gate-actions">' +
+          '<button type="button" class="btn btn-cta" data-gate-enable-op="1">Enable Operator Access</button>' +
+          '<button type="button" class="btn-link-muted" data-gate-back="marketplace">&larr; Back to Marketplace</button>' +
+        '</div>';
+    }
+
+    ['opOrders', 'opFleet'].forEach(function (prefix) {
+      var gate = document.getElementById(prefix + 'AuthGate');
+      var ws = document.getElementById(prefix + 'Workspace');
+      if (gate) {
+        gate.style.display = opOpen ? 'none' : 'block';
+        if (!opOpen) gate.innerHTML = opGateHtml;
+      }
+      if (ws) ws.style.display = opOpen ? 'block' : 'none';
+    });
+
+    // 2. Designer Studio Auth Gate (#tab-designer)
+    var desGate = document.getElementById('designerAuthGate');
+    var desWs = document.getElementById('designerWorkspace');
+    if (desGate) {
+      desGate.style.display = desOpen ? 'none' : 'block';
+      if (!desOpen) {
+        desGate.innerHTML =
+          '<div class="portal-gate-icon"><img src="/assets/adosia-icon.png" alt="Adosia" /></div>' +
+          '<h2>Sell 3D Designs on Adosia</h2>' +
+          '<p>Sign in to upload watertight .STL parts or multi-part kits, set your creator badge icon, and earn automatic Cardano ADA royalties every time a print ships.</p>' +
+          '<div class="portal-gate-points">' +
+            '<div>&bull; <strong>Instant Manifold Check:</strong> Automated watertight &amp; build-plate validation before publishing.</div>' +
+            '<div>&bull; <strong>Automatic ADA Royalties:</strong> Paid directly to your Cardano wallet on every shipped order.</div>' +
+            '<div>&bull; <strong>Brand Your Listings:</strong> Upload a custom corner icon displayed on all your Marketplace cards.</div>' +
+          '</div>' +
+          '<div class="portal-gate-actions">' +
+            '<button type="button" class="btn btn-cta" data-gate-signin="designer">Sign In to Publish Designs</button>' +
+            '<button type="button" class="btn-link-muted" data-gate-back="marketplace">&larr; Back to Marketplace</button>' +
+          '</div>';
+      }
+    }
+    if (desWs) desWs.style.display = desOpen ? 'block' : 'none';
+
+    // Bind gate buttons
+    document.querySelectorAll('[data-gate-signin]').forEach(function (btn) {
+      btn.addEventListener('click', function () { openAuthModal(btn.dataset.gateSignin || 'operator'); });
+    });
+    document.querySelectorAll('[data-gate-back]').forEach(function (btn) {
+      btn.addEventListener('click', function () { switchTab('marketplace'); });
+    });
+    document.querySelectorAll('[data-gate-enable-op]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          var res = await api('/api/auth/enable-role', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role: 'operator' }),
+          });
+          state.authUser = res.user;
+          renderAuthUI();
+          loadPrinters();
+          loadOrdersAndAttestations();
+          toast('Operator Portal unlocked for your account.', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
   }
 
   async function loadAuthSession() {
@@ -3760,6 +4020,29 @@
     window.addEventListener('scroll', hideTip, true);
   }
 
+  async function restorePendingCheckout() {
+    var savedId = '';
+    try { savedId = (localStorage.getItem('adosia_active_checkout_order_id') || '').trim(); } catch (_) {}
+    if (!savedId) return;
+    try {
+      var st = await api('/api/orders/' + encodeURIComponent(savedId) + '/status');
+      if (!st || !st.order) {
+        persistActiveCheckoutOrder('');
+        return;
+      }
+      if (st.order.payment_status === 'paid') {
+        document.getElementById('checkoutModal').classList.add('open');
+        showOrderReceipt(st.order);
+      } else if (st.order.payment_status === 'pending' || st.order.fulfillment_status === 'open_for_claim') {
+        openCheckoutModal(st, false);
+      } else {
+        persistActiveCheckoutOrder('');
+      }
+    } catch (_) {
+      persistActiveCheckoutOrder('');
+    }
+  }
+
   // Boot
   initFloatingTooltips();
   renderSwatches();
@@ -3769,6 +4052,7 @@
   loadAuthSession().then(function () {
     loadCatalog();
     loadPrinters();
+    restorePendingCheckout();
     try {
       var params = new URLSearchParams(window.location.search);
       var reqTab = params.get('tab');

@@ -2637,6 +2637,8 @@ def make_handler(app: SpaceFabApp):
                         if not str(body.get("designer_icon_url") or "").strip() and user.get("badge_icon_url"):
                             body["designer_icon_url"] = user["badge_icon_url"]
                     pub_type = str(body.get("publish_type") or "single").lower()
+                    # Only authenticated RiverArk admins may mint Official catalog items ($0 RA fee waiver)
+                    allow_ra_official = bool(body.get("is_ra_official", False)) and self._has_admin_token()
                     tags = body.get("tags")
                     if isinstance(tags, str):
                         tags = [t.strip() for t in tags.split(",") if t.strip()]
@@ -2666,7 +2668,7 @@ def make_handler(app: SpaceFabApp):
                             designer_handle=str(body.get("designer_handle") or "Community Designer"),
                             designer_address=str(body.get("designer_address") or ""),
                             royalty_ada=float(body.get("royalty_ada") or 0.0),
-                            is_ra_official=bool(body.get("is_ra_official", False)),
+                            is_ra_official=allow_ra_official,
                             license_name=str(body.get("license") or "MIT Open Hardware"),
                             designer_icon_url=str(body.get("designer_icon_url") or ""),
                         )
@@ -2684,7 +2686,7 @@ def make_handler(app: SpaceFabApp):
                             designer_handle=str(body.get("designer_handle") or "Community Designer"),
                             designer_address=str(body.get("designer_address") or ""),
                             royalty_ada=float(body.get("royalty_ada") or 0.0),
-                            is_ra_official=bool(body.get("is_ra_official", False)),
+                            is_ra_official=allow_ra_official,
                             license_name=str(body.get("license") or "MIT Open Hardware"),
                             designer_icon_url=str(body.get("designer_icon_url") or ""),
                         )
