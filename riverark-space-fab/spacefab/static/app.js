@@ -572,10 +572,6 @@
     grid.innerHTML = '';
     WEBGL_THUMB_QUEUE = [];
 
-    document.getElementById('heroCatalogStat').innerHTML =
-      '<span class="dot orange"></span> ' + state.catalogKitsCount + ' Multi-Part Kits &middot; ' +
-      state.catalogSinglesCount.toLocaleString() + ' Single Parts';
-
     var hasFilters = Boolean(
       state.searchQuery.trim() ||
       state.categoryFilter !== 'all' ||
@@ -1973,8 +1969,6 @@
     document.getElementById('oracleVkey').textContent = data.oracle_vkey || '';
     var activePrinters = state.printers.filter(function (p) { return p.status === 'Active'; });
     var totalBond = activePrinters.reduce(function (acc, p) { return acc + (p.bond_ada || 0); }, 0);
-    document.getElementById('heroFleetStat').innerHTML =
-      '<span class="dot blue"></span> ' + activePrinters.length + ' Active Bonded Printers (' + Math.round(totalBond).toLocaleString() + ' ADA Bonded)';
     var kpiBonded = document.getElementById('opKpiBonded');
     if (kpiBonded) kpiBonded.textContent = Math.round(totalBond).toLocaleString() + ' ADA';
 
