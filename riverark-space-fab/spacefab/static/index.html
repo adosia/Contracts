@@ -458,108 +458,143 @@
     </section>
 
     <!-- ================================================================
-         TAB 3: DESIGNER PUBLISHING STUDIO & CARDANO ROYALTY DASHBOARD
+         TAB 3: DESIGNER PUBLISHING STUDIO
          ================================================================ -->
     <section id="tab-designer" class="tab-panel">
+      <div class="des-header">
+        <div>
+          <h2 class="des-title">Designer Studio</h2>
+          <p class="des-sub">Upload watertight 3D models or multi-part kits and earn automatic ADA royalties every time a maker prints and ships your design.</p>
+        </div>
+        <div class="seg-group des-mode-seg" id="designerModeSeg">
+          <button class="seg-btn active" data-dmode="single" type="button">Single Part</button>
+          <button class="seg-btn" data-dmode="kit" type="button">Multi-Part Kit</button>
+        </div>
+      </div>
+
       <div class="ops-grid">
         <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Designer Publishing Studio</h2>
-              <p>Upload a single STL or assemble a multi-part Kit. Every mesh runs a live watertight manifold &amp; 220x220x250 mm bed-fit check before going live. Earn direct P2P ADA royalties on Cardano every time an operator prints and ships your design.</p>
-            </div>
-          </div>
-
-          <div class="seg-group" id="designerModeSeg" style="margin-bottom:16px">
-            <button class="seg-btn active" data-dmode="single" type="button">Publish Single Part</button>
-            <button class="seg-btn" data-dmode="kit" type="button">Publish Multi-Part Kit</button>
-          </div>
-
-          <form id="designerForm">
-            <div class="field-grid">
-              <div class="field-full">
-                <label class="f-lbl">Design / Kit Title</label>
-                <input id="desName" type="text" placeholder="e.g. Modular Off-Grid Solar Cable Gland Kit" required />
-              </div>
-              <div>
-                <label class="f-lbl">Category</label>
-                <select id="desCategory">
-                  <option>Doomsday &amp; Off-Grid</option>
-                  <option>Landscaping &amp; Irrigation</option>
-                  <option>Field Tools</option>
-                  <option>Workshop &amp; tools</option>
-                  <option>Home repair &amp; spares</option>
-                  <option>Kitchen &amp; dining</option>
-                  <option>Storage &amp; organization</option>
-                  <option>Electronics &amp; maker</option>
-                  <option>Aerospace &amp; Hardware</option>
-                </select>
-              </div>
-              <div>
-                <label class="f-lbl">Recommended Material</label>
-                <select id="desMaterial">
-                  <option value="PETG">PETG (Tough / Outdoor)</option>
-                  <option value="ASA">ASA (UV-Resistant Outdoor / Auto)</option>
-                  <option value="PLA">PLA (Precision / Indoor)</option>
-                  <option value="ABS">ABS (Heat Resistant)</option>
-                  <option value="TPU">TPU (Flexible / Gasket)</option>
-                </select>
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Short Tagline</label>
-                <input id="desTagline" type="text" placeholder="One-line summary shown on the Marketplace card" />
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Description &amp; Assembly Notes</label>
-                <input id="desDescription" type="text" placeholder="Print orientation, clearances, hardware needed, assembly steps..." />
-              </div>
-              <div>
-                <label class="f-lbl">Designer Handle</label>
-                <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
-              </div>
-              <div>
-                <label class="f-lbl">License</label>
-                <select id="desLicense">
-                  <option>MIT Open Hardware</option>
-                  <option>CC-BY 4.0</option>
-                  <option>Adosia Commercial Print License</option>
-                </select>
-              </div>
-              <div class="field-full">
-                <label class="f-lbl">Cardano Payout Address (for P2P ADA Royalties on every shipped print)</label>
-                <input id="desAddress" type="text" placeholder="addr1q... (leave blank for 0 ADA / RiverArk Official)" />
-              </div>
-              <div>
-                <label class="f-lbl">Per-Print Royalty (ADA)</label>
-                <input id="desRoyalty" type="number" min="0" max="50" step="0.5" value="2.0" />
-              </div>
-              <div>
-                <label class="f-lbl">Tags (comma separated)</label>
-                <input id="desTags" type="text" placeholder="waterproof, survival, petg, threaded" />
-              </div>
-              <div class="field-full">
-                <label class="check-row">
-                  <input id="desRaOfficial" type="checkbox" />
-                  <span>Mark as <strong>RiverArk Official (RA)</strong> design (routes ADA royalty to RiverArk Treasury)</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="hw-box" style="margin-top:14px">
-              <div class="section-label">
-                <span>STL Files &amp; Watertight Pre-Flight Validator</span>
-                <span id="desFileCount" class="val">0 files attached</span>
+          <form id="designerForm" class="des-form">
+            <!-- Step 1: Drop STL Files First -->
+            <div class="des-step">
+              <div class="des-step-head">
+                <span class="des-step-num">1</span>
+                <span class="des-step-lbl">Upload 3D Model Files (.STL)</span>
+                <span id="desFileCount" class="des-step-meta">0 files verified</span>
               </div>
               <input id="desFileInput" type="file" accept=".stl" multiple style="display:none" />
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button id="btnDesPickFiles" class="btn btn-secondary btn-sm" type="button">+ Attach .STL File(s) &amp; Run Pre-Flight</button>
-                <button id="btnDesClearFiles" class="btn btn-secondary btn-sm" type="button">Clear</button>
+              <div id="desDropzone" class="des-dropzone" role="button" tabindex="0">
+                <svg class="des-dz-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
+                <div class="des-dz-title">Drop .STL file(s) here or click to browse</div>
+                <div class="des-dz-sub">Instant watertight manifold &amp; 220&times;220&times;250 mm build-plate check</div>
               </div>
-              <div id="desPreflightList" style="margin-top:10px;display:flex;flex-direction:column;gap:8px"></div>
+              <div class="des-file-actions">
+                <button id="btnDesPickFiles" class="btn btn-secondary btn-sm" type="button">+ Add .STL File(s)</button>
+                <button id="btnDesClearFiles" class="btn btn-secondary btn-sm" type="button">Clear Files</button>
+              </div>
+              <div id="desPreflightList" class="des-preflight-list"></div>
             </div>
 
-            <button type="submit" id="btnDesPublish" class="btn btn-cta" style="margin-top:12px">
-              Publish Verified Design to Marketplace
+            <!-- Step 2: Essential Listing Info -->
+            <div class="des-step">
+              <div class="des-step-head">
+                <span class="des-step-num">2</span>
+                <span class="des-step-lbl">Listing Details</span>
+              </div>
+              <div class="field-grid">
+                <div class="field-full">
+                  <label class="f-lbl" for="desName">Design / Kit Title</label>
+                  <input id="desName" type="text" placeholder="e.g. Modular Solar Cable Gland Kit" required />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desCategory">Category</label>
+                  <select id="desCategory">
+                    <option>Doomsday &amp; Off-Grid</option>
+                    <option>Landscaping &amp; Irrigation</option>
+                    <option>Field Tools</option>
+                    <option>Workshop &amp; tools</option>
+                    <option>Home repair &amp; spares</option>
+                    <option>Kitchen &amp; dining</option>
+                    <option>Storage &amp; organization</option>
+                    <option>Electronics &amp; maker</option>
+                    <option>Aerospace &amp; Hardware</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="f-lbl" for="desMaterial">Recommended Material</label>
+                  <select id="desMaterial">
+                    <option value="PETG">PETG (Tough / Outdoor)</option>
+                    <option value="ASA">ASA (UV-Resistant Outdoor / Auto)</option>
+                    <option value="PLA">PLA (Precision / Indoor)</option>
+                    <option value="ABS">ABS (Heat Resistant)</option>
+                    <option value="TPU">TPU (Flexible / Gasket)</option>
+                  </select>
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl" for="desDescription">Description &amp; Print Notes</label>
+                  <input id="desDescription" type="text" placeholder="What it does, orientation, clearances, or extra hardware needed..." />
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 3: Royalty Payout -->
+            <div class="des-step">
+              <div class="des-step-head">
+                <span class="des-step-num">3</span>
+                <span class="des-step-lbl">Royalty Payout (Cardano)</span>
+              </div>
+              <div class="field-grid">
+                <div class="field-full">
+                  <label class="f-lbl" for="desAddress">Your Cardano Payout Address</label>
+                  <input id="desAddress" type="text" placeholder="addr1q... (receives direct P2P ADA on every shipped print)" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desRoyalty">Royalty per Print (ADA)</label>
+                  <input id="desRoyalty" type="number" min="0" max="50" step="0.5" value="2.0" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desHandle">Creator Handle</label>
+                  <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Optional Metadata Drawer (Keeps Main Form Clean) -->
+            <details class="pdp-drawer">
+              <summary class="pdp-drawer-sum">
+                <span class="pdp-drawer-title">Optional Metadata</span>
+                <span class="pdp-drawer-val">Tagline, License, Tags</span>
+              </summary>
+              <div class="pdp-drawer-body">
+                <div class="field-grid">
+                  <div class="field-full">
+                    <label class="f-lbl" for="desTagline">Short Card Tagline</label>
+                    <input id="desTagline" type="text" placeholder="One-line summary shown on the Marketplace card" />
+                  </div>
+                  <div>
+                    <label class="f-lbl" for="desLicense">License</label>
+                    <select id="desLicense">
+                      <option>MIT Open Hardware</option>
+                      <option>CC-BY 4.0</option>
+                      <option>Adosia Commercial Print License</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="f-lbl" for="desTags">Search Tags (comma separated)</label>
+                    <input id="desTags" type="text" placeholder="waterproof, outdoor, petg, threaded" />
+                  </div>
+                  <div class="field-full">
+                    <label class="check-row">
+                      <input id="desRaOfficial" type="checkbox" />
+                      <span>Publish under <strong>RiverArk Official</strong> catalog</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <button type="submit" id="btnDesPublish" class="btn btn-cta">
+              Publish Design to Marketplace
             </button>
           </form>
         </div>
@@ -568,17 +603,17 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2>Cardano On-Chain Royalty &amp; Volume Engine</h2>
-                <p>Every shipped order (whether paid via Visa/Apple Pay or riverArk USD) executes an atomic Plutus V3 <code>RecordShipmentWithRoyalty</code> transaction paying the designer in ADA from the operator's separate Royalty Wallet.</p>
+                <h2>Creator Royalties</h2>
+                <p>Live ADA payouts settled directly to designers whenever a print ships.</p>
               </div>
             </div>
             <div class="ops-kpi-strip" style="grid-template-columns:1fr 1fr;margin-bottom:14px">
               <div class="kpi-card">
-                <span class="kpi-label">CARDANO ATTESTATION TXS</span>
+                <span class="kpi-label">SHIPPED PRINTS</span>
                 <strong id="desKpiTxs" class="kpi-val num blue">0</strong>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">ADA ROYALTIES SETTLED</span>
+                <span class="kpi-label">ROYALTIES SETTLED</span>
                 <strong id="desKpiAda" class="kpi-val num green">0 ADA</strong>
               </div>
             </div>
@@ -588,14 +623,14 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2>Zero-MTL Economic Flow</h2>
-                <p>Clean separation between fiat print settlement and Cardano IP royalties.</p>
+                <h2>How Royalties Work</h2>
+                <p>Zero invoices or payout requests - settled automatically on shipment.</p>
               </div>
             </div>
             <div class="flow-steps">
-              <div class="flow-step"><strong>1. Buyer pays USD</strong> via Visa / Apple Pay (Stripe Connect Direct Charge) or riverArk (Verified Cash App / Strike +1%).</div>
-              <div class="flow-step"><strong>2. Operator prints &amp; ships</strong> hardware from their Bambu / OctoPrint node and uploads carrier tracking.</div>
-              <div class="flow-step"><strong>3. Atomic Cardano Plutus V3 Tx</strong> updates the Operator's CIP-68 reputation, pays the Designer's ADA royalty + 0.5 ADA oracle fee from the Operator's Royalty Wallet, and anchors metadata label <code>6810</code>.</div>
+              <div class="flow-step"><strong>1. Shopper orders in USD</strong> using Visa, Apple Pay, or riverArk.</div>
+              <div class="flow-step"><strong>2. Local maker prints &amp; ships</strong> your part with carrier tracking.</div>
+              <div class="flow-step"><strong>3. Instant ADA payout</strong> lands directly in your Cardano wallet when shipment confirms.</div>
             </div>
           </div>
         </div>

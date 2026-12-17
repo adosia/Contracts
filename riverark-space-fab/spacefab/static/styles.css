@@ -3701,6 +3701,119 @@ details.co-adv-drawer {
 }
 .co-adv-body .cap-bar { background: #e4e4e7; }
 
+/* ==========================================================================
+   CLEAN 3-STEP DESIGNER PUBLISHING STUDIO
+   ========================================================================== */
+
+.des-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.des-title {
+  margin: 0;
+  font-size: 1.48rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+}
+.des-sub {
+  margin: 5px 0 0;
+  font-size: 0.86rem;
+  color: var(--text-2);
+  max-width: 580px;
+  line-height: 1.48;
+}
+.des-mode-seg {
+  min-width: 260px;
+}
+
+.des-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.des-step {
+  padding-bottom: 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.des-step-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.des-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(249, 115, 22, 0.16);
+  border: 1px solid rgba(249, 115, 22, 0.45);
+  color: #fdba74;
+  font-size: 0.74rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.des-step-lbl {
+  font-size: 0.9rem;
+  font-weight: 740;
+  color: #f8fafc;
+}
+.des-step-meta {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--text-3);
+  font-weight: 600;
+}
+
+.des-dropzone {
+  border: 1.5px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 14px;
+  background: rgba(7, 8, 12, 0.65);
+  padding: 24px 18px;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.des-dropzone:hover,
+.des-dropzone.dragover {
+  border-color: rgba(249, 115, 22, 0.65);
+  background: rgba(249, 115, 22, 0.08);
+}
+.des-dz-ic {
+  width: 28px;
+  height: 28px;
+  color: #fb923c;
+  margin-bottom: 6px;
+}
+.des-dz-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.des-dz-sub {
+  font-size: 0.75rem;
+  color: var(--text-3);
+  margin-top: 3px;
+}
+.des-file-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.des-preflight-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+
 
 
 

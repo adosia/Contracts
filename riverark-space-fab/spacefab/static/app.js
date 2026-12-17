@@ -1806,16 +1806,8 @@
     });
   }
 
-  document.getElementById('btnDesPickFiles').addEventListener('click', function () {
-    document.getElementById('desFileInput').click();
-  });
-  document.getElementById('btnDesClearFiles').addEventListener('click', function () {
-    state.designerFiles = [];
-    document.getElementById('desFileInput').value = '';
-    renderDesignerPreflightList();
-  });
-  document.getElementById('desFileInput').addEventListener('change', async function (e) {
-    var files = Array.from(e.target.files || []);
+  async function handleDesignerFiles(fileList) {
+    var files = Array.from(fileList || []).filter(function (f) { return f && /\.stl$/i.test(f.name); });
     if (!files.length) return;
     if (files.length > 1 && state.designerMode === 'single') {
       state.designerMode = 'kit';
@@ -1846,6 +1838,29 @@
       }
     }
     renderDesignerPreflightList();
+  }
+
+  document.getElementById('btnDesPickFiles').addEventListener('click', function () {
+    document.getElementById('desFileInput').click();
+  });
+  var desDz = document.getElementById('desDropzone');
+  if (desDz) {
+    desDz.addEventListener('click', function () { document.getElementById('desFileInput').click(); });
+    desDz.addEventListener('dragover', function (e) { e.preventDefault(); desDz.classList.add('dragover'); });
+    desDz.addEventListener('dragleave', function () { desDz.classList.remove('dragover'); });
+    desDz.addEventListener('drop', function (e) {
+      e.preventDefault();
+      desDz.classList.remove('dragover');
+      handleDesignerFiles(e.dataTransfer.files);
+    });
+  }
+  document.getElementById('btnDesClearFiles').addEventListener('click', function () {
+    state.designerFiles = [];
+    document.getElementById('desFileInput').value = '';
+    renderDesignerPreflightList();
+  });
+  document.getElementById('desFileInput').addEventListener('change', function (e) {
+    handleDesignerFiles(e.target.files);
   });
 
   document.getElementById('designerForm').addEventListener('submit', async function (e) {
