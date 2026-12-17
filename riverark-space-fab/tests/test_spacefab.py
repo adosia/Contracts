@@ -163,6 +163,26 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             )
         )
 
+        roy = oracle.sign_shipment_with_royalty(
+            machine_id="ADOSIA-PRINTER-01",
+            nonce=1,
+            count=1,
+            batch_hash=bytes.fromhex("dd" * 32),
+            designer_pkh_hex="55" * 28,
+            royalty_lovelace=3_000_000,
+            oracle_fee_pkh_hex="66" * 28,
+            oracle_fee_lovelace=500_000,
+        )
+        self.assertEqual(
+            roy["signature_hex"],
+            "079c33defedfbc0947beaa1cd69c981b19c20bf2958195c0176b83e0cac046dbb26d013ad6a5d810890b7dd6902103f283f1bc1ea6ecfa49962a14b7f1ecfb03",
+        )
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(
+                roy["oracle_vkey"], roy["message_hex"], roy["signature_hex"]
+            )
+        )
+
         reprint = oracle.sign_reprint_bounty(
             machine_id="ADOSIA-PRINTER-01",
             nonce=1,
@@ -784,6 +804,154 @@ class TestSlicerShippingAndHardwareBridge(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
+    """End-to-end verification of Designer Studio, Combined Cart Shipping, Visa/Card Rail, and Cardano Royalties."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.server = run_server(
+            host="127.0.0.1",
+            port=0,
+            data_dir=root / "data",
+            models_dir=root / "models",
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def _req(self, method: str, path: str, body=None, headers=None):
+        data = None
+        hdrs = dict(headers or {})
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        elif isinstance(body, (bytes, bytearray)):
+            data = bytes(body)
+        req = urlrequest.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urlrequest.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urlerror.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_designer_preflight_publish_combined_cart_visa_and_cardano_royalty(self) -> None:
+        import base64
+
+        # 1. Designer Studio watertight pre-flight check
+        code, pf = self._req(
+            "POST",
+            "/api/designer/preflight?filename=cube.stl",
+            body=ASCII_CUBE_STL,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(pf["watertight"])
+        self.assertTrue(pf["fits_bed"])
+        self.assertEqual(pf["open_edges"], 0)
+
+        # 2. Designer publishes a custom multi-part kit with a 4.0 ADA royalty
+        b64_cube = base64.b64encode(ASCII_CUBE_STL).decode("ascii")
+        code, pub = self._req(
+            "POST",
+            "/api/designer/publish",
+            body={
+                "publish_type": "kit",
+                "name": "Solar Relay Box Kit",
+                "category": "Doomsday & Off-Grid",
+                "tagline": "Weatherproof solar relay enclosure",
+                "recommended_material": "PETG",
+                "designer_handle": "@adosiawolf",
+                "designer_address": "addr1q9designerwolfpayoutaddress00000000000000000000000000",
+                "royalty_ada": 4.0,
+                "parts": [
+                    {"name": "Enclosure Body", "filename": "body.stl", "quantity": 1, "stl_base64": b64_cube},
+                    {"name": "Gasket Lid", "filename": "lid.stl", "quantity": 1, "stl_base64": b64_cube},
+                ],
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(pub["item"]["item_type"], "kit")
+        self.assertEqual(pub["item"]["royalty_ada"], 4.0)
+        kit_id = pub["item"]["kit_id"]
+
+        # 3. Paginated catalog lookup returns metadata & pagination counters
+        code, cat = self._req("GET", "/api/catalog?page=1&page_size=2")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(cat["items"]), 2)
+        self.assertGreaterEqual(cat["total_pages"], 2)
+        self.assertGreaterEqual(cat["catalog_kits_count"], 5)
+
+        # 4. Combined shipping cart quote shows savings & dual-rail Visa vs riverArk (+1%) pricing
+        code, cq = self._req(
+            "POST",
+            "/api/cart/quote",
+            body={
+                "cart_items": [
+                    {"item_type": "kit", "kit_id": kit_id, "material": "PETG", "quantity": 1},
+                    {"item_type": "kit", "kit_id": "waterproof-edc-survival-capsule", "material": "PETG", "quantity": 1},
+                ],
+                "shipping_method": "usps_ground",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertGreater(cq["combined_shipping"]["combined_savings_usd"], 0.0)
+        self.assertGreater(cq["dual_rail"]["card_total_usd"], cq["dual_rail"]["riverark_total_usd"])
+        self.assertGreater(cq["dual_rail"]["riverark_rail_fee_usd"], 0.0)
+
+        # 5. Create order for the designer's kit and pay via Visa / Apple Pay rail
+        code, created = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": kit_id,
+                "material": "PETG",
+                "machine_id": "ADOSIA-PRINTER-01",
+                "buyer_name": "Mainstream Visa Buyer",
+                "shipping_zip": "33101",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertTrue(created["payment"]["card_enabled"])
+        oid = created["order"]["order_id"]
+
+        code, paid = self._req("POST", f"/api/orders/{oid}/pay-card", body={"card_method": "apple_pay"})
+        self.assertEqual(code, 200)
+        self.assertEqual(paid["order"]["payment_status"], "paid")
+        self.assertEqual(paid["order"]["payment_rail"], "stripe_card")
+        self.assertTrue(paid["order"]["stripe_payment_intent_id"].startswith("pi_sandbox_"))
+
+        # 6. Top up Operator's separate Royalty & Gas Wallet (Wallet B)
+        code, rtop = self._req("POST", "/api/printers/ADOSIA-PRINTER-01/royalty-topup", body={"added_ada": 50})
+        self.assertEqual(code, 200)
+        bal_before = rtop["printer"]["royalty_wallet_ada"]
+        self.assertGreaterEqual(bal_before, 175.0)
+
+        # 7. Ship order -> triggers atomic RecordShipmentWithRoyalty Plutus V3 proof + deducts from Wallet B
+        code, shipped = self._req(
+            "POST",
+            f"/api/orders/{oid}/ship",
+            body={"carrier": "USPS", "tracking_number": "940011189922999999"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(shipped["attestation"]["kind"], "RecordShipmentWithRoyalty")
+        self.assertEqual(shipped["attestation"]["royalty_ada"], 4.0)
+        self.assertEqual(shipped["attestation"]["tx_metadata_6810"]["rail"], "stripe_card")
+        self.assertLess(shipped["printer"]["royalty_wallet_ada"], bal_before)
+
+        # 8. Designer Earnings ledger reflects settled Cardano ADA royalty
+        code, earn = self._req("GET", "/api/designer/earnings")
+        self.assertEqual(code, 200)
+        self.assertEqual(earn["total_royalties_ada"], 4.0)
+        self.assertGreaterEqual(earn["total_cardano_txs"], 1)
 
 
 if __name__ == "__main__":

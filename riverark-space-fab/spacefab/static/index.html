@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Adosia Space Fab — Decentralized 3D Manufacturing &amp; Kit Procurement</title>
+  <title>Adosia Space Fab - Decentralized 3D Manufacturing &amp; Kit Procurement</title>
   <link rel="icon" type="image/png" href="/assets/adosia-icon.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -17,7 +17,7 @@
         <span class="brand-product-pill">SPACE FAB</span>
       </div>
 
-      <nav class="nav-pills" id="buyerNav" aria-label="Buyer navigation">
+      <nav class="nav-pills" id="buyerNav" aria-label="Storefront navigation">
         <button class="tab-btn active" data-tab="marketplace" type="button">
           <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>
           Marketplace
@@ -25,6 +25,10 @@
         <button class="tab-btn" data-tab="studio" type="button">
           <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 2.5 17 6.5v7L10 17.5 3 13.5v-7L10 2.5Z"/><path d="M3 6.5 10 10.5l7-4M10 10.5v7"/></svg>
           3D Print Studio
+        </button>
+        <button class="tab-btn" data-tab="designer" type="button">
+          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 16h12M12.5 4.5l3 3-7 7H5.5v-3l7-7Z"/></svg>
+          Designer Studio
         </button>
       </nav>
 
@@ -67,16 +71,20 @@
               <span>DECENTRALIZED 3D MANUFACTURING &middot; OPEN SOURCE</span>
             </div>
             <h1>Turn 3D Designs into<br /><span class="hero-gradient">Shipped Hardware.</span></h1>
-            <p>Search watertight multi-part survival kits &amp; functional 3D designs. Pay instantly in USD via <strong>riverArk</strong> &mdash; printed &amp; shipped by local operators backed by <strong>yield-earning Cardano ADA bonds</strong>.</p>
+            <p>Browse thousands of verified watertight multi-part kits &amp; functional 3D designs. Pay straight in USD with <strong>Visa / Apple Pay</strong> or <strong>riverArk (Verified Cash App &amp; Strike)</strong> - printed &amp; shipped by local operators backed by <strong>Cardano ADA bonds</strong>.</p>
           </div>
           <div class="hero-cta-group">
             <button id="btnHeroStudio" class="btn btn-cta" type="button">
               <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 2.5 17 6.5v7L10 17.5 3 13.5v-7L10 2.5Z"/><path d="M3 6.5 10 10.5l7-4M10 10.5v7"/></svg>
               Open 3D Print Studio
             </button>
+            <button id="btnHeroPublish" class="btn btn-glass" type="button">
+              <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 16h12M12.5 4.5l3 3-7 7H5.5v-3l7-7Z"/></svg>
+              Publish Design / Earn ADA
+            </button>
             <button id="btnHeroUpload" class="btn btn-glass" type="button">
               <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
-              Upload Custom .STL
+              Quick Print .STL
             </button>
           </div>
         </div>
@@ -91,10 +99,10 @@
             <span id="heroFleetStat" class="t-val"><span class="dot blue"></span> Loading bonded printers...</span>
           </div>
           <div class="telemetry-tile">
-            <span class="t-label">SETTLEMENT &amp; PROTECTION</span>
+            <span class="t-label">DUAL-RAIL USD + CARDANO VOLUME</span>
             <span class="t-val">
               <img class="t-brand-ic" src="/assets/riverark-mark.png" alt="riverArk" />
-              riverArk Strike USD &middot; 2&times; ADA Reprint Guarantee
+              Visa / Apple Pay &amp; riverArk USD &middot; Atomic ADA Royalties
             </span>
           </div>
         </div>
@@ -104,16 +112,16 @@
         <div class="filter-toolbar">
           <div class="search-wrap">
             <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5" stroke-linecap="round"/></svg>
-            <input id="marketSearch" type="text" placeholder="Search kits, waterproof capsule, battery vault, rescue whistle, parts..." />
+            <input id="marketSearch" type="text" placeholder="Search 3,000+ designs &amp; kits (water filter, clamp, battery vault, organizer, hinge...)" />
             <kbd class="search-kbd">/</kbd>
           </div>
           <div class="filter-selects">
             <select id="marketSort" class="filter-select" aria-label="Sort designs">
               <option value="featured">Featured Kits First</option>
-              <option value="price_asc">Price: Low &rarr; High</option>
-              <option value="price_desc">Price: High &rarr; Low</option>
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
               <option value="fastest">Fastest Print Time</option>
-              <option value="name">Name: A &rarr; Z</option>
+              <option value="name">Name: A to Z</option>
             </select>
             <select id="marketMaxPrice" class="filter-select" aria-label="Max budget">
               <option value="">Any Budget</option>
@@ -139,6 +147,7 @@
       </div>
 
       <div id="marketGrid" class="market-grid"></div>
+      <div id="marketPagination" class="pagination-bar"></div>
     </section>
 
     <!-- ================================================================
@@ -160,6 +169,7 @@
             <div class="stage-title-group">
               <span id="stageModelName" class="stage-model-name">Loading catalog...</span>
               <span id="stageTypeTag" class="badge orange" style="display:none">MULTI-PART KIT</span>
+              <span id="stageRoyaltyTag" class="badge blue" style="display:none">0 ADA Royalty</span>
               <span id="stageEngineTag" class="badge">Analytical Slicer</span>
             </div>
             <div class="stage-tools">
@@ -172,9 +182,9 @@
           <div class="canvas-frame" id="stageDropzone">
             <canvas id="stlCanvas"></canvas>
             <div class="hud-overlay">
-              <div class="hud-pill"><strong id="hudDims" class="num">—</strong> mm</div>
-              <div class="hud-pill"><strong id="hudVol" class="num">—</strong> cm&sup3;</div>
-              <div class="hud-pill"><strong id="hudGrams" class="num">—</strong> g &middot; <strong id="hudHours" class="num">—</strong> h</div>
+              <div class="hud-pill"><strong id="hudDims" class="num">-</strong> mm</div>
+              <div class="hud-pill"><strong id="hudVol" class="num">-</strong> cm&sup3;</div>
+              <div class="hud-pill"><strong id="hudGrams" class="num">-</strong> g &middot; <strong id="hudHours" class="num">-</strong> h</div>
             </div>
             <button id="btnUploadSTL" class="upload-fab" type="button">
               <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13V4M6.5 7.5 10 4l3.5 3.5"/><path d="M4 13.5v1.5A1.5 1.5 0 0 0 5.5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-1.5"/></svg>
@@ -251,14 +261,14 @@
 
           <div class="checkout-cta-stack">
             <button id="checkoutBtn" class="btn btn-cta" type="button">
-              Instant Buy with riverArk USD
+              Checkout - Visa / Apple Pay or riverArk USD
             </button>
             <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add Configured Item to Procurement Cart
+              + Add to Cart (Combined Box Shipping)
             </button>
             <div class="riverark-micro">
               <img src="/assets/riverark-mark.png" alt="riverArk" />
-              <span>Instant USD checkout via <strong>riverArk</strong> (Cash App &middot; Strike &middot; Lightning)</span>
+              <span>Pay with <strong>Visa / Apple Pay</strong> or <strong>riverArk</strong> (Verified Cash App / Strike +1%)</span>
             </div>
           </div>
         </aside>
@@ -266,7 +276,150 @@
     </section>
 
     <!-- ================================================================
-         TAB 3 (OPERATOR PORTAL): FULFILLMENT & SHIPPING
+         TAB 3: DESIGNER PUBLISHING STUDIO & CARDANO ROYALTY DASHBOARD
+         ================================================================ -->
+    <section id="tab-designer" class="tab-panel">
+      <div class="ops-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Designer Publishing Studio</h2>
+              <p>Upload a single STL or assemble a multi-part Kit. Every mesh runs a live watertight manifold &amp; 220x220x250 mm bed-fit check before going live. Earn direct P2P ADA royalties on Cardano every time an operator prints and ships your design.</p>
+            </div>
+          </div>
+
+          <div class="seg-group" id="designerModeSeg" style="margin-bottom:16px">
+            <button class="seg-btn active" data-dmode="single" type="button">Publish Single Part</button>
+            <button class="seg-btn" data-dmode="kit" type="button">Publish Multi-Part Kit</button>
+          </div>
+
+          <form id="designerForm">
+            <div class="field-grid">
+              <div class="field-full">
+                <label class="f-lbl">Design / Kit Title</label>
+                <input id="desName" type="text" placeholder="e.g. Modular Off-Grid Solar Cable Gland Kit" required />
+              </div>
+              <div>
+                <label class="f-lbl">Category</label>
+                <select id="desCategory">
+                  <option>Doomsday &amp; Off-Grid</option>
+                  <option>Field Tools</option>
+                  <option>Workshop &amp; tools</option>
+                  <option>Home repair &amp; spares</option>
+                  <option>Kitchen &amp; dining</option>
+                  <option>Storage &amp; organization</option>
+                  <option>Electronics &amp; maker</option>
+                  <option>Aerospace &amp; Hardware</option>
+                </select>
+              </div>
+              <div>
+                <label class="f-lbl">Recommended Material</label>
+                <select id="desMaterial">
+                  <option value="PETG">PETG (Tough / Outdoor)</option>
+                  <option value="PLA">PLA (Precision / Indoor)</option>
+                  <option value="ABS">ABS (Heat Resistant)</option>
+                  <option value="TPU">TPU (Flexible / Gasket)</option>
+                </select>
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Short Tagline</label>
+                <input id="desTagline" type="text" placeholder="One-line summary shown on the Marketplace card" />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Description &amp; Assembly Notes</label>
+                <input id="desDescription" type="text" placeholder="Print orientation, clearances, hardware needed, assembly steps..." />
+              </div>
+              <div>
+                <label class="f-lbl">Designer Handle</label>
+                <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
+              </div>
+              <div>
+                <label class="f-lbl">License</label>
+                <select id="desLicense">
+                  <option>MIT Open Hardware</option>
+                  <option>CC-BY 4.0</option>
+                  <option>Adosia Commercial Print License</option>
+                </select>
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Cardano Payout Address (for P2P ADA Royalties on every shipped print)</label>
+                <input id="desAddress" type="text" placeholder="addr1q... (leave blank for 0 ADA / RiverArk Official)" />
+              </div>
+              <div>
+                <label class="f-lbl">Per-Print Royalty (ADA)</label>
+                <input id="desRoyalty" type="number" min="0" max="50" step="0.5" value="2.0" />
+              </div>
+              <div>
+                <label class="f-lbl">Tags (comma separated)</label>
+                <input id="desTags" type="text" placeholder="waterproof, survival, petg, threaded" />
+              </div>
+              <div class="field-full">
+                <label class="check-row">
+                  <input id="desRaOfficial" type="checkbox" />
+                  <span>Mark as <strong>RiverArk Official (RA)</strong> design (routes ADA royalty to RiverArk Treasury)</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="hw-box" style="margin-top:14px">
+              <div class="section-label">
+                <span>STL Files &amp; Watertight Pre-Flight Validator</span>
+                <span id="desFileCount" class="val">0 files attached</span>
+              </div>
+              <input id="desFileInput" type="file" accept=".stl" multiple style="display:none" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button id="btnDesPickFiles" class="btn btn-secondary btn-sm" type="button">+ Attach .STL File(s) &amp; Run Pre-Flight</button>
+                <button id="btnDesClearFiles" class="btn btn-secondary btn-sm" type="button">Clear</button>
+              </div>
+              <div id="desPreflightList" style="margin-top:10px;display:flex;flex-direction:column;gap:8px"></div>
+            </div>
+
+            <button type="submit" id="btnDesPublish" class="btn btn-cta" style="margin-top:12px">
+              Publish Verified Design to Marketplace
+            </button>
+          </form>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:20px">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Cardano On-Chain Royalty &amp; Volume Engine</h2>
+                <p>Every shipped order (whether paid via Visa/Apple Pay or riverArk USD) executes an atomic Plutus V3 <code>RecordShipmentWithRoyalty</code> transaction paying the designer in ADA from the operator's separate Royalty Wallet.</p>
+              </div>
+            </div>
+            <div class="ops-kpi-strip" style="grid-template-columns:1fr 1fr;margin-bottom:14px">
+              <div class="kpi-card">
+                <span class="kpi-label">CARDANO ATTESTATION TXS</span>
+                <strong id="desKpiTxs" class="kpi-val num blue">0</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">ADA ROYALTIES SETTLED</span>
+                <strong id="desKpiAda" class="kpi-val num green">0 ADA</strong>
+              </div>
+            </div>
+            <div id="designerEarningsList"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Zero-MTL Economic Flow</h2>
+                <p>Clean separation between fiat print settlement and Cardano IP royalties.</p>
+              </div>
+            </div>
+            <div class="flow-steps">
+              <div class="flow-step"><strong>1. Buyer pays USD</strong> via Visa / Apple Pay (Stripe Connect Direct Charge) or riverArk (Verified Cash App / Strike +1%).</div>
+              <div class="flow-step"><strong>2. Operator prints &amp; ships</strong> hardware from their Bambu / OctoPrint node and uploads carrier tracking.</div>
+              <div class="flow-step"><strong>3. Atomic Cardano Plutus V3 Tx</strong> updates the Operator's CIP-68 reputation, pays the Designer's ADA royalty + 0.5 ADA oracle fee from the Operator's Royalty Wallet, and anchors metadata label <code>6810</code>.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         TAB 4 (OPERATOR PORTAL): FULFILLMENT & SHIPPING
          ================================================================ -->
     <section id="tab-orders" class="tab-panel">
       <div class="ops-kpi-strip">
@@ -293,7 +446,7 @@
           <div class="panel-head">
             <div>
               <h2>Print Fulfillment &amp; Carrier Shipping</h2>
-              <p>Paid orders settle in USD to your Strike account and dispatch to Bambu / OctoPrint hardware. Uploading tracking signs a Plutus V3 CIP-68 reputation proof.</p>
+              <p>Paid orders (Visa/Apple Pay or riverArk USD) dispatch straight to your Bambu / OctoPrint hardware. Confirming shipment signs an atomic Plutus V3 <code>RecordShipmentWithRoyalty</code> proof.</p>
             </div>
           </div>
           <div id="ordersList"></div>
@@ -303,7 +456,7 @@
           <div class="panel-head">
             <div>
               <h2>Cardano Plutus V3 Oracle Feed</h2>
-              <p>Byte-verified Ed25519 attestations ready for <code>printer-bond/validators/printer_bond.ak</code>.</p>
+              <p>Byte-verified Ed25519 attestations with Designer ADA Royalty outputs &amp; metadata label <code>6810</code>.</p>
             </div>
           </div>
           <div class="oracle-key-box">
@@ -316,7 +469,7 @@
     </section>
 
     <!-- ================================================================
-         TAB 4 (OPERATOR PORTAL): PRINTER FLEET & ADA BONDS
+         TAB 5 (OPERATOR PORTAL): PRINTER FLEET & ADA BONDS
          ================================================================ -->
     <section id="tab-fleet" class="tab-panel">
       <div class="ops-grid">
@@ -325,7 +478,7 @@
             <div class="panel-head">
               <div>
                 <h2>Active ADA-Bonded Printer Nodes</h2>
-                <p>Operators lock yield-earning ADA bonds on Cardano to unlock instant riverArk Strike USD orders.</p>
+                <p>Wallet A holds your yield-earning ADA Bond on Cardano; Wallet B is your separate Royalty &amp; Gas Wallet (toppable via direct ADA transfer or MoonPay) that pays per-print designer royalties &amp; Cardano tx fees.</p>
               </div>
               <button id="btnAdminToken" class="btn btn-secondary btn-sm" type="button">Operator Key</button>
             </div>
@@ -359,7 +512,7 @@
                 <input id="syncScriptAddr" type="text" placeholder="addr_test1wpepkg9c4zx3a2a3t8v70t4uy26ee74w9wfe2t5s59ncdpsk42yjm" />
               </div>
               <div class="field-full">
-                <label class="f-lbl">Custom Endpoint URL (optional &mdash; e.g. http://127.0.0.1:1442 for Kupo)</label>
+                <label class="f-lbl">Custom Endpoint URL (optional - e.g. http://127.0.0.1:1442 for Kupo)</label>
                 <input id="syncEndpoint" type="text" placeholder="Leave blank for public Koios" />
               </div>
             </div>
@@ -373,7 +526,7 @@
           <div class="panel-head">
             <div>
               <h2>Connect Live Bambu / OctoPrint Node</h2>
-              <p>Pair your 3D printer hardware, riverArk API key, and Cardano ADA bond.</p>
+              <p>Pair your 3D printer hardware, riverArk API key, Stripe Connect card account, and Cardano wallets.</p>
             </div>
           </div>
           <form id="printerForm">
@@ -399,8 +552,16 @@
                 <input name="bond_ada" type="number" min="200" step="50" value="500" required />
               </div>
               <div class="field-full">
-                <label class="f-lbl">riverArk API Key (optional &mdash; blank = Sandbox mode)</label>
+                <label class="f-lbl">riverArk API Key (optional - blank = Sandbox mode)</label>
                 <input name="riverark_api_key" type="password" placeholder="16 lowercase letters from ark.riverark.io/api-keys" />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Stripe Connect Account ID (optional - enables live Visa / Apple Pay Direct Charges)</label>
+                <input name="stripe_account_id" type="text" placeholder="acct_1... (leave blank for Card Sandbox)" />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Separate Royalty &amp; Gas Cardano Wallet Address (Wallet B - toppable via ADA or MoonPay)</label>
+                <input name="royalty_wallet_address" type="text" placeholder="addr1q... (separate from Cold Bond Wallet A)" />
               </div>
             </div>
 
@@ -465,43 +626,49 @@
       <div class="footer-rails">
         <span class="footer-pill">
           <img src="/assets/riverark-mark.png" alt="riverArk" />
-          USD Payments by <strong>riverArk</strong>
+          Visa / Apple Pay + <strong>riverArk</strong> USD
         </span>
         <span class="footer-pill">
           <span class="dot blue"></span>
-          Cardano Plutus V3 CIP-68 Bonds (Koios / Kupo)
+          Cardano Plutus V3 CIP-68 Bonds &amp; Royalties (Koios / Kupo)
         </span>
       </div>
     </div>
   </footer>
 
-  <!-- SLIDE-OVER MULTI-ITEM PROCUREMENT CART DRAWER -->
+  <!-- SLIDE-OVER MULTI-ITEM PROCUREMENT CART WITH COMBINED SHIPPING TOOLS -->
   <div id="cartDrawerBackdrop" class="drawer-backdrop">
     <aside class="cart-drawer" role="dialog" aria-label="Procurement Cart">
       <div class="drawer-head">
         <div class="drawer-title-lockup">
           <img src="/assets/adosia-icon.png" alt="Adosia" />
           <div>
-            <h2>Procurement Cart (BOM)</h2>
-            <div class="drawer-sub">Single-box combined shipment &middot; 1 riverArk USD invoice</div>
+            <h2>Procurement Cart &amp; Box Packer</h2>
+            <div class="drawer-sub">Automatic combined box shipping &middot; 1 unified USD checkout</div>
           </div>
         </div>
         <button id="btnCloseCart" class="icon-close-btn" type="button" aria-label="Close cart">&times;</button>
       </div>
       <div class="drawer-body">
+        <div id="cartSavingsBanner" class="savings-banner" style="display:none"></div>
+        <div id="cartFreeShipWrap" class="free-ship-bar" style="display:none">
+          <div id="cartFreeShipText" class="free-ship-text"></div>
+          <div class="cap-bar"><span id="cartFreeShipFill" style="width:0%"></span></div>
+        </div>
         <div id="cartItemsList"></div>
         <div id="cartConfigSection" style="display:none;flex-direction:column;gap:14px">
           <div>
             <div class="section-label"><span>Combined Box Shipping</span><span id="cartWeightLbl" class="val num"></span></div>
+            <div id="cartBoxTierLabel" class="box-tier-pill"></div>
             <select id="cartShipSelect">
-              <option value="usps_ground">USPS Ground Advantage (3&ndash;5d)</option>
-              <option value="usps_priority">USPS Priority Mail (2&ndash;3d)</option>
-              <option value="ups_ground">UPS Ground (2&ndash;4d)</option>
+              <option value="usps_ground">USPS Ground Advantage (3-5d)</option>
+              <option value="usps_priority">USPS Priority Mail (2-3d)</option>
+              <option value="ups_ground">UPS Ground (2-4d)</option>
               <option value="local_pickup">Local Maker Pickup (Free)</option>
             </select>
           </div>
           <div>
-            <div class="section-label"><span>Fulfillment Printer (ADA-Bonded)</span></div>
+            <div class="section-label"><span>Bond-Matched Fulfillment Printer</span><span id="cartPrinterMatchLbl" class="val"></span></div>
             <select id="cartPrinterSelect"></select>
           </div>
           <div>
@@ -516,48 +683,85 @@
       </div>
       <div class="drawer-foot">
         <div id="cartSummaryBox" class="price-summary" style="margin-bottom:12px"></div>
-        <button id="btnCartCheckout" class="btn btn-cta" type="button">Checkout Cart with riverArk USD</button>
+        <button id="btnCartCheckout" class="btn btn-cta" type="button">Checkout Cart - Visa / Apple Pay or riverArk</button>
       </div>
     </aside>
   </div>
 
-  <!-- STRIPE-GRADE CO-BRANDED ADOSIA x RIVERARK CHECKOUT SHEET -->
+  <!-- DUAL-RAIL CHECKOUT SHEET: VISA / APPLE PAY + RIVERARK (VERIFIED CASH APP & STRIKE) -->
   <div id="checkoutModal" class="modal-backdrop">
-    <div class="pay-sheet" role="dialog" aria-label="riverArk USD Checkout">
+    <div class="pay-sheet" role="dialog" aria-label="Dual-Rail USD Checkout">
       <div class="pay-brand-bar">
         <div class="pay-brand-logos">
           <img class="pay-adosia-ic" src="/assets/adosia-icon.png" alt="Adosia" />
           <span class="pay-x">&times;</span>
           <img class="pay-riverark-ic" src="/assets/riverark-mark.png" alt="riverArk" />
         </div>
-        <span class="pay-brand-tag">riverArk Instant USD Settlement</span>
+        <span class="pay-brand-tag">Direct USD Settlement - Zero Custodial Hold</span>
+      </div>
+
+      <div class="rail-tabs" id="checkoutRailTabs">
+        <button id="tabRailCard" class="rail-tab active" data-rail="card" type="button">
+          Visa / Apple Pay
+          <span id="railCardPrice" class="rail-sub num">$0.00</span>
+        </button>
+        <button id="tabRailRiverark" class="rail-tab" data-rail="riverark" type="button">
+          riverArk USD
+          <span id="railRaPrice" class="rail-sub num">$0.00</span>
+        </button>
       </div>
 
       <div id="modalPayAmt" class="pay-amt num">$0.00</div>
       <div id="modalOrderMeta" class="pay-meta"></div>
 
-      <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
-      <div id="modalCountdown" class="pay-timer"></div>
-
-      <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
-
-      <div class="pay-actions">
-        <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Cash App</a>
-        <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike</a>
-        <div class="pay-secondary-row">
-          <a id="btnLightning" class="btn pay-ln btn-sm">Lightning Wallet</a>
-          <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
+      <!-- RAIL 1: VISA / MASTERCARD / APPLE PAY (STRIPE CONNECT DIRECT CHARGE) -->
+      <div id="panelRailCard" class="rail-panel active">
+        <div class="card-rail-box">
+          <div class="card-rail-note" id="cardRailBreakdown">
+            Direct Charge to Operator's Stripe Connect account (2.9% + $0.30 card fee).
+          </div>
+          <div class="card-inputs">
+            <input id="cardNumberInput" type="text" placeholder="Card Number (4242 4242 4242 4242 in Sandbox)" autocomplete="cc-number" />
+            <div class="pay-secondary-row">
+              <input id="cardExpInput" type="text" placeholder="MM / YY" autocomplete="cc-exp" />
+              <input id="cardCvcInput" type="text" placeholder="CVC" autocomplete="cc-csc" />
+            </div>
+          </div>
+          <div class="pay-actions" style="margin-top:10px">
+            <button id="btnPayVisa" class="btn pay-strike" type="button">Pay with Visa / Mastercard</button>
+            <button id="btnPayApple" class="btn pay-apple" type="button">Pay with Apple Pay</button>
+          </div>
         </div>
-        <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
-          Sandbox Mode: Simulate Instant Lightning Payment
-        </button>
-        <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
-          Invoice Expired &mdash; Generate Fresh Code
-        </button>
+      </div>
+
+      <!-- RAIL 2: RIVERARK INSTANT USD (VERIFIED CASH APP / STRIKE +1% / LIGHTNING) -->
+      <div id="panelRailRiverark" class="rail-panel">
+        <div class="rail-savings-pill" id="riverarkSavingsNote">
+          Verified Cash App / Strike (+1% rail fee) - instant finality, zero chargebacks
+        </div>
+        <div class="pay-bar-wrap"><div id="modalPayBar" class="pay-bar" style="width:100%"></div></div>
+        <div id="modalCountdown" class="pay-timer"></div>
+
+        <div class="qr-stage"><canvas id="qrCanvas"></canvas></div>
+
+        <div class="pay-actions">
+          <a id="btnCashApp" class="btn pay-cashapp" target="_blank" rel="noopener">Pay with Verified Cash App (+1%)</a>
+          <a id="btnStrike" class="btn pay-strike" target="_blank" rel="noopener">Pay with Strike (+1%)</a>
+          <div class="pay-secondary-row">
+            <a id="btnLightning" class="btn pay-ln btn-sm">Lightning Wallet</a>
+            <button id="btnCopyInv" class="btn pay-ln btn-sm" type="button">Copy BOLT11</button>
+          </div>
+          <button id="btnSimPay" class="btn pay-sim" type="button" style="display:none">
+            Sandbox Mode: Simulate Instant riverArk Payment
+          </button>
+          <button id="btnRenewInv" class="btn pay-strike" type="button" style="display:none">
+            Invoice Expired - Generate Fresh Code
+          </button>
+        </div>
       </div>
 
       <div class="pay-trust-foot">
-        Backed by Operator's Cardano ADA Bond &middot; Auto-Reprint Rescue on Missed Deadline
+        Backed by Operator's Cardano ADA Bond &middot; Every shipment triggers a Cardano Plutus V3 CIP-68 &amp; Designer Royalty tx
       </div>
       <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:10px;width:100%" type="button">Cancel</button>
     </div>

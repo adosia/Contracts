@@ -12,13 +12,24 @@
 
   var COLOR_PALETTE_CYCLE = ['#f97316', '#3b82f6', '#65a30d', '#71717a', '#e4e4e7', '#3f3f46'];
   var THUMB_CACHE = {};
+  var WEBGL_THUMB_QUEUE = [];
+  var WEBGL_THUMB_BUSY = false;
+  var PAGE_SIZE = 24;
 
   var state = {
     mode: 'buyer',           // 'buyer' | 'operator'
     activeTab: 'marketplace',
-    items: [],
-    allItems: [],
+    items: [],               // Current page items
+    stripItems: [],          // Top featured items for Studio horizontal strip
+    selectedItemObj: null,   // Full currently-selected item object in Studio
     categories: [],
+    categoryCounts: {},
+    catalogTotalCount: 0,
+    catalogKitsCount: 0,
+    catalogSinglesCount: 0,
+    filteredTotalCount: 0,
+    page: 1,
+    totalPages: 1,
     printers: [],
     orders: [],
     attestations: [],
@@ -40,10 +51,14 @@
     selectedPrinterId: null,
     cart: loadCartFromStorage(),
     activeOrder: null,
+    activeOrderResp: null,
+    activePayRail: 'card',   // 'card' | 'riverark'
     pollTimer: null,
     tickTimer: null,
     quoteEndsAtMs: 0,
     quoteTotalSec: 60,
+    designerMode: 'single',  // 'single' | 'kit'
+    designerFiles: [],       // [{ file, base64, preflight, name, quantity, role }]
   };
 
   function loadCartFromStorage() {
@@ -96,16 +111,24 @@
     return item.item_type + ':' + item.model_id;
   }
 
+  function round2(n) { return Math.round(n * 100) / 100; }
+
   function currentItem() {
-    return (
-      state.allItems.find(function (x) { return itemKey(x) === state.selectedKey; }) ||
+    var found =
       state.items.find(function (x) { return itemKey(x) === state.selectedKey; }) ||
-      null
-    );
+      state.stripItems.find(function (x) { return itemKey(x) === state.selectedKey; });
+    if (found) {
+      state.selectedItemObj = found;
+      return found;
+    }
+    if (state.selectedItemObj && itemKey(state.selectedItemObj) === state.selectedKey) {
+      return state.selectedItemObj;
+    }
+    return state.items[0] || state.stripItems[0] || null;
   }
 
   // ---------------------------------------------------------------------------
-  // Mode & Tab Navigation (Buyer Marketplace vs. Operator Portal)
+  // Mode & Tab Navigation (Buyer Storefront + Designer Studio vs Operator Portal)
   // ---------------------------------------------------------------------------
 
   function switchTab(tabId) {
@@ -128,6 +151,7 @@
 
     if (tabId === 'orders') loadOrdersAndAttestations();
     if (tabId === 'fleet') loadPrinters();
+    if (tabId === 'designer') loadDesignerEarnings();
     if (tabId === 'studio') {
       renderCatalogStrip();
       renderSelectedItem(true);
@@ -147,11 +171,11 @@
   });
   document.getElementById('btnBackToMarket').addEventListener('click', function () { switchTab('marketplace'); });
   document.getElementById('btnHeroStudio').addEventListener('click', function () { switchTab('studio'); });
+  document.getElementById('btnHeroPublish').addEventListener('click', function () { switchTab('designer'); });
   document.getElementById('btnHeroUpload').addEventListener('click', function () {
     document.getElementById('stlFileInput').click();
   });
 
-  // Reset Marketplace Filters
   document.getElementById('btnResetFilters').addEventListener('click', function () {
     state.searchQuery = '';
     state.categoryFilter = 'all';
@@ -159,6 +183,7 @@
     state.sortBy = 'featured';
     state.maxPrice = '';
     state.maxHours = '';
+    state.page = 1;
     document.getElementById('marketSearch').value = '';
     document.getElementById('marketSort').value = 'featured';
     document.getElementById('marketMaxPrice').value = '';
@@ -166,7 +191,6 @@
     loadCatalog();
   });
 
-  // Global Keyboard Shortcuts ('/' focuses search, 'Escape' closes modals/drawers)
   document.addEventListener('keydown', function (e) {
     var tag = (e.target && e.target.tagName || '').toLowerCase();
     if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
@@ -183,25 +207,29 @@
   });
 
   // ---------------------------------------------------------------------------
-  // Marketplace Search, Filters & Auto-Rendered 3D WebGL Thumbnails
+  // Marketplace Search, Filters, Pagination & Instant PNG / WebGL Thumbnails
   // ---------------------------------------------------------------------------
 
   var searchTimer = null;
   document.getElementById('marketSearch').addEventListener('input', function (e) {
     state.searchQuery = e.target.value;
+    state.page = 1;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(loadCatalog, 150);
+    searchTimer = setTimeout(loadCatalog, 180);
   });
   document.getElementById('marketSort').addEventListener('change', function (e) {
     state.sortBy = e.target.value;
+    state.page = 1;
     loadCatalog();
   });
   document.getElementById('marketMaxPrice').addEventListener('change', function (e) {
     state.maxPrice = e.target.value;
+    state.page = 1;
     loadCatalog();
   });
   document.getElementById('marketMaxHours').addEventListener('change', function (e) {
     state.maxHours = e.target.value;
+    state.page = 1;
     loadCatalog();
   });
 
@@ -209,13 +237,15 @@
     var wrap = document.getElementById('marketCategoryChips');
     wrap.innerHTML = '';
     var chips = [
-      { label: 'All Designs', cat: 'all', type: 'all' },
-      { label: 'Featured Multi-Part Kits', cat: 'all', type: 'kit' },
+      { label: 'All (' + state.catalogTotalCount.toLocaleString() + ')', cat: 'all', type: 'all' },
+      { label: 'Multi-Part Kits (' + state.catalogKitsCount + ')', cat: 'all', type: 'kit' },
+      { label: 'Single Parts (' + state.catalogSinglesCount.toLocaleString() + ')', cat: 'all', type: 'single' },
     ];
-    state.categories.forEach(function (cat) {
-      chips.push({ label: cat, cat: cat, type: 'all' });
+    // Show top 12 categories by volume so the filter bar stays sleek even with 35+ categories
+    state.categories.slice(0, 12).forEach(function (cat) {
+      var cnt = state.categoryCounts[cat] || 0;
+      chips.push({ label: cat + (cnt ? ' (' + cnt + ')' : ''), cat: cat, type: 'all' });
     });
-    chips.push({ label: 'Single Parts', cat: 'all', type: 'single' });
 
     chips.forEach(function (c) {
       var isActive = (state.categoryFilter === c.cat && state.typeFilter === c.type);
@@ -226,45 +256,104 @@
       btn.addEventListener('click', function () {
         state.categoryFilter = c.cat;
         state.typeFilter = c.type;
+        state.page = 1;
         loadCatalog();
       });
       wrap.appendChild(btn);
     });
   }
 
-  async function ensureThumbnail(item, idx, imgEl) {
-    var key = itemKey(item);
-    if (THUMB_CACHE[key]) {
-      imgEl.src = THUMB_CACHE[key];
-      imgEl.style.display = 'block';
-      return;
-    }
-    try {
-      var urls = item.item_type === 'kit'
-        ? item.parts.map(function (p) { return p.stl_url; })
-        : ['/api/models/' + encodeURIComponent(item.model_id) + '/stl'];
-      var bufs = await Promise.all(urls.map(function (u) {
-        return fetch(u).then(function (r) { return r.arrayBuffer(); });
-      }));
-      var accentHex = COLOR_PALETTE_CYCLE[idx % COLOR_PALETTE_CYCLE.length];
-      var dataUrl = window.AdosiaSTLViewer.renderThumbnail(bufs, accentHex);
-      if (dataUrl) {
-        THUMB_CACHE[key] = dataUrl;
-        imgEl.src = dataUrl;
-        imgEl.style.display = 'block';
-        if (imgEl.nextElementSibling) imgEl.nextElementSibling.style.display = 'none';
+  async function processWebGLThumbQueue() {
+    if (WEBGL_THUMB_BUSY) return;
+    WEBGL_THUMB_BUSY = true;
+    while (WEBGL_THUMB_QUEUE.length) {
+      var job = WEBGL_THUMB_QUEUE.shift();
+      var key = itemKey(job.item);
+      if (THUMB_CACHE[key]) {
+        if (job.imgEl && job.imgEl.isConnected) {
+          job.imgEl.src = THUMB_CACHE[key];
+          job.imgEl.style.display = 'block';
+          if (job.imgEl.nextElementSibling) job.imgEl.nextElementSibling.style.display = 'none';
+        }
+        continue;
       }
-    } catch (_) {}
+      try {
+        var urls = job.item.item_type === 'kit'
+          ? job.item.parts.slice(0, 4).map(function (p) { return p.stl_url; })
+          : ['/api/models/' + encodeURIComponent(job.item.model_id) + '/stl'];
+        var bufs = await Promise.all(urls.map(function (u) {
+          return fetch(u).then(function (r) { return r.arrayBuffer(); });
+        }));
+        var accentHex = COLOR_PALETTE_CYCLE[job.idx % COLOR_PALETTE_CYCLE.length];
+        var dataUrl = window.AdosiaSTLViewer.renderThumbnail(bufs, accentHex);
+        if (dataUrl) {
+          THUMB_CACHE[key] = dataUrl;
+          if (job.imgEl && job.imgEl.isConnected) {
+            job.imgEl.src = dataUrl;
+            job.imgEl.style.display = 'block';
+            if (job.imgEl.nextElementSibling) job.imgEl.nextElementSibling.style.display = 'none';
+          }
+        }
+      } catch (_) {}
+    }
+    WEBGL_THUMB_BUSY = false;
+  }
+
+  function queueWebGLThumbnail(item, idx, imgEl) {
+    WEBGL_THUMB_QUEUE.push({ item: item, idx: idx, imgEl: imgEl });
+    processWebGLThumbQueue();
+  }
+
+  function renderPagination() {
+    var bar = document.getElementById('marketPagination');
+    bar.innerHTML = '';
+    if (state.totalPages <= 1) return;
+
+    var prev = document.createElement('button');
+    prev.type = 'button';
+    prev.className = 'btn btn-secondary btn-sm';
+    prev.textContent = '← Previous';
+    prev.disabled = state.page <= 1;
+    prev.style.opacity = state.page <= 1 ? '0.45' : '1';
+    prev.addEventListener('click', function () {
+      if (state.page > 1) {
+        state.page--;
+        loadCatalog();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    var meta = document.createElement('span');
+    meta.className = 'page-meta num';
+    meta.textContent = 'Page ' + state.page + ' of ' + state.totalPages + ' (' + state.filteredTotalCount.toLocaleString() + ' matching)';
+
+    var next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'btn btn-secondary btn-sm';
+    next.textContent = 'Next →';
+    next.disabled = state.page >= state.totalPages;
+    next.style.opacity = state.page >= state.totalPages ? '0.45' : '1';
+    next.addEventListener('click', function () {
+      if (state.page < state.totalPages) {
+        state.page++;
+        loadCatalog();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    bar.appendChild(prev);
+    bar.appendChild(meta);
+    bar.appendChild(next);
   }
 
   function renderMarketplaceGrid() {
     var grid = document.getElementById('marketGrid');
     grid.innerHTML = '';
+    WEBGL_THUMB_QUEUE = [];
 
-    var kitsCount = state.allItems.filter(function (x) { return x.item_type === 'kit'; }).length;
-    var singleCount = state.allItems.length - kitsCount;
     document.getElementById('heroCatalogStat').innerHTML =
-      '<span class="dot orange"></span> ' + kitsCount + ' Multi-Part Kits &middot; ' + singleCount + ' Single Parts';
+      '<span class="dot orange"></span> ' + state.catalogKitsCount + ' Multi-Part Kits &middot; ' +
+      state.catalogSinglesCount.toLocaleString() + ' Single Parts';
 
     var hasFilters = Boolean(
       state.searchQuery.trim() ||
@@ -275,7 +364,7 @@
     );
     var resCountEl = document.getElementById('marketResultCount');
     if (resCountEl) {
-      resCountEl.textContent = 'Showing ' + state.items.length + ' of ' + state.allItems.length + ' designs';
+      resCountEl.textContent = 'Showing ' + state.items.length + ' of ' + state.filteredTotalCount.toLocaleString() + ' matching (' + state.catalogTotalCount.toLocaleString() + ' total)';
     }
     var resetBtn = document.getElementById('btnResetFilters');
     if (resetBtn) {
@@ -286,8 +375,9 @@
       grid.innerHTML =
         '<div class="panel" style="grid-column:1/-1;text-align:center;padding:42px 24px">' +
           '<strong style="font-size:1rem">No designs match your current filters.</strong>' +
-          '<div style="color:var(--text-2);font-size:0.84rem;margin-top:6px">Clear your search or budget filters, or upload a custom .STL directly into the 3D Studio.</div>' +
+          '<div style="color:var(--text-2);font-size:0.84rem;margin-top:6px">Clear your search or budget filters, or publish a custom .STL in Designer Studio.</div>' +
         '</div>';
+      renderPagination();
       return;
     }
 
@@ -295,6 +385,9 @@
       var isKit = item.item_type === 'kit';
       var q = item.quote;
       var key = itemKey(item);
+      var preThumb = item.thumb_url || THUMB_CACHE[key] || '';
+      if (item.thumb_url) THUMB_CACHE[key] = item.thumb_url;
+
       var card = document.createElement('article');
       card.className = 'product-card' + (isKit ? ' is-kit' : '');
 
@@ -303,25 +396,30 @@
         : '<span class="badge">SINGLE PART</span>';
       var topRightBadge = '<span class="badge">' + escapeHtml(item.recommended_material || state.material) + '</span>';
 
-      var descLine = isKit
-        ? escapeHtml(item.tagline || item.description || (item.part_count + ' interlocking STL parts'))
+      var descLine = item.tagline || item.description
+        ? escapeHtml(item.tagline || item.description)
         : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' &times; ' + item.size_y_mm + ' &times; ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm&sup3;)');
+
+      var royaltyTag = (item.royalty_ada && item.royalty_ada > 0)
+        ? '<span class="spec-pill" style="color:#93c5fd">' + item.royalty_ada + ' ADA Royalty</span>'
+        : '';
 
       card.innerHTML =
         '<div class="thumb-stage">' +
-          '<img alt="' + escapeHtml(item.name) + '" style="display:' + (THUMB_CACHE[key] ? 'block' : 'none') + '" src="' + (THUMB_CACHE[key] || '') + '" />' +
-          '<div class="thumb-placeholder" style="display:' + (THUMB_CACHE[key] ? 'none' : 'grid') + '">Rendering WebGL 3D preview...</div>' +
+          '<img loading="lazy" alt="' + escapeHtml(item.name) + '" style="display:' + (preThumb ? 'block' : 'none') + '" src="' + escapeHtml(preThumb) + '" />' +
+          '<div class="thumb-placeholder" style="display:' + (preThumb ? 'none' : 'grid') + '">Rendering 3D preview...</div>' +
           '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
           '<div class="thumb-hover-pill">Inspect in 3D Studio &rarr;</div>' +
         '</div>' +
         '<div class="product-body">' +
-          '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
+          '<div class="product-cat">' + escapeHtml(item.category) + ' &middot; ' + escapeHtml(item.designer_handle || 'RiverArk Official') + '</div>' +
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           '<div class="product-specs num">' +
             '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
             '<span class="spec-pill">' + q.print_hours + ' hrs</span>' +
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
+            royaltyTag +
           '</div>' +
           '<div class="product-footer">' +
             '<div class="product-price num">$' + q.total_usd.toFixed(2) + '<small>USD</small></div>' +
@@ -334,6 +432,7 @@
 
       function openInStudio() {
         state.selectedKey = key;
+        state.selectedItemObj = item;
         state.activePartIndex = -1;
         switchTab('studio');
       }
@@ -357,22 +456,22 @@
           unit_grams: q.filament_grams,
           unit_hours: q.print_hours,
           part_count: isKit ? item.part_count : 1,
+          thumb_url: preThumb,
         });
       });
 
       grid.appendChild(card);
 
-      var imgEl = card.querySelector('.thumb-stage img');
-      if (!THUMB_CACHE[key]) {
-        ensureThumbnail(item, idx, imgEl);
+      if (!preThumb) {
+        queueWebGLThumbnail(item, idx, card.querySelector('.thumb-stage img'));
       }
     });
+
+    renderPagination();
   }
 
-  function round2(n) { return Math.round(n * 100) / 100; }
-
   // ---------------------------------------------------------------------------
-  // Multi-Item Procurement Cart / BOM Drawer
+  // Multi-Item Procurement Cart with Real Backend Combined Shipping Box Packer
   // ---------------------------------------------------------------------------
 
   function addToCart(entry) {
@@ -386,7 +485,7 @@
     }
     saveCart();
     renderCartDrawer();
-    toast('Added ' + entry.quantity + '× ' + entry.name + ' to Procurement Cart.', 'ok');
+    toast('Added ' + entry.quantity + 'x ' + entry.name + ' to Procurement Cart.', 'ok');
   }
 
   function renderCartBadge() {
@@ -394,24 +493,19 @@
     document.getElementById('cartBadgeCount').textContent = String(count);
   }
 
-  function estimateCartShipping(totalGrams, method) {
-    var parcel = Math.max(50, totalGrams + 95);
-    var blocks = Math.max(0, (parcel - 150) / 100);
-    if (method === 'local_pickup') return 0;
-    if (method === 'usps_priority') return round2(9.50 + blocks * 0.65);
-    if (method === 'ups_ground') return round2(8.75 + blocks * 0.50);
-    return round2(5.25 + blocks * 0.45);
-  }
-
-  function renderCartDrawer() {
+  async function renderCartDrawer() {
     var list = document.getElementById('cartItemsList');
     var cfg = document.getElementById('cartConfigSection');
     var sumBox = document.getElementById('cartSummaryBox');
     var btn = document.getElementById('btnCartCheckout');
+    var savBanner = document.getElementById('cartSavingsBanner');
+    var freeWrap = document.getElementById('cartFreeShipWrap');
 
     if (!state.cart.length) {
-      list.innerHTML = '<div style="color:var(--text-3);font-size:0.86rem;text-align:center;padding:30px 10px">Your Procurement Cart is empty.<br/>Add multi-part kits or custom STLs from the Marketplace or 3D Studio.</div>';
+      list.innerHTML = '<div style="color:var(--text-3);font-size:0.86rem;text-align:center;padding:30px 10px">Your Procurement Cart is empty.<br/>Bundle kits &amp; parts for automatic single-box combined shipping savings.</div>';
       cfg.style.display = 'none';
+      savBanner.style.display = 'none';
+      freeWrap.style.display = 'none';
       sumBox.innerHTML = '<div class="p-row total"><span>Total</span><span class="num">$0.00 USD</span></div>';
       btn.disabled = true;
       btn.style.opacity = '0.5';
@@ -423,19 +517,12 @@
     btn.style.opacity = '1';
     list.innerHTML = '';
 
-    var printTotal = 0;
-    var gramsTotal = 0;
-    var hoursTotal = 0;
-
     state.cart.forEach(function (c, idx) {
       var lineUsd = round2(c.unit_print_usd * c.quantity);
-      printTotal += lineUsd;
-      gramsTotal += c.unit_grams * c.quantity;
-      hoursTotal += c.unit_hours * c.quantity;
-
       var thumbKey = c.item_type + ':' + c.model_id;
-      var thumbHtml = THUMB_CACHE[thumbKey]
-        ? '<img class="cart-thumb" src="' + THUMB_CACHE[thumbKey] + '" alt="' + escapeHtml(c.name) + '" />'
+      var thumbSrc = c.thumb_url || THUMB_CACHE[thumbKey] || '';
+      var thumbHtml = thumbSrc
+        ? '<img class="cart-thumb" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(c.name) + '" />'
         : '<img class="cart-thumb" src="/assets/adosia-icon.png" alt="Adosia" style="padding:10px;opacity:0.65" />';
 
       var row = document.createElement('div');
@@ -452,7 +539,7 @@
           '</div>' +
           '<div style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
             '<div class="qty-stepper">' +
-              '<button type="button" data-dec="' + idx + '">−</button>' +
+              '<button type="button" data-dec="' + idx + '">-</button>' +
               '<span class="num" style="font-size:0.8rem">' + c.quantity + '</span>' +
               '<button type="button" data-inc="' + idx + '">+</button>' +
             '</div>' +
@@ -488,17 +575,67 @@
     });
 
     var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
-    var shipUsd = estimateCartShipping(gramsTotal, shipMethod);
-    var handlingUsd = 3.50;
-    var grandTotal = round2(printTotal + handlingUsd + shipUsd);
+    try {
+      var q = await api('/api/cart/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cart_items: state.cart,
+          shipping_method: shipMethod,
+        }),
+      });
+      var cs = q.combined_shipping;
+      var dr = q.dual_rail;
 
-    document.getElementById('cartWeightLbl').textContent = Math.round(gramsTotal + 95) + 'g combined box';
-    sumBox.innerHTML =
-      '<div class="p-row"><span>Parts &amp; Kits (' + gramsTotal.toFixed(0) + 'g &middot; ' + hoursTotal.toFixed(1) + 'h)</span><span class="num">$' + printTotal.toFixed(2) + '</span></div>' +
-      '<div class="p-row"><span>Single-Box Prep &amp; Packing</span><span class="num">$' + handlingUsd.toFixed(2) + '</span></div>' +
-      '<div class="p-row"><span>Combined Shipping</span><span class="num">' + (shipUsd === 0 ? 'Free' : '$' + shipUsd.toFixed(2)) + '</span></div>' +
-      '<div class="p-row total"><span>Total (1 riverArk USD Invoice)</span><span class="num">$' + grandTotal.toFixed(2) + '</span></div>';
-    btn.textContent = 'Pay $' + grandTotal.toFixed(2) + ' USD with riverArk';
+      if (cs && cs.combined_savings_usd > 0) {
+        savBanner.style.display = 'block';
+        savBanner.innerHTML =
+          'Combined Box Savings: <strong>You save $' + cs.combined_savings_usd.toFixed(2) + '</strong> vs shipping items separately ($' +
+          cs.shipping_savings_usd.toFixed(2) + ' carrier + $' + cs.handling_savings_usd.toFixed(2) + ' single-box prep).';
+      } else {
+        savBanner.style.display = 'none';
+      }
+
+      if (cs) {
+        freeWrap.style.display = 'block';
+        var pct = Math.min(100, Math.round((q.print_subtotal_usd / cs.free_ground_threshold_usd) * 100));
+        document.getElementById('cartFreeShipFill').style.width = pct + '%';
+        document.getElementById('cartFreeShipText').innerHTML = cs.free_ground_unlocked
+          ? '<strong>Free USPS Ground Advantage unlocked!</strong> ($75+ bundle threshold reached)'
+          : 'Add <strong>$' + cs.free_ground_remaining_usd.toFixed(2) + '</strong> more for <strong>Free USPS Ground</strong> combined box shipping';
+        document.getElementById('cartWeightLbl').textContent = cs.parcel_grams + 'g packed';
+        document.getElementById('cartBoxTierLabel').textContent = 'Auto-Selected Box: ' + cs.box_label;
+
+        // Refresh shipping select labels with exact live prices
+        var sel = document.getElementById('cartShipSelect');
+        cs.options.forEach(function (opt) {
+          var oEl = sel.querySelector('option[value="' + opt.id + '"]');
+          if (oEl) {
+            oEl.textContent = opt.label + ' (' + opt.eta + ') - ' + (opt.price_usd === 0 ? 'Free' : '$' + opt.price_usd.toFixed(2));
+          }
+        });
+      }
+
+      // Bond-matched printer selector
+      var matchLbl = document.getElementById('cartPrinterMatchLbl');
+      var eligible = q.eligible_printers || [];
+      if (matchLbl) {
+        matchLbl.textContent = eligible.length + ' bonded node(s) qualify';
+      }
+      renderCartPrinterSelect(eligible.length ? eligible : null);
+
+      sumBox.innerHTML =
+        '<div class="p-row"><span>Parts &amp; Kits (' + q.total_grams + 'g &middot; ' + q.total_hours + 'h)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
+        '<div class="p-row"><span>Single-Box Prep &amp; Packing</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
+        '<div class="p-row"><span>Combined Shipping</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
+        '<div class="p-row" style="color:#93c5fd"><span>On-Chain Designer Royalty (Operator-Paid)</span><span class="num">' + q.royalty_ada + ' ADA</span></div>' +
+        '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>' +
+        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Visa / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span>riverArk (+1%): $' + dr.riverark_total_usd.toFixed(2) + '</span></div>';
+
+      btn.textContent = 'Checkout $' + q.total_usd.toFixed(2) + ' - Visa / Apple Pay or riverArk';
+    } catch (e) {
+      sumBox.innerHTML = '<div class="p-row"><span>Unable to quote cart: ' + escapeHtml(e.message) + '</span></div>';
+    }
   }
 
   document.getElementById('btnOpenCart').addEventListener('click', function () {
@@ -656,13 +793,14 @@
       unit_grams: round2(q.filament_grams / Math.max(1, state.quantity)),
       unit_hours: round2(q.print_hours / Math.max(1, state.quantity)),
       part_count: isKit ? item.part_count : 1,
+      thumb_url: item.thumb_url || THUMB_CACHE[itemKey(item)] || '',
     });
     document.getElementById('cartDrawerBackdrop').classList.add('open');
   });
 
-  // Load Unified Catalog
+  // Load Paginated Catalog (Fast single request, handles 3,000+ designs smoothly!)
   async function loadCatalog() {
-    var baseParams = {
+    var params = {
       material: state.material,
       layer_height: state.layerHeight,
       infill_pct: String(state.infillPct),
@@ -670,34 +808,48 @@
       quantity: String(state.quantity),
       shipping_method: state.shippingMethod,
       sort: state.sortBy,
-    };
-    var filteredParams = Object.assign({}, baseParams, {
       q: state.searchQuery,
       category: state.categoryFilter === 'all' ? '' : state.categoryFilter,
       type: state.typeFilter,
       max_price: state.maxPrice,
       max_hours: state.maxHours,
-    });
+      page: String(state.page),
+      page_size: String(PAGE_SIZE),
+    };
 
-    var [filtered, allData] = await Promise.all([
-      api('/api/catalog?' + new URLSearchParams(filteredParams).toString()),
-      api('/api/catalog?' + new URLSearchParams(baseParams).toString()),
-    ]);
+    try {
+      var data = await api('/api/catalog?' + new URLSearchParams(params).toString());
+      state.items = data.items || [];
+      state.categories = data.categories || [];
+      state.categoryCounts = data.category_counts || {};
+      state.catalogTotalCount = data.catalog_total_count || state.items.length;
+      state.catalogKitsCount = data.catalog_kits_count || 0;
+      state.catalogSinglesCount = data.catalog_singles_count || 0;
+      state.filteredTotalCount = data.total_count || state.items.length;
+      state.page = data.page || 1;
+      state.totalPages = data.total_pages || 1;
 
-    state.items = filtered.items || [];
-    state.allItems = allData.items || [];
-    state.categories = allData.categories || [];
-    renderCategoryChips();
+      if (!state.stripItems.length || (!state.searchQuery && state.categoryFilter === 'all' && state.page === 1)) {
+        state.stripItems = state.items.slice(0, 16);
+      }
+      // Refresh currently selected studio item quote if present on this page
+      var refreshed = state.items.find(function (x) { return itemKey(x) === state.selectedKey; });
+      if (refreshed) {
+        state.selectedItemObj = refreshed;
+      } else if (!state.selectedKey && state.items.length) {
+        state.selectedKey = itemKey(state.items[0]);
+        state.selectedItemObj = state.items[0];
+        state.activePartIndex = -1;
+      }
 
-    if (!currentItem() && state.allItems.length) {
-      state.selectedKey = itemKey(state.allItems[0]);
-      state.activePartIndex = -1;
-    }
-
-    renderMarketplaceGrid();
-    renderCatalogStrip();
-    if (state.activeTab === 'studio') {
-      renderSelectedItem();
+      renderCategoryChips();
+      renderMarketplaceGrid();
+      renderCatalogStrip();
+      if (state.activeTab === 'studio') {
+        renderSelectedItem();
+      }
+    } catch (err) {
+      toast('Catalog load error: ' + err.message, 'err');
     }
   }
 
@@ -728,7 +880,8 @@
   function renderCatalogStrip() {
     var strip = document.getElementById('modelStrip');
     strip.innerHTML = '';
-    state.allItems.forEach(function (item) {
+    var list = state.stripItems.length ? state.stripItems : state.items.slice(0, 16);
+    list.forEach(function (item) {
       var isKit = item.item_type === 'kit';
       var card = document.createElement('div');
       card.className = 'model-card' + (isKit ? ' kit-card' : '') + (itemKey(item) === state.selectedKey ? ' selected' : '');
@@ -737,7 +890,7 @@
         : '<span class="badge">SINGLE</span>';
       var subLine = isKit
         ? escapeHtml(item.tagline || (item.part_count + ' interlocking parts'))
-        : (item.size_x_mm + '×' + item.size_y_mm + '×' + item.size_z_mm + ' mm');
+        : (item.size_x_mm + 'x' + item.size_y_mm + 'x' + item.size_z_mm + ' mm');
 
       card.innerHTML =
         '<div class="m-top"><span class="m-cat">' + escapeHtml(item.category) + '</span>' + topBadge + '</div>' +
@@ -750,6 +903,7 @@
       card.addEventListener('click', function () {
         if (state.selectedKey !== itemKey(item)) {
           state.selectedKey = itemKey(item);
+          state.selectedItemObj = item;
           state.activePartIndex = -1;
           renderCatalogStrip();
           renderSelectedItem(true);
@@ -778,6 +932,14 @@
       typeTag.style.display = 'none';
     }
 
+    var royTag = document.getElementById('stageRoyaltyTag');
+    if (item.royalty_ada && item.royalty_ada > 0) {
+      royTag.style.display = 'inline-flex';
+      royTag.textContent = item.royalty_ada + ' ADA Royalty -> ' + (item.designer_handle || 'Designer');
+    } else {
+      royTag.style.display = 'none';
+    }
+
     document.getElementById('stageEngineTag').textContent =
       q.slicer_engine === 'analytical' ? 'Analytical Slicer' : (q.slicer_engine + ' CLI');
     document.getElementById('slicerBadge').innerHTML =
@@ -786,10 +948,10 @@
 
     if (isKit && state.activePartIndex >= 0 && item.parts[state.activePartIndex]) {
       var fp = item.parts[state.activePartIndex];
-      document.getElementById('hudDims').textContent = fp.size_x_mm + ' × ' + fp.size_y_mm + ' × ' + fp.size_z_mm;
+      document.getElementById('hudDims').textContent = fp.size_x_mm + ' x ' + fp.size_y_mm + ' x ' + fp.size_z_mm;
       document.getElementById('hudVol').textContent = fp.volume_cm3;
     } else {
-      document.getElementById('hudDims').textContent = item.size_x_mm + ' × ' + item.size_y_mm + ' × ' + item.size_z_mm;
+      document.getElementById('hudDims').textContent = item.size_x_mm + ' x ' + item.size_y_mm + ' x ' + item.size_z_mm;
       document.getElementById('hudVol').textContent = item.volume_cm3;
     }
     document.getElementById('hudGrams').textContent = q.filament_grams;
@@ -814,7 +976,7 @@
         var b = document.createElement('button');
         b.type = 'button';
         b.className = 'part-pill' + (state.activePartIndex === idx ? ' active' : '');
-        b.textContent = p.quantity + '× ' + p.name;
+        b.textContent = p.quantity + 'x ' + p.name;
         b.addEventListener('click', function () {
           state.activePartIndex = idx;
           renderSelectedItem(true);
@@ -825,8 +987,8 @@
       var descEl = document.getElementById('kitDesc');
       if (state.activePartIndex >= 0 && item.parts[state.activePartIndex]) {
         var ap = item.parts[state.activePartIndex];
-        descEl.innerHTML = '<strong>' + ap.quantity + '× ' + escapeHtml(ap.name) + ':</strong> ' + escapeHtml(ap.role) +
-          ' <span class="mono" style="color:var(--text-3)">(' + ap.size_x_mm + '×' + ap.size_y_mm + '×' + ap.size_z_mm + ' mm)</span>';
+        descEl.innerHTML = '<strong>' + ap.quantity + 'x ' + escapeHtml(ap.name) + ':</strong> ' + escapeHtml(ap.role) +
+          ' <span class="mono" style="color:var(--text-3)">(' + ap.size_x_mm + 'x' + ap.size_y_mm + 'x' + ap.size_z_mm + ' mm)</span>';
       } else {
         descEl.innerHTML = '<strong>' + escapeHtml(item.difficulty) + ' &middot; Recommended ' + escapeHtml(item.recommended_material) + ':</strong> ' +
           escapeHtml(item.description) +
@@ -862,21 +1024,26 @@
     });
 
     var discountRow = (isKit && q.bundle_discount_usd > 0)
-      ? '<div class="p-row" style="color:#34d399"><span>Multi-Part Kit Discount (10%)</span><span class="num">−$' + q.bundle_discount_usd.toFixed(2) + '</span></div>'
+      ? '<div class="p-row" style="color:#34d399"><span>Multi-Part Kit Discount (10%)</span><span class="num">-$' + q.bundle_discount_usd.toFixed(2) + '</span></div>'
       : '';
+    var royaltyRow = (item.royalty_ada && item.royalty_ada > 0)
+      ? '<div class="p-row" style="color:#93c5fd"><span>Designer Royalty (Operator-Paid on Cardano)</span><span class="num">' + (item.royalty_ada * state.quantity).toFixed(1) + ' ADA</span></div>'
+      : '';
+
     document.getElementById('priceSummary').innerHTML =
       '<div class="p-row"><span>Filament (' + escapeHtml(q.material) + ' &middot; ' + q.filament_grams + 'g)</span><span class="num">$' + q.material_usd.toFixed(2) + '</span></div>' +
       '<div class="p-row"><span>Machine Time (' + q.layer_height + 'mm &middot; ' + q.print_hours + 'h)</span><span class="num">$' + q.machine_usd.toFixed(2) + '</span></div>' +
       discountRow +
       '<div class="p-row"><span>Prep &amp; Packing (1 box)</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
       '<div class="p-row"><span>' + escapeHtml(q.shipping_label) + '</span><span class="num">$' + q.shipping_usd.toFixed(2) + '</span></div>' +
-      '<div class="p-row total"><span>Total (Non-Refundable USD)</span><span class="num">$' + q.total_usd.toFixed(2) + '</span></div>';
+      royaltyRow +
+      '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
-      (isKit ? 'Instant Buy Kit — $' : 'Instant Buy — $') + q.total_usd.toFixed(2) + ' USD with riverArk';
+      (isKit ? 'Buy Kit - $' : 'Buy Now - $') + q.total_usd.toFixed(2) + ' USD (Visa / riverArk)';
   }
 
-  // Drag & Drop .STL upload
+  // Drag & Drop .STL quick upload
   var stageDz = document.getElementById('stageDropzone');
   var uploadBtn = document.getElementById('btnUploadSTL');
   var fileInput = document.getElementById('stlFileInput');
@@ -901,9 +1068,10 @@
         body: buf,
       });
       state.selectedKey = 'single:' + res.model.model_id;
+      state.selectedItemObj = res.model;
       state.activePartIndex = -1;
       lastRendered3DKey = null;
-      toast('Loaded ' + res.model.name + ' (' + res.model.volume_cm3 + ' cm³) — ready for USD checkout!', 'ok');
+      toast('Loaded ' + res.model.name + ' (' + res.model.volume_cm3 + ' cm3) - ready for USD checkout!', 'ok');
       await loadCatalog();
       switchTab('studio');
     } catch (e) {
@@ -912,7 +1080,203 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Printers, Fleet & Operator Console
+  // Designer Publishing Studio (Single Part & Multi-Part Kit + Pre-Flight)
+  // ---------------------------------------------------------------------------
+
+  document.querySelectorAll('#designerModeSeg .seg-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.designerMode = btn.dataset.dmode;
+      document.querySelectorAll('#designerModeSeg .seg-btn').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('btnDesPublish').textContent =
+        state.designerMode === 'kit' ? 'Publish Multi-Part Kit to Marketplace' : 'Publish Verified Design to Marketplace';
+    });
+  });
+
+  function arrayBufferToBase64(buf) {
+    var bytes = new Uint8Array(buf);
+    var chunks = [];
+    var step = 0x8000;
+    for (var i = 0; i < bytes.length; i += step) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + step)));
+    }
+    return btoa(chunks.join(''));
+  }
+
+  function renderDesignerPreflightList() {
+    var wrap = document.getElementById('desPreflightList');
+    document.getElementById('desFileCount').textContent = state.designerFiles.length + ' file(s) verified';
+    wrap.innerHTML = '';
+    state.designerFiles.forEach(function (entry, idx) {
+      var pf = entry.preflight;
+      var ok = pf.watertight && pf.fits_bed;
+      var div = document.createElement('div');
+      div.className = 'preflight-card ' + (ok ? 'ok' : 'warn');
+      div.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+          '<strong>' + escapeHtml(pf.filename) + '</strong>' +
+          '<span class="badge ' + (ok ? 'green' : 'orange') + '">' +
+            (pf.watertight ? 'Watertight OK' : pf.open_edges + ' Open Edges') + ' &middot; ' +
+            (pf.fits_bed ? 'Fits 220mm Bed' : 'Oversized') +
+          '</span>' +
+        '</div>' +
+        '<div class="num" style="color:var(--text-2);font-size:0.74rem;margin-top:4px">' +
+          pf.size_x_mm + ' x ' + pf.size_y_mm + ' x ' + pf.size_z_mm + ' mm &middot; ' +
+          pf.volume_cm3 + ' cm3 &middot; ' + pf.triangles.toLocaleString() + ' tris &middot; Est. print $' + pf.estimated_print_usd.toFixed(2) +
+        '</div>' +
+        (state.designerMode === 'kit'
+          ? '<div class="field-grid" style="margin-top:8px">' +
+              '<input type="text" data-dpart-name="' + idx + '" value="' + escapeHtml(entry.name) + '" placeholder="Part Name" />' +
+              '<input type="number" min="1" max="20" data-dpart-qty="' + idx + '" value="' + entry.quantity + '" placeholder="Qty" />' +
+              '<input type="text" class="field-full" data-dpart-role="' + idx + '" value="' + escapeHtml(entry.role) + '" placeholder="Part role in kit (e.g. Threaded waterproof lid)" />' +
+            '</div>'
+          : '') +
+        (pf.warnings && pf.warnings.length
+          ? '<div style="color:#fdba74;font-size:0.73rem;margin-top:5px">' + pf.warnings.map(escapeHtml).join(' | ') + '</div>'
+          : '');
+      wrap.appendChild(div);
+    });
+
+    wrap.querySelectorAll('[data-dpart-name]').forEach(function (inp) {
+      inp.addEventListener('input', function () { state.designerFiles[parseInt(inp.dataset.dpartName, 10)].name = inp.value; });
+    });
+    wrap.querySelectorAll('[data-dpart-qty]').forEach(function (inp) {
+      inp.addEventListener('input', function () { state.designerFiles[parseInt(inp.dataset.dpartQty, 10)].quantity = Math.max(1, parseInt(inp.value, 10) || 1); });
+    });
+    wrap.querySelectorAll('[data-dpart-role]').forEach(function (inp) {
+      inp.addEventListener('input', function () { state.designerFiles[parseInt(inp.dataset.dpartRole, 10)].role = inp.value; });
+    });
+  }
+
+  document.getElementById('btnDesPickFiles').addEventListener('click', function () {
+    document.getElementById('desFileInput').click();
+  });
+  document.getElementById('btnDesClearFiles').addEventListener('click', function () {
+    state.designerFiles = [];
+    document.getElementById('desFileInput').value = '';
+    renderDesignerPreflightList();
+  });
+  document.getElementById('desFileInput').addEventListener('change', async function (e) {
+    var files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    if (files.length > 1 && state.designerMode === 'single') {
+      state.designerMode = 'kit';
+      document.querySelectorAll('#designerModeSeg .seg-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.dmode === 'kit');
+      });
+    }
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      try {
+        var buf = await f.arrayBuffer();
+        var pf = await api('/api/designer/preflight?filename=' + encodeURIComponent(f.name), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': f.name },
+          body: buf,
+        });
+        state.designerFiles.push({
+          file: f,
+          filename: f.name,
+          base64: arrayBufferToBase64(buf),
+          preflight: pf,
+          name: f.name.replace(/\.stl$/i, '').replace(/[-_]+/g, ' '),
+          quantity: 1,
+          role: '',
+        });
+      } catch (err) {
+        toast('Pre-flight failed for ' + f.name + ': ' + err.message, 'err');
+      }
+    }
+    renderDesignerPreflightList();
+  });
+
+  document.getElementById('designerForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    if (!state.designerFiles.length) {
+      toast('Attach at least one .STL file first.', 'err');
+      return;
+    }
+    var payload = {
+      publish_type: state.designerMode,
+      name: document.getElementById('desName').value.trim(),
+      category: document.getElementById('desCategory').value,
+      recommended_material: document.getElementById('desMaterial').value,
+      tagline: document.getElementById('desTagline').value.trim(),
+      description: document.getElementById('desDescription').value.trim(),
+      assembly_notes: document.getElementById('desDescription').value.trim(),
+      designer_handle: document.getElementById('desHandle').value.trim(),
+      license: document.getElementById('desLicense').value,
+      designer_address: document.getElementById('desAddress').value.trim(),
+      royalty_ada: parseFloat(document.getElementById('desRoyalty').value) || 0,
+      tags: document.getElementById('desTags').value.trim(),
+      is_ra_official: document.getElementById('desRaOfficial').checked,
+    };
+    if (state.designerMode === 'kit') {
+      payload.parts = state.designerFiles.map(function (entry) {
+        return {
+          name: entry.name,
+          filename: entry.filename,
+          quantity: entry.quantity,
+          role: entry.role,
+          stl_base64: entry.base64,
+        };
+      });
+    } else {
+      payload.filename = state.designerFiles[0].filename;
+      payload.stl_base64 = state.designerFiles[0].base64;
+    }
+    try {
+      var res = await api('/api/designer/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      toast('Published "' + res.item.name + '" to Marketplace with ' + res.item.royalty_ada + ' ADA royalty!', 'ok');
+      state.designerFiles = [];
+      document.getElementById('designerForm').reset();
+      renderDesignerPreflightList();
+      state.selectedKey = itemKey(res.item);
+      state.selectedItemObj = res.item;
+      await loadCatalog();
+      switchTab('studio');
+    } catch (err) {
+      toast('Publish failed: ' + err.message, 'err');
+    }
+  });
+
+  async function loadDesignerEarnings() {
+    try {
+      var data = await api('/api/designer/earnings');
+      document.getElementById('desKpiTxs').textContent = String(data.total_cardano_txs || 0);
+      document.getElementById('desKpiAda').textContent = (data.total_royalties_ada || 0).toFixed(1) + ' ADA';
+      var wrap = document.getElementById('designerEarningsList');
+      var list = data.earnings || [];
+      if (!list.length) {
+        wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">Ship an order in the Operator Portal to settle the first atomic Cardano Plutus V3 Designer Royalty tx.</div>';
+        return;
+      }
+      wrap.innerHTML = list.map(function (row) {
+        return (
+          '<div class="order-card" style="padding:12px 14px">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center">' +
+              '<div>' +
+                '<strong>' + escapeHtml(row.designer_handle) + '</strong>' +
+                '<div class="mono" style="font-size:0.71rem;color:var(--text-3)">' + escapeHtml(row.designer_address || 'Cardano Payout Verified') + '</div>' +
+              '</div>' +
+              '<div style="text-align:right">' +
+                '<span class="badge green num">' + row.total_royalty_ada.toFixed(2) + ' ADA</span>' +
+                '<div class="num" style="font-size:0.72rem;color:var(--text-2);margin-top:3px">' + row.shipped_orders + ' shipped tx(s)</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Printers, Fleet & Operator Separate Royalty/Gas Wallet (Wallet B + MoonPay)
   // ---------------------------------------------------------------------------
 
   async function loadPrinters() {
@@ -934,14 +1298,16 @@
     renderFleetList();
   }
 
-  function renderCartPrinterSelect() {
+  function renderCartPrinterSelect(overrideList) {
     var sel = document.getElementById('cartPrinterSelect');
+    var currentVal = sel.value || state.selectedPrinterId;
     sel.innerHTML = '';
-    state.printers.filter(function (p) { return p.status === 'Active'; }).forEach(function (p) {
+    var list = overrideList || state.printers.filter(function (p) { return p.status === 'Active'; });
+    list.forEach(function (p) {
       var opt = document.createElement('option');
       opt.value = p.machine_id;
       opt.textContent = p.display_name + ' (' + p.bond_ada + ' ADA · $' + p.available_cap_usd + ' cap · ' + p.region_code + ')';
-      if (p.machine_id === state.selectedPrinterId) opt.selected = true;
+      if (p.machine_id === currentVal) opt.selected = true;
       sel.appendChild(opt);
     });
   }
@@ -962,7 +1328,7 @@
           '<span class="badge ' + (p.status === 'Active' ? 'blue' : 'danger') + '">' + p.bond_ada + ' ADA</span>' +
         '</div>' +
         '<div class="printer-opt-sub num">' +
-          '<span>' + escapeHtml(p.region_code) + ' &middot; ' + escapeHtml(p.printer_driver.toUpperCase()) + '</span>' +
+          '<span>' + escapeHtml(p.region_code) + ' &middot; ' + escapeHtml(p.printer_driver.toUpperCase()) + (p.accepts_card ? ' &middot; Visa OK' : '') + '</span>' +
           '<span>' + shipRate + ' (' + p.jobs_completed + ' ships) &middot; <strong>$' + p.available_cap_usd + ' cap</strong></span>' +
         '</div>' +
         '<div class="cap-bar"><span style="width:' + utilPct + '%"></span></div>';
@@ -998,19 +1364,32 @@
         '</div>' +
         '<div class="order-body-grid" style="margin-top:12px">' +
           '<div class="ship-box">' +
-            '<div class="ship-box-title">Cardano ADA Bond &amp; CIP-68 Rep</div>' +
+            '<div class="ship-box-title">Wallet A: Cold Cardano ADA Bond</div>' +
             '<div class="num"><strong>' + p.bond_ada + ' ADA</strong> ($' + p.bond_usd + ') &middot; ' + (p.staking_yield_enabled ? 'Earning Staking Yield' : 'Unstaked') + '</div>' +
             '<div style="color:var(--text-2);margin-top:2px" class="num">' + p.jobs_completed + ' verified ships &middot; ' + p.jobs_missed + ' missed &middot; Max cap $' + p.max_active_usd + '</div>' +
           '</div>' +
           '<div class="ship-box">' +
-            '<div class="ship-box-title">riverArk USD Rail</div>' +
+            '<div class="ship-box-title">Dual-Rail USD Settlement</div>' +
             '<div><strong>' + escapeHtml(p.settlement_rail) + '</strong></div>' +
             '<div style="color:var(--text-2);margin-top:2px">Available cap: <strong class="num">$' + p.available_cap_usd + ' USD</strong></div>' +
           '</div>' +
         '</div>' +
+        '<div class="royalty-wallet-box">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<div>' +
+              '<div class="ship-box-title" style="color:#93c5fd">Wallet B: Separate Design Fees &amp; Cardano Gas Wallet</div>' +
+              '<div class="mono" style="font-size:0.72rem;color:var(--text-2);word-break:break-all">' + escapeHtml(p.royalty_wallet_address) + '</div>' +
+            '</div>' +
+            '<span class="badge blue num">Balance: ' + (p.royalty_wallet_ada || 0).toFixed(2) + ' ADA</span>' +
+          '</div>' +
+          '<div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap">' +
+            '<button class="btn btn-secondary btn-sm" data-rtopup="' + escapeHtml(p.machine_id) + '">+50 ADA Direct Top-Up</button>' +
+            '<a class="btn btn-secondary btn-sm" href="' + escapeHtml(p.moonpay_topup_url || 'https://buy.moonpay.com/?currencyCode=ada') + '" target="_blank" rel="noopener">Top Up ADA via MoonPay</a>' +
+          '</div>' +
+        '</div>' +
         '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' +
           '<button class="btn btn-secondary btn-sm" data-probe="' + escapeHtml(p.machine_id) + '">Test Live Printer</button>' +
-          '<button class="btn btn-secondary btn-sm" data-topup="' + escapeHtml(p.machine_id) + '">+200 ADA TopUp</button>' +
+          '<button class="btn btn-secondary btn-sm" data-topup="' + escapeHtml(p.machine_id) + '">+200 ADA Bond TopUp</button>' +
           (p.status === 'Active' ? '<button class="btn btn-danger btn-sm" data-cooldown="' + escapeHtml(p.machine_id) + '">7-Day Cooldown</button>' : '') +
         '</div>';
       wrap.appendChild(el);
@@ -1034,6 +1413,20 @@
             body: JSON.stringify({ added_ada: 200 }),
           });
           toast('Added +200 ADA bond to ' + btn.dataset.topup, 'ok');
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-rtopup]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          await api('/api/printers/' + encodeURIComponent(btn.dataset.rtopup) + '/royalty-topup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ added_ada: 50 }),
+          });
+          toast('Topped up +50 ADA into Royalty & Gas Wallet for ' + btn.dataset.rtopup, 'ok');
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
       });
@@ -1107,7 +1500,10 @@
     }
   });
 
-  // Studio Instant Checkout
+  // ---------------------------------------------------------------------------
+  // Dual-Rail Checkout Modal (Visa / Apple Pay + riverArk Verified Cash App / Strike)
+  // ---------------------------------------------------------------------------
+
   document.getElementById('checkoutBtn').addEventListener('click', async function () {
     var item = currentItem();
     if (!item || !state.selectedPrinterId) {
@@ -1142,12 +1538,46 @@
     }
   });
 
+  function setCheckoutRail(rail) {
+    state.activePayRail = rail;
+    document.getElementById('tabRailCard').classList.toggle('active', rail === 'card');
+    document.getElementById('tabRailRiverark').classList.toggle('active', rail === 'riverark');
+    document.getElementById('panelRailCard').classList.toggle('active', rail === 'card');
+    document.getElementById('panelRailRiverark').classList.toggle('active', rail === 'riverark');
+
+    if (state.activeOrderResp && state.activeOrderResp.payment && state.activeOrderResp.payment.dual_rail) {
+      var dr = state.activeOrderResp.payment.dual_rail;
+      var shown = rail === 'card' ? dr.card_total_usd : dr.riverark_total_usd;
+      document.getElementById('modalPayAmt').textContent = '$' + shown.toFixed(2) + ' USD';
+    }
+  }
+
+  document.getElementById('tabRailCard').addEventListener('click', function () { setCheckoutRail('card'); });
+  document.getElementById('tabRailRiverark').addEventListener('click', function () { setCheckoutRail('riverark'); });
+
   function openCheckoutModal(resp) {
     state.activeOrder = resp.order;
+    state.activeOrderResp = resp;
     var pay = resp.payment;
-    document.getElementById('modalPayAmt').textContent = '$' + resp.order.total_usd.toFixed(2) + ' USD';
+    var dr = pay.dual_rail || {
+      base_usd: resp.order.total_usd,
+      card_processing_usd: 0,
+      card_total_usd: resp.order.total_usd,
+      riverark_rail_fee_usd: 0,
+      riverark_total_usd: resp.order.total_usd,
+      riverark_savings_usd: 0,
+    };
+
+    document.getElementById('railCardPrice').textContent = '$' + dr.card_total_usd.toFixed(2);
+    document.getElementById('railRaPrice').textContent = '$' + dr.riverark_total_usd.toFixed(2) + (dr.riverark_savings_usd > 0 ? ' (-$' + dr.riverark_savings_usd.toFixed(2) + ')' : '');
+    document.getElementById('cardRailBreakdown').textContent =
+      'Direct Charge to Operator Stripe Connect ($' + dr.base_usd.toFixed(2) + ' order + $' + dr.card_processing_usd.toFixed(2) + ' card processing). ' +
+      (pay.stripe_live ? 'Live Stripe Connect.' : 'Sandbox mode active.');
+    document.getElementById('riverarkSavingsNote').textContent =
+      'Verified Cash App / Strike (+1% = $' + dr.riverark_rail_fee_usd.toFixed(2) + ') - saves $' + dr.riverark_savings_usd.toFixed(2) + ' vs Visa/Card';
+
     document.getElementById('modalOrderMeta').textContent =
-      resp.order.model_name + ' → ' + resp.order.machine_id;
+      resp.order.model_name + ' -> ' + resp.order.machine_id;
 
     window.riverarkQR.draw(document.getElementById('qrCanvas'), pay.bolt11_qr);
     document.getElementById('btnCashApp').href = pay.cash_app_url;
@@ -1161,6 +1591,10 @@
     document.getElementById('btnSimPay').style.display = pay.sandbox ? 'inline-flex' : 'none';
     document.getElementById('btnRenewInv').style.display = 'none';
 
+    var cardEnabled = pay.card_enabled !== false;
+    document.getElementById('tabRailCard').style.display = cardEnabled ? 'flex' : 'none';
+    setCheckoutRail(cardEnabled ? 'card' : 'riverark');
+
     state.quoteTotalSec = Math.max(15, pay.remaining_seconds || 60);
     state.quoteEndsAtMs = Date.now() + state.quoteTotalSec * 1000;
     document.getElementById('checkoutModal').classList.add('open');
@@ -1172,7 +1606,32 @@
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
     state.activeOrder = null;
+    state.activeOrderResp = null;
   }
+
+  async function submitCardPayment(method) {
+    if (!state.activeOrder) return;
+    try {
+      var res = await api('/api/orders/' + encodeURIComponent(state.activeOrder.order_id) + '/pay-card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ card_method: method }),
+      });
+      closeCheckoutModal();
+      toast(
+        method.toUpperCase() + ' payment settled! Order ' + res.order.order_id +
+        ' dispatched to ' + res.order.machine_id + ' (Cardano Plutus V3 royalty queued on ship).',
+        'ok'
+      );
+      loadPrinters();
+      loadOrdersAndAttestations();
+    } catch (e) {
+      toast('Card payment failed: ' + e.message, 'err');
+    }
+  }
+
+  document.getElementById('btnPayVisa').addEventListener('click', function () { submitCardPayment('visa'); });
+  document.getElementById('btnPayApple').addEventListener('click', function () { submitCardPayment('apple_pay'); });
 
   function startPolling() {
     clearInterval(state.pollTimer);
@@ -1184,7 +1643,7 @@
       document.getElementById('modalPayBar').style.width = pct + '%';
       var el = document.getElementById('modalCountdown');
       if (left > 0) {
-        el.textContent = 'Quote locked for ' + left + 's · Non-refundable Strike USD settlement';
+        el.textContent = 'Quote locked for ' + left + 's · Verified Cash App / Strike USD settlement';
       } else {
         el.textContent = 'Quote expired';
         document.getElementById('btnRenewInv').style.display = 'inline-flex';
@@ -1230,7 +1689,10 @@
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  // Fulfillment Orders & Attestations (Operator Portal)
+  // ---------------------------------------------------------------------------
+  // Fulfillment Orders & Plutus V3 Royalty Attestations (Operator Portal)
+  // ---------------------------------------------------------------------------
+
   async function loadOrdersAndAttestations() {
     var [ordData, attData] = await Promise.all([api('/api/orders'), api('/api/attestations')]);
     state.orders = ordData.orders || [];
@@ -1258,7 +1720,7 @@
   function renderOrders() {
     var wrap = document.getElementById('ordersList');
     if (!state.orders.length) {
-      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.85rem;padding:20px 0">No print orders yet — create one from the Marketplace or Print Studio.</div>';
+      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.85rem;padding:20px 0">No print orders yet - create one from the Marketplace or 3D Print Studio.</div>';
       return;
     }
     wrap.innerHTML = '';
@@ -1273,11 +1735,14 @@
 
       var partsSummary = ((o.item_type === 'kit' || o.item_type === 'bundle') && parts.length)
         ? '<div style="font-size:0.74rem;color:#fdba74;margin-top:3px">BOM: ' +
-            parts.map(function (p) { return p.quantity + '× ' + escapeHtml(p.name); }).join(' · ') + '</div>'
+            parts.map(function (p) { return p.quantity + 'x ' + escapeHtml(p.name); }).join(' · ') + '</div>'
         : '';
       var rescueTag = o.rescued_from
         ? '<span class="badge green" style="margin-left:4px">RESCUED FROM ' + escapeHtml(o.rescued_from) + '</span>'
         : '';
+      var railBadge = o.payment_rail === 'stripe_card'
+        ? '<span class="badge blue" style="margin-left:4px">VISA / CARD</span>'
+        : '<span class="badge orange" style="margin-left:4px">RIVERARK USD</span>';
 
       var card = document.createElement('div');
       card.className = 'order-card';
@@ -1288,10 +1753,11 @@
             (o.item_type === 'kit' ? '<span class="badge orange" style="margin-right:4px">KIT</span>' : '') +
             (o.item_type === 'bundle' ? '<span class="badge blue" style="margin-right:4px">CART BOM</span>' : '') +
             '<span class="mono" style="font-size:0.75rem;color:var(--text-3)">' + escapeHtml(o.order_id) + '</span>' +
-            rescueTag +
+            railBadge + rescueTag +
             '<div style="font-size:0.78rem;color:var(--text-2);margin-top:2px">' +
               escapeHtml(o.material) + ' (' + escapeHtml(o.color || 'obsidian') + ') &middot; ' +
               escapeHtml(o.layer_height || '0.20') + 'mm &middot; ' + (o.infill_pct || 20) + '% infill &middot; ' + o.filament_grams + 'g' +
+              ' &middot; <span style="color:#93c5fd">Cardano Royalty: ' + (o.royalty_ada || 0) + ' ADA -> ' + escapeHtml(o.designer_handle || 'RiverArk Official') + '</span>' +
             '</div>' +
             partsSummary +
           '</div>' +
@@ -1305,7 +1771,7 @@
           '<div class="step ' + (paid ? 'done' : 'active') + '">1. USD Paid</div>' +
           '<div class="step ' + (slashed ? 'err' : (shipped ? 'done' : (printing ? 'active' : ''))) + '">2. Slicing &amp; Print</div>' +
           '<div class="step ' + (slashed ? 'err' : (shipped ? 'done' : '')) + '">3. Carrier Ship</div>' +
-          '<div class="step ' + (slashed ? 'err' : (shipped ? 'done' : '')) + '">4. CIP-68 Proof</div>' +
+          '<div class="step ' + (slashed ? 'err' : (shipped ? 'done' : '')) + '">4. CIP-68 + ADA Royalty</div>' +
         '</div>' +
 
         '<div class="order-body-grid">' +
@@ -1316,30 +1782,30 @@
             (o.print_job_id ? '<div class="mono" style="font-size:0.72rem;color:var(--text-3);margin-top:4px">Job: ' + escapeHtml(o.print_job_id) + '</div>' : '') +
           '</div>' +
           '<div class="ship-box">' +
-            '<div class="ship-box-title">Carrier &amp; Buyer Protection</div>' +
+            '<div class="ship-box-title">Carrier &amp; Cardano Attestation</div>' +
             (shipped
               ? '<div style="color:#34d399;font-weight:600">' + escapeHtml(o.carrier) + ': ' +
                   (o.tracking_url
                     ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener" style="color:#6ee7b7">' + escapeHtml(o.tracking_number) + '</a>'
                     : escapeHtml(o.tracking_number)) +
-                '</div><div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 Reputation +1 Signed</div>'
+                '</div><div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 + ' + (o.royalty_ada || 0) + ' ADA Royalty Signed</div>'
               : refunded
                 ? '<div style="color:#60a5fa;font-weight:600">Operator Self-Refunded via Strike</div><div class="mono" style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' + escapeHtml(o.refund_reference) + ' (No ADA slash)</div>'
               : slashed
-                ? '<div style="color:#f87171;font-weight:600">Missed deadline — ADA bond donated to Cardano Treasury</div>'
+                ? '<div style="color:#f87171;font-weight:600">Missed deadline - ADA bond donated to Cardano Treasury</div>'
                 : paid
                   ? '<div style="display:flex;gap:6px;margin-bottom:8px">' +
                       '<select data-carrier="' + escapeHtml(o.order_id) + '" style="width:86px;padding:6px"><option>USPS</option><option>UPS</option><option>FEDEX</option></select>' +
                       '<input data-track="' + escapeHtml(o.order_id) + '" type="text" placeholder="Tracking #" style="padding:6px 8px" />' +
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                      '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Proof</button>' +
+                      '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Confirm Ship &amp; Sign Royalty Proof</button>' +
                       '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/packing-slip" target="_blank" rel="noopener">Packing Slip</a>' +
                       '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
                       '<button class="btn btn-secondary btn-sm" data-refund="' + escapeHtml(o.order_id) + '">Self-Refund (Strike)</button>' +
-                      '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue → Backup Printer</button>' +
+                      '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue -> Backup Printer</button>' +
                     '</div>'
-                  : '<div style="color:var(--text-3)">Awaiting riverArk Lightning USD payment.</div>'
+                  : '<div style="color:var(--text-3)">Awaiting USD payment (Visa / Apple Pay or riverArk).</div>'
             ) +
           '</div>' +
         '</div>';
@@ -1358,7 +1824,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ carrier: carrier, tracking_number: tracking }),
           });
-          toast('Shipped ' + oid + ' & signed Ed25519 Plutus V3 CIP-68 attestation!', 'ok');
+          toast('Shipped ' + oid + ' & signed atomic Plutus V3 CIP-68 + Designer ADA Royalty proof!', 'ok');
           loadOrdersAndAttestations();
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
@@ -1367,7 +1833,7 @@
 
     wrap.querySelectorAll('[data-refund]').forEach(function (btn) {
       btn.addEventListener('click', async function () {
-        var ref = window.prompt('Enter Strike / Lightning refund receipt ID (avoids 2× ADA slash):', 'strike-refund-' + Date.now());
+        var ref = window.prompt('Enter Strike / Lightning refund receipt ID (avoids 2x ADA slash):', 'strike-refund-' + Date.now());
         if (!ref) return;
         try {
           await api('/api/orders/' + encodeURIComponent(btn.dataset.refund) + '/self-refund', {
@@ -1375,7 +1841,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ refund_reference: ref }),
           });
-          toast('Recorded direct Strike self-refund — bond spared.', 'ok');
+          toast('Recorded direct Strike self-refund - bond spared.', 'ok');
           loadOrdersAndAttestations();
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
@@ -1405,7 +1871,7 @@
   function renderAttestations() {
     var wrap = document.getElementById('attestationsList');
     if (!state.attestations.length) {
-      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">Ship an order to generate your first Plutus V3 Ed25519 attestation.</div>';
+      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">Ship an order to generate your first Plutus V3 Ed25519 Royalty &amp; CIP-68 attestation.</div>';
       return;
     }
     wrap.innerHTML = '';
@@ -1466,26 +1932,25 @@
   loadCatalog();
   loadPrinters();
 
-  // Auto-watch models/ & models/kits/ every 5s so newly added designs & kits appear live!
-  var knownKeys = null;
+  // Lightweight catalog watcher (1 item per check every 12s so 3,000+ models stay feather-light)
+  var lastKnownTotal = null;
   setInterval(async function () {
     if (state.mode !== 'buyer') return;
     try {
-      var data = await api('/api/catalog?material=' + encodeURIComponent(state.material));
-      var incoming = data.items || [];
-      var keys = incoming.map(itemKey);
-      if (knownKeys === null) {
-        knownKeys = keys;
+      var probe = await api('/api/catalog?page=1&page_size=1');
+      var total = probe.catalog_total_count || 0;
+      if (lastKnownTotal === null) {
+        lastKnownTotal = total;
         return;
       }
-      var added = incoming.filter(function (x) { return knownKeys.indexOf(itemKey(x)) === -1; });
-      if (added.length || keys.length !== knownKeys.length) {
-        knownKeys = keys;
-        if (added.length) {
-          toast('New 3D design ready in Marketplace: ' + added[added.length - 1].name, 'ok');
+      if (total !== lastKnownTotal) {
+        var diff = total - lastKnownTotal;
+        lastKnownTotal = total;
+        if (diff > 0) {
+          toast(diff + ' new 3D design(s) added to the Marketplace!', 'ok');
         }
         loadCatalog();
       }
     } catch (_) {}
-  }, 5000);
+  }, 12000);
 }());

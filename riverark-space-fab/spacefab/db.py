@@ -15,6 +15,7 @@ from .cardano_bond import (
     LOVELACE_PER_ADA,
     MIN_BOND_ADA,
     compute_order_cap_usd,
+    moonpay_ada_topup_url,
 )
 
 SCHEMA_SQL = """
@@ -120,6 +121,10 @@ class SpaceFabDB:
                     "printer_model": "TEXT NOT NULL DEFAULT 'Bambu Lab X1C'",
                     "bambu_serial": "TEXT NOT NULL DEFAULT ''",
                     "bambu_access_code": "TEXT NOT NULL DEFAULT ''",
+                    "stripe_account_id": "TEXT NOT NULL DEFAULT ''",
+                    "accepts_card": "INTEGER NOT NULL DEFAULT 1",
+                    "royalty_wallet_address": "TEXT NOT NULL DEFAULT ''",
+                    "royalty_wallet_ada": "REAL NOT NULL DEFAULT 125.0",
                 },
             )
             self._ensure_columns(
@@ -137,6 +142,13 @@ class SpaceFabDB:
                     "parts_json": "TEXT NOT NULL DEFAULT '[]'",
                     "rescued_from": "TEXT NOT NULL DEFAULT ''",
                     "refund_reference": "TEXT NOT NULL DEFAULT ''",
+                    "payment_rail": "TEXT NOT NULL DEFAULT 'riverark'",
+                    "stripe_payment_intent_id": "TEXT NOT NULL DEFAULT ''",
+                    "designer_handle": "TEXT NOT NULL DEFAULT 'RiverArk Official'",
+                    "designer_address": "TEXT NOT NULL DEFAULT ''",
+                    "designer_pkh": "TEXT NOT NULL DEFAULT ''",
+                    "royalty_ada": "REAL NOT NULL DEFAULT 0.0",
+                    "oracle_fee_ada": "REAL NOT NULL DEFAULT 0.5",
                 },
             )
 
@@ -217,7 +229,18 @@ class SpaceFabDB:
         d["has_live_riverark_key"] = has_live_key
         d["has_bambu_access_code"] = has_bambu_code
         d["staking_yield_enabled"] = bool(d.get("stake_key_hash"))
-        d["settlement_rail"] = "Strike USD (Live)" if has_live_key else "Strike USD (Sandbox)"
+        d["accepts_card"] = bool(d.get("accepts_card", 1))
+        d["has_live_stripe"] = bool(d.get("stripe_account_id"))
+        rw_addr = str(d.get("royalty_wallet_address") or "").strip()
+        if not rw_addr:
+            rw_addr = f"addr1q9{d['operator_pkh'][:48]}royalty"
+        d["royalty_wallet_address"] = rw_addr
+        d["royalty_wallet_ada"] = round(float(d.get("royalty_wallet_ada", 125.0)), 2)
+        d["moonpay_topup_url"] = moonpay_ada_topup_url(rw_addr, default_usd=50)
+        rails = ["riverArk USD" + (" (Live)" if has_live_key else " (Sandbox)")]
+        if d["accepts_card"]:
+            rails.append("Visa/Apple Pay" + (" (Stripe Live)" if d["has_live_stripe"] else " (Card Sandbox)"))
+        d["settlement_rail"] = " + ".join(rails)
         return d
 
     def _active_unshipped_usd(self, conn: sqlite3.Connection, machine_id: str) -> float:
@@ -282,6 +305,10 @@ class SpaceFabDB:
         printer_api_key = str(data.get("printer_api_key") or "").strip()
         bambu_serial = str(data.get("bambu_serial") or "").strip()
         bambu_access_code = str(data.get("bambu_access_code") or "").strip()
+        stripe_account_id = str(data.get("stripe_account_id") or "").strip()
+        accepts_card = 1 if data.get("accepts_card", True) else 0
+        royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
+        royalty_wallet_ada = float(data.get("royalty_wallet_ada", 125.0))
 
         with self._lock, self._connect() as conn:
             existing = conn.execute(
@@ -298,7 +325,10 @@ class SpaceFabDB:
                         printer_endpoint = ?,
                         printer_api_key = CASE WHEN ? != '' THEN ? ELSE printer_api_key END,
                         bambu_serial = ?,
-                        bambu_access_code = CASE WHEN ? != '' THEN ? ELSE bambu_access_code END
+                        bambu_access_code = CASE WHEN ? != '' THEN ? ELSE bambu_access_code END,
+                        stripe_account_id = CASE WHEN ? != '' THEN ? ELSE stripe_account_id END,
+                        accepts_card = ?,
+                        royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END
                     WHERE machine_id = ?
                     """,
                     (
@@ -318,6 +348,11 @@ class SpaceFabDB:
                         bambu_serial,
                         bambu_access_code,
                         bambu_access_code,
+                        stripe_account_id,
+                        stripe_account_id,
+                        accepts_card,
+                        royalty_wallet_address,
+                        royalty_wallet_address,
                         machine_id,
                     ),
                 )
@@ -329,8 +364,10 @@ class SpaceFabDB:
                         stake_key_hash, cip68_asset_id, bond_lovelace,
                         riverark_api_key, riverark_base_url, printer_driver,
                         printer_model, printer_endpoint, printer_api_key,
-                        bambu_serial, bambu_access_code, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        bambu_serial, bambu_access_code, stripe_account_id,
+                        accepts_card, royalty_wallet_address, royalty_wallet_ada,
+                        created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -348,9 +385,29 @@ class SpaceFabDB:
                         printer_api_key,
                         bambu_serial,
                         bambu_access_code,
+                        stripe_account_id,
+                        accepts_card,
+                        royalty_wallet_address,
+                        royalty_wallet_ada,
                         now,
                     ),
                 )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def topup_royalty_wallet(self, machine_id: str, added_ada: float) -> Dict[str, Any]:
+        if added_ada <= 0:
+            raise ValueError("added_ada must be positive.")
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT royalty_wallet_ada FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            new_bal = round(float(row["royalty_wallet_ada"]) + float(added_ada), 2)
+            conn.execute(
+                "UPDATE printers SET royalty_wallet_ada = ? WHERE machine_id = ?",
+                (new_bal, machine_id),
+            )
         return self.get_printer(machine_id)  # type: ignore[return-value]
 
     def topup_printer_bond(self, machine_id: str, added_ada: float) -> Dict[str, Any]:
@@ -397,6 +454,14 @@ class SpaceFabDB:
         return self.get_printer(machine_id)  # type: ignore[return-value]
 
     def create_order(self, order: Dict[str, Any]) -> Dict[str, Any]:
+        row_data = dict(order)
+        row_data.setdefault("payment_rail", "riverark")
+        row_data.setdefault("stripe_payment_intent_id", "")
+        row_data.setdefault("designer_handle", "RiverArk Official")
+        row_data.setdefault("designer_address", "")
+        row_data.setdefault("designer_pkh", "")
+        row_data.setdefault("royalty_ada", 0.0)
+        row_data.setdefault("oracle_fee_ada", 0.5)
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -409,7 +474,10 @@ class SpaceFabDB:
                     trade_no, invoice_ref, bolt11,
                     provider_invoice_id, quote_expiration, quote_expires_at,
                     sandbox, payment_status, fulfillment_status,
-                    ship_deadline_at, created_at
+                    ship_deadline_at, created_at,
+                    payment_rail, stripe_payment_intent_id,
+                    designer_handle, designer_address, designer_pkh,
+                    royalty_ada, oracle_fee_ada
                 ) VALUES (
                     :order_id, :model_id, :model_name, :item_type, :parts_json, :material, :color,
                     :layer_height, :infill_pct, :supports, :quantity,
@@ -419,10 +487,13 @@ class SpaceFabDB:
                     :trade_no, :invoice_ref, :bolt11,
                     :provider_invoice_id, :quote_expiration, :quote_expires_at,
                     :sandbox, :payment_status, :fulfillment_status,
-                    :ship_deadline_at, :created_at
+                    :ship_deadline_at, :created_at,
+                    :payment_rail, :stripe_payment_intent_id,
+                    :designer_handle, :designer_address, :designer_pkh,
+                    :royalty_ada, :oracle_fee_ada
                 )
                 """,
-                order,
+                row_data,
             )
         return self.get_order(order["order_id"])  # type: ignore[return-value]
 
@@ -475,18 +546,26 @@ class SpaceFabDB:
                 """,
                 (carrier, tracking_number, now, order_id),
             )
+            royalty_spent = round(
+                float(attestation.get("royalty_ada", 0.0))
+                + float(attestation.get("oracle_fee_ada", 0.0))
+                + 0.25,  # estimated Cardano Plutus V3 tx fee
+                2,
+            )
             conn.execute(
                 """
                 UPDATE printers
                 SET jobs_completed = jobs_completed + ?,
                     attestation_nonce = ?,
-                    last_attestation_hash = ?
+                    last_attestation_hash = ?,
+                    royalty_wallet_ada = MAX(0.0, ROUND(royalty_wallet_ada - ?, 2))
                 WHERE machine_id = ?
                 """,
                 (
                     int(attestation["count"]),
                     int(attestation["nonce"]),
                     str(attestation["batch_hash"]),
+                    royalty_spent,
                     machine_id,
                 ),
             )
@@ -759,3 +838,31 @@ class SpaceFabDB:
                 d["payload"] = json.loads(d.pop("payload_json"))
                 out.append(d)
             return out
+
+    def list_designer_earnings(self) -> List[Dict[str, Any]]:
+        """Aggregate verified Cardano ADA royalties earned by designers from shipped orders."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT designer_handle, designer_address,
+                       COUNT(*) AS shipped_orders,
+                       COALESCE(SUM(quantity), 0) AS total_units,
+                       COALESCE(SUM(royalty_ada), 0.0) AS total_royalty_ada,
+                       COALESCE(SUM(oracle_fee_ada), 0.0) AS total_oracle_ada
+                FROM orders
+                WHERE fulfillment_status = 'shipped'
+                GROUP BY designer_handle, designer_address
+                ORDER BY total_royalty_ada DESC
+                """
+            ).fetchall()
+            return [
+                {
+                    "designer_handle": r["designer_handle"] or "RiverArk Official",
+                    "designer_address": r["designer_address"] or "",
+                    "shipped_orders": int(r["shipped_orders"]),
+                    "total_units": int(r["total_units"]),
+                    "total_royalty_ada": round(float(r["total_royalty_ada"]), 2),
+                    "total_oracle_ada": round(float(r["total_oracle_ada"]), 2),
+                }
+                for r in rows
+            ]

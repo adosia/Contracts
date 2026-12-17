@@ -1,5 +1,5 @@
 /**
- * Adosia Space Fab — Hardware-Accelerated WebGL 3D Print-Bed STL Viewer (zero deps).
+ * Adosia Space Fab - Hardware-Accelerated WebGL 3D Print-Bed STL Viewer (zero deps).
  *
  * Uses a real GPU depth buffer (gl.DEPTH_TEST), per-fragment studio lighting,
  * zero triangle skipping, zero 2D-canvas anti-alias seams, and Z-up 3D-printing
@@ -74,7 +74,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Binary & ASCII STL Parser (ZERO subsampling — keeps every triangle intact!)
+  // Binary & ASCII STL Parser (ZERO subsampling - keeps every triangle intact!)
   // ---------------------------------------------------------------------------
 
   function parseRawSTL(buffer) {

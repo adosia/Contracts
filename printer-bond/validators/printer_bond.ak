@@ -11,10 +11,11 @@ use cardano/transaction.{
 }
 use printer_bond/types.{
   Active, BondParams, BondRedeemer, Cooldown, Inactive, MintRedeemer,
-  PrinterDatum, RecordShipments, RegisterPrinter, RequestCooldown, Slash,
-  SlashToReprintBounty, TopUp, Withdraw, cip68_reference_prefix,
-  derive_asset_suffix, min_ref_utxo_lovelace, reference_token_name,
-  reprint_bounty_message, shipment_message, slash_message, user_token_name,
+  PrinterDatum, RecordShipmentWithRoyalty, RecordShipments, RegisterPrinter,
+  RequestCooldown, Slash, SlashToReprintBounty, TopUp, Withdraw,
+  cip68_reference_prefix, derive_asset_suffix, min_ref_utxo_lovelace,
+  reference_token_name, reprint_bounty_message, shipment_message,
+  shipment_royalty_message, slash_message, user_token_name,
 }
 
 /// Find the single continuing output back to the exact same script address
@@ -228,6 +229,74 @@ validator printer_bond(params: BondParams) {
           (count > 0)?,
           (bytearray.length(batch_hash) == 32)?,
           sig_valid?,
+          (out_lovelace >= in_lovelace)?,
+          (next.bond_lovelace == datum.bond_lovelace)?,
+          (next.jobs_completed == datum.jobs_completed + count)?,
+          (next.jobs_missed == datum.jobs_missed)?,
+          (next.attestation_nonce == next_nonce)?,
+          (next.last_attestation_hash == batch_hash)?,
+          (next.status == datum.status)?,
+        }
+      }
+
+      RecordShipmentWithRoyalty {
+        count,
+        batch_hash,
+        designer_pkh,
+        royalty_lovelace,
+        oracle_fee_pkh,
+        oracle_fee_lovelace,
+        signature,
+      } -> {
+        let next_nonce = datum.attestation_nonce + 1
+        let msg =
+          shipment_royalty_message(
+            datum.machine_id,
+            next_nonce,
+            count,
+            designer_pkh,
+            royalty_lovelace,
+            oracle_fee_pkh,
+            oracle_fee_lovelace,
+            batch_hash,
+          )
+        let sig_valid =
+          verify_ed25519_signature(params.oracle_vkey, msg, signature)
+
+        // Prevent double-counting when the design creator and protocol oracle share
+        // the same Cardano payment key hash (e.g., official RiverArk RA designs).
+        let payouts_ok =
+          if designer_pkh == oracle_fee_pkh {
+            let needed = royalty_lovelace + oracle_fee_lovelace
+            if needed > 0 {
+              lovelace_paid_to_pkh(self.outputs, designer_pkh) >= needed
+            } else {
+              True
+            }
+          } else {
+            let designer_ok =
+              if royalty_lovelace > 0 {
+                lovelace_paid_to_pkh(self.outputs, designer_pkh) >= royalty_lovelace
+              } else {
+                True
+              }
+            let oracle_ok =
+              if oracle_fee_lovelace > 0 {
+                lovelace_paid_to_pkh(self.outputs, oracle_fee_pkh) >= oracle_fee_lovelace
+              } else {
+                True
+              }
+            designer_ok && oracle_ok
+          }
+
+        and {
+          (count > 0)?,
+          (royalty_lovelace >= 0)?,
+          (oracle_fee_lovelace >= 0)?,
+          (bytearray.length(batch_hash) == 32)?,
+          sig_valid?,
+          payouts_ok?,
+          // Bond UTxO value is untouched - royalties come from Operator's Royalty/Gas wallet.
           (out_lovelace >= in_lovelace)?,
           (next.bond_lovelace == datum.bond_lovelace)?,
           (next.jobs_completed == datum.jobs_completed + count)?,
@@ -902,7 +971,6 @@ test slash_to_reprint_bounty_pays_backup_and_donates_treasury() {
     tx,
   )
 }
-
 test slash_to_reprint_bounty_rejects_self_rescue() fail {
   let d0 = base_datum()
   let d1 =
@@ -979,6 +1047,199 @@ test slash_to_reprint_bounty_rejects_missing_treasury_donation() fail {
       treasury_lovelace: 40_000_000,
       backup_operator_pkh: test_backup_pkh,
       signature: test_reprint_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+const test_designer_pkh: ByteArray =
+  #"55555555555555555555555555555555555555555555555555555555"
+
+const test_oracle_fee_pkh: ByteArray =
+  #"66666666666666666666666666666666666666666666666666666666"
+
+const test_royalty_batch_hash: ByteArray =
+  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+const test_royalty_distinct_sig: ByteArray =
+  #"079c33defedfbc0947beaa1cd69c981b19c20bf2958195c0176b83e0cac046dbb26d013ad6a5d810890b7dd6902103f283f1bc1ea6ecfa49962a14b7f1ecfb03"
+
+const test_royalty_ra_same_sig: ByteArray =
+  #"99f17129df57a3e576ea38efd1c891a00e7fc6a026b91ce52f0264d2e067fb6d4e8a73cf2cfcff173aa7820901fd2fbc4db0d3d60ed06575b29f7e2e81f63905"
+
+test record_shipment_with_royalty_pays_designer_and_oracle() {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        Output {
+          address: address.from_verification_key(test_designer_pkh),
+          value: assets.from_lovelace(3_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+        Output {
+          address: address.from_verification_key(test_oracle_fee_pkh),
+          value: assets.from_lovelace(1_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_designer_pkh,
+      royalty_lovelace: 3_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 500_000,
+      signature: test_royalty_distinct_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_rejects_short_designer_payout() fail {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        // Only pays 2 ADA instead of required 3 ADA royalty!
+        Output {
+          address: address.from_verification_key(test_designer_pkh),
+          value: assets.from_lovelace(2_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+        Output {
+          address: address.from_verification_key(test_oracle_fee_pkh),
+          value: assets.from_lovelace(1_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_designer_pkh,
+      royalty_lovelace: 3_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 500_000,
+      signature: test_royalty_distinct_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_ra_same_recipient_requires_combined_sum() {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        Output {
+          address: address.from_verification_key(test_oracle_fee_pkh),
+          value: assets.from_lovelace(4_500_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_oracle_fee_pkh,
+      royalty_lovelace: 4_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 500_000,
+      signature: test_royalty_ra_same_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_rejects_double_counting_same_recipient() fail {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        // Pays 4.0 ADA instead of 4.5 ADA combined sum - must reject!
+        Output {
+          address: address.from_verification_key(test_oracle_fee_pkh),
+          value: assets.from_lovelace(4_000_000),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_oracle_fee_pkh,
+      royalty_lovelace: 4_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 500_000,
+      signature: test_royalty_ra_same_sig,
     },
     test_seed_ref(),
     tx,

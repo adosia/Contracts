@@ -16,7 +16,7 @@ Adosia v2 separates **payments** from **trust**:
 ### Compliance Boundary (Zero Custody, Zero MTLs)
 
 - **No cross-asset swaps:** Buyer payments are Lightning → Operator's own Strike USD account (Strike holds the MTLs; riverArk is pure non-custodial software).
-- **No pooled refund treasury:** Slashed ADA from a missed shipping deadline is donated natively into the **Cardano Protocol Treasury** using Conway-era Plutus V3 `tx.treasury_donation` (CIP-1694) — zero wallet address, zero private keys, zero custody, zero MTLs.
+- **No pooled refund treasury:** Slashed ADA from a missed shipping deadline is donated natively into the **Cardano Protocol Treasury** using Conway-era Plutus V3 `tx.treasury_donation` (CIP-1694) - zero wallet address, zero private keys, zero custody, zero MTLs.
 
 ---
 
@@ -44,7 +44,7 @@ One multi-purpose Plutus V3 validator (`mint` + `spend`) manages both the CIP-68
 
 5. **`RequestCooldown { unlock_time }` → `Withdraw` (`spend`)**
    - Operator enters `Cooldown` (routing pauses immediately for `params.cooldown_ms`, e.g., 7 days) so in-flight shipments can clear.
-   - After `unlock_time`, `Withdraw` returns 100% of `bond_lovelace` to the operator while leaving the `(100)` Reference NFT + 2 ADA min-UTxO intact — **preserving their portable CIP-68 reputation history forever**.
+   - After `unlock_time`, `Withdraw` returns 100% of `bond_lovelace` to the operator while leaving the `(100)` Reference NFT + 2 ADA min-UTxO intact - **preserving their portable CIP-68 reputation history forever**.
 
 ---
 

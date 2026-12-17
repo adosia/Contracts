@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import mimetypes
@@ -12,7 +13,7 @@ import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
 from .cardano_bond import (
@@ -26,9 +27,25 @@ from .cardano_bond import (
 from .db import SpaceFabDB
 from .printer_bridge import dispatch_print_job, test_printer_connection
 from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
-from .shipping import carrier_tracking_url, get_shipping_price
+from .shipping import carrier_tracking_url, get_shipping_price, quote_combined_cart_shipping
 from .slicer import BASE_HANDLING_USD, FILAMENT_COLORS, LAYER_HEIGHTS, MATERIALS, detect_installed_slicer, slice_stl_to_gcode
-from .stl_catalog import ModelCatalog
+from .stl_catalog import (
+    DEFAULT_RA_DESIGNER_ADDR,
+    DEFAULT_RA_DESIGNER_HANDLE,
+    DEFAULT_RA_DESIGNER_PKH,
+    ModelCatalog,
+    derive_pkh_from_address,
+    validate_stl_preflight,
+)
+from .stripe_client import (
+    DEFAULT_PLATFORM_FEE_PCT,
+    StripeConnectError,
+    compute_dual_rail_pricing,
+    get_stripe_client,
+)
+
+DEFAULT_ORACLE_FEE_ADA = 0.50
+DEFAULT_ORACLE_FEE_PKH = DEFAULT_RA_DESIGNER_PKH
 
 STATIC_DIR = Path(__file__).parent / "static"
 SHIP_DEADLINE_SECONDS = 72 * 3600  # 72 hours to hand off to carrier
@@ -90,6 +107,10 @@ class SpaceFabApp:
         quantity = max(1, int(payload.get("quantity") or 1))
 
         parts_list = []
+        designer_handle = DEFAULT_RA_DESIGNER_HANDLE
+        designer_address = DEFAULT_RA_DESIGNER_ADDR
+        designer_pkh = DEFAULT_RA_DESIGNER_PKH
+        royalty_ada = 0.0
         if item_type == "kit":
             kit = self.catalog.get_kit(
                 kit_id or model_id,
@@ -103,6 +124,10 @@ class SpaceFabApp:
             item_id = kit["kit_id"]
             item_name = kit["name"]
             quote = kit["quote"]
+            designer_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+            designer_address = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+            designer_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(designer_address))
+            royalty_ada = round(float(kit.get("royalty_ada") or 0.0) * quantity, 2)
             parts_list = [
                 {
                     "part_id": p["part_id"],
@@ -115,23 +140,28 @@ class SpaceFabApp:
                 for p in kit["parts"]
             ]
         else:
-            model = self.catalog.get_model(model_id)
-            item_id = model.model_id
-            item_name = model.name
-            quote = model.quote(
+            single = self.catalog.get_single_item(
+                model_id,
                 material=material,
-                quantity=quantity,
                 layer_height=layer_height,
                 infill_pct=infill_pct,
                 supports=supports,
+                quantity=quantity,
                 shipping_method=shipping_method,
             )
+            item_id = str(single["model_id"])
+            item_name = str(single["name"])
+            quote = single["quote"]
+            designer_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+            designer_address = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+            designer_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(designer_address))
+            royalty_ada = round(float(single.get("royalty_ada") or 0.0) * quantity, 2)
             parts_list = [
                 {
-                    "part_id": model.model_id,
-                    "name": model.name,
-                    "filename": model.filename,
-                    "model_id": model.model_id,
+                    "part_id": item_id,
+                    "name": item_name,
+                    "filename": str(single["filename"]),
+                    "model_id": item_id,
                     "quantity": quantity,
                     "role": "Single printable part",
                 }
@@ -163,7 +193,140 @@ class SpaceFabApp:
             buyer_name=buyer_name,
             shipping_address=shipping_address,
             shipping_zip=shipping_zip,
+            designer_handle=designer_handle,
+            designer_address=designer_address,
+            designer_pkh=designer_pkh,
+            royalty_ada=royalty_ada,
         )
+
+    def quote_cart(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Compute exact backend combined-box shipping, savings, dual-rail pricing, and bond-cap printer matches."""
+        raw_cart = payload.get("cart_items") or []
+        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
+        if not isinstance(raw_cart, list) or not raw_cart:
+            return {
+                "items": [],
+                "print_subtotal_usd": 0.0,
+                "handling_usd": 0.0,
+                "shipping_usd": 0.0,
+                "total_usd": 0.0,
+                "royalty_ada": 0.0,
+                "combined_shipping": None,
+                "dual_rail": compute_dual_rail_pricing(0.50),
+                "eligible_printers": [p for p in self.db.list_printers() if p["status"] == "Active"],
+            }
+
+        priced_lines: List[Dict[str, Any]] = []
+        ship_lines: List[Dict[str, Any]] = []
+        total_print_usd = 0.0
+        total_grams = 0.0
+        total_hours = 0.0
+        total_vol = 0.0
+        total_royalty_ada = 0.0
+
+        for line in raw_cart:
+            l_type = str(line.get("item_type") or ("kit" if line.get("kit_id") else "single")).lower()
+            l_mat = str(line.get("material") or "PETG").upper()
+            l_col = str(line.get("color") or "signal").lower()
+            l_lh = str(line.get("layer_height") or "0.20")
+            l_inf = max(10, min(100, int(line.get("infill_pct") or 20)))
+            l_sup = bool(line.get("supports", False))
+            l_qty = max(1, int(line.get("quantity") or 1))
+
+            if l_type == "kit":
+                kid = str(line.get("kit_id") or line.get("model_id") or "").strip()
+                kit = self.catalog.get_kit(
+                    kid,
+                    material=l_mat,
+                    layer_height=l_lh,
+                    infill_pct=l_inf,
+                    supports=l_sup,
+                    quantity=l_qty,
+                    shipping_method=shipping_method,
+                )
+                q = kit["quote"]
+                line_print = round(
+                    max(0.5, float(q["material_usd"]) + float(q["machine_usd"]) - float(q.get("bundle_discount_usd", 0.0))),
+                    2,
+                )
+                line_vol = round(float(kit["volume_cm3"]) * l_qty, 2)
+                line_roy = round(float(kit.get("royalty_ada") or 0.0) * l_qty, 2)
+                name = kit["name"]
+                thumb_url = kit.get("thumb_url", "")
+                part_count = kit["part_count"]
+            else:
+                mid = str(line.get("model_id") or "").strip()
+                single = self.catalog.get_single_item(
+                    mid,
+                    material=l_mat,
+                    layer_height=l_lh,
+                    infill_pct=l_inf,
+                    supports=l_sup,
+                    quantity=l_qty,
+                    shipping_method=shipping_method,
+                )
+                q = single["quote"]
+                line_print = round(float(q["material_usd"]) + float(q["machine_usd"]), 2)
+                line_vol = round(float(single["volume_cm3"]) * l_qty, 2)
+                line_roy = round(float(single.get("royalty_ada") or 0.0) * l_qty, 2)
+                name = str(single["name"])
+                thumb_url = str(single.get("thumb_url") or "")
+                part_count = 1
+
+            g = float(q["filament_grams"])
+            h = float(q["print_hours"])
+            total_print_usd += line_print
+            total_grams += g
+            total_hours += h
+            total_vol += line_vol
+            total_royalty_ada += line_roy
+            ship_lines.append({"grams": g, "volume_cm3": line_vol, "quantity": l_qty})
+            priced_lines.append(
+                {
+                    "item_type": l_type,
+                    "model_id": line.get("kit_id") if l_type == "kit" else line.get("model_id"),
+                    "name": name,
+                    "material": l_mat,
+                    "color": l_col,
+                    "layer_height": l_lh,
+                    "infill_pct": l_inf,
+                    "quantity": l_qty,
+                    "part_count": part_count,
+                    "line_print_usd": line_print,
+                    "grams": round(g, 1),
+                    "hours": round(h, 2),
+                    "royalty_ada": line_roy,
+                    "thumb_url": thumb_url,
+                }
+            )
+
+        combined = quote_combined_cart_shipping(
+            line_items=ship_lines,
+            shipping_method=shipping_method,
+            print_subtotal_usd=round(total_print_usd, 2),
+        )
+        ship_usd = float(combined["selected"]["price_usd"])
+        grand_total = round(total_print_usd + BASE_HANDLING_USD + ship_usd, 2)
+        printers = self.db.list_printers()
+        eligible = [
+            p
+            for p in printers
+            if p["status"] == "Active" and float(p["available_cap_usd"]) >= grand_total
+        ]
+        return {
+            "items": priced_lines,
+            "print_subtotal_usd": round(total_print_usd, 2),
+            "handling_usd": BASE_HANDLING_USD,
+            "shipping_usd": ship_usd,
+            "total_usd": grand_total,
+            "total_grams": round(total_grams, 1),
+            "total_hours": round(total_hours, 2),
+            "total_volume_cm3": round(total_vol, 1),
+            "royalty_ada": round(total_royalty_ada, 2),
+            "combined_shipping": combined,
+            "dual_rail": compute_dual_rail_pricing(grand_total),
+            "eligible_printers": eligible,
+        }
 
     def _create_cart_order(
         self,
@@ -258,7 +421,13 @@ class SpaceFabApp:
                     }
                 )
 
-        ship = get_shipping_price(shipping_method, total_grams)
+        ship_lines = [{"grams": total_grams, "volume_cm3": total_grams * 0.9, "quantity": total_qty}]
+        combined_ship = quote_combined_cart_shipping(
+            line_items=ship_lines,
+            shipping_method=shipping_method,
+            print_subtotal_usd=round(total_print_usd, 2),
+        )
+        ship = combined_ship["selected"]
         shipping_usd = float(ship["price_usd"])
         total_usd = round(total_print_usd + BASE_HANDLING_USD + shipping_usd, 2)
         summary_name = (
@@ -287,6 +456,10 @@ class SpaceFabApp:
             buyer_name=buyer_name,
             shipping_address=shipping_address,
             shipping_zip=shipping_zip,
+            designer_handle=DEFAULT_RA_DESIGNER_HANDLE,
+            designer_address=DEFAULT_RA_DESIGNER_ADDR,
+            designer_pkh=DEFAULT_RA_DESIGNER_PKH,
+            royalty_ada=round(max(1.0, len(cart_items) * 1.5), 2),
         )
 
     def _finalize_order(
@@ -311,6 +484,10 @@ class SpaceFabApp:
         buyer_name: str,
         shipping_address: str,
         shipping_zip: str,
+        designer_handle: str = DEFAULT_RA_DESIGNER_HANDLE,
+        designer_address: str = DEFAULT_RA_DESIGNER_ADDR,
+        designer_pkh: str = DEFAULT_RA_DESIGNER_PKH,
+        royalty_ada: float = 0.0,
     ) -> Dict[str, Any]:
         printer = self.db.get_printer(machine_id, include_secrets=True)
         if not printer:
@@ -370,9 +547,68 @@ class SpaceFabApp:
             "fulfillment_status": "awaiting_payment",
             "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
             "created_at": now,
+            "payment_rail": "riverark",
+            "stripe_payment_intent_id": "",
+            "designer_handle": designer_handle,
+            "designer_address": designer_address,
+            "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+            "royalty_ada": round(max(0.0, float(royalty_ada)), 2),
+            "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
         }
         created = self.db.create_order(order_record)
         return self._format_order_response(created)
+
+    def pay_order_with_card(self, order_id: str, card_method: str = "visa") -> Dict[str, Any]:
+        """Settle an order via Visa / Mastercard / Apple Pay using Stripe Connect Direct Charge."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] == "paid":
+            return self._format_order_response(order)
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError(f"Printer not found: {order['machine_id']}")
+        if not printer.get("accepts_card", True):
+            raise ValueError(f"Printer {order['machine_id']} does not accept Visa/Card payments; use riverArk USD.")
+
+        dual = compute_dual_rail_pricing(float(order["total_usd"]))
+        card_total = float(dual["card_total_usd"])
+        app_fee = round(float(order["total_usd"]) * DEFAULT_PLATFORM_FEE_PCT, 2)
+        stripe = get_stripe_client(stripe_account_id=str(printer.get("stripe_account_id") or ""))
+        intent = stripe.create_payment_intent(
+            amount_usd=card_total,
+            order_id=order_id,
+            description=f"Adosia Space Fab ({card_method.upper()}): {order['model_name']}",
+            application_fee_usd=app_fee,
+        )
+
+        now = int(time.time())
+        if intent.get("status") == "succeeded":
+            order = self.db.update_order(
+                order_id,
+                {
+                    "payment_rail": "stripe_card",
+                    "stripe_payment_intent_id": intent["payment_intent_id"],
+                    "payment_status": "paid",
+                    "fulfillment_status": "queued",
+                    "paid_at": now,
+                    "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
+                },
+            )
+            if printer.get("printer_driver") == "sim":
+                order = self.dispatch_order(order_id)["order"]
+        else:
+            order = self.db.update_order(
+                order_id,
+                {
+                    "payment_rail": "stripe_card",
+                    "stripe_payment_intent_id": intent["payment_intent_id"],
+                },
+            )
+        resp = self._format_order_response(order)
+        resp["stripe"] = intent
+        return resp
 
     def poll_order_status(self, order_id: str) -> Dict[str, Any]:
         order = self.db.get_order(order_id)
@@ -578,12 +814,41 @@ class SpaceFabApp:
 
         next_nonce = int(printer["attestation_nonce"]) + 1
         batch_hash = hash32(f"{order_id}|{carrier.upper()}|{tracking_number.strip()}")
-        attestation = self.oracle.sign_shipment(
-            machine_id=order["machine_id"],
-            nonce=next_nonce,
-            count=1,
-            batch_hash=batch_hash,
-        )
+        royalty_ada = float(order.get("royalty_ada") or 0.0)
+        oracle_fee_ada = float(order.get("oracle_fee_ada") or DEFAULT_ORACLE_FEE_ADA)
+        designer_pkh = str(order.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH)
+        if len(designer_pkh) != 56:
+            designer_pkh = DEFAULT_RA_DESIGNER_PKH
+        tx_meta_6810 = {
+            "v": 1,
+            "app": "adosia-space-fab",
+            "order": order_id,
+            "model": str(order.get("model_id", ""))[:48],
+            "carrier": carrier.upper(),
+            "proof": batch_hash.hex(),
+            "rail": str(order.get("payment_rail") or "riverark"),
+            "designer": str(order.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)[:48],
+            "royalty_ada": str(round(royalty_ada, 2)),
+        }
+        if royalty_ada > 0 or oracle_fee_ada > 0:
+            attestation = self.oracle.sign_shipment_with_royalty(
+                machine_id=order["machine_id"],
+                nonce=next_nonce,
+                count=1,
+                batch_hash=batch_hash,
+                designer_pkh_hex=designer_pkh,
+                royalty_lovelace=int(round(royalty_ada * LOVELACE_PER_ADA)),
+                oracle_fee_pkh_hex=DEFAULT_ORACLE_FEE_PKH,
+                oracle_fee_lovelace=int(round(oracle_fee_ada * LOVELACE_PER_ADA)),
+                tx_metadata_6810=tx_meta_6810,
+            )
+        else:
+            attestation = self.oracle.sign_shipment(
+                machine_id=order["machine_id"],
+                nonce=next_nonce,
+                count=1,
+                batch_hash=batch_hash,
+            )
         return self.db.apply_shipment_attestation(
             machine_id=order["machine_id"],
             order_id=order_id,
@@ -702,6 +967,8 @@ class SpaceFabApp:
         remaining = max(0, int(order.get("quote_expires_at", 0)) - now)
         bolt11 = order.get("bolt11") or ""
         provider_id = order.get("provider_invoice_id") or ""
+        printer = self.db.get_printer(order["machine_id"]) or {}
+        dual = compute_dual_rail_pricing(float(order.get("total_usd") or 0.0))
         return {
             "order": order,
             "payment": {
@@ -712,6 +979,9 @@ class SpaceFabApp:
                 "cash_app_url": f"https://cash.app/launch/lightning/{bolt11}" if bolt11 else "",
                 "strike_url": f"https://strike.me/pay/{provider_id}" if provider_id else "",
                 "lightning_url": f"lightning:{bolt11}" if bolt11 else "",
+                "card_enabled": bool(printer.get("accepts_card", True)),
+                "stripe_live": bool(os.environ.get("STRIPE_SECRET_KEY", "").strip() and printer.get("stripe_account_id")),
+                "dual_rail": dual,
             },
         }
 
@@ -820,6 +1090,8 @@ def make_handler(app: SpaceFabApp):
                     max_hours_raw = (qs.get("max_hours") or [""])[0].strip()
                     max_price = float(max_price_raw) if max_price_raw else None
                     max_hours = float(max_hours_raw) if max_hours_raw else None
+                    page = int((qs.get("page") or ["1"])[0])
+                    page_size = int((qs.get("page_size") or ["0"])[0])
                     self._send_json(
                         200,
                         app.catalog.search_catalog(
@@ -835,7 +1107,35 @@ def make_handler(app: SpaceFabApp):
                             max_price=max_price,
                             max_hours=max_hours,
                             sort_by=sort_by,
+                            page=page,
+                            page_size=page_size,
                         ),
+                    )
+                    return
+
+                m_thumb = re.match(r"^/api/thumbs/([^/]+)$", path)
+                if m_thumb:
+                    t_path = app.catalog.get_thumb_path(m_thumb.group(1))
+                    data = t_path.read_bytes()
+                    ctype = mimetypes.guess_type(t_path.name)[0] or "image/png"
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path == "/api/designer/earnings":
+                    earnings = app.db.list_designer_earnings()
+                    atts = app.db.list_attestations()
+                    self._send_json(
+                        200,
+                        {
+                            "earnings": earnings,
+                            "total_cardano_txs": len(atts),
+                            "total_royalties_ada": round(sum(e["total_royalty_ada"] for e in earnings), 2),
+                        },
                     )
                     return
 
@@ -942,8 +1242,8 @@ def make_handler(app: SpaceFabApp):
                 self._serve_static(path)
             except (FileNotFoundError, KeyError) as exc:
                 self._send_json(404, {"error": str(exc)})
-            except RiverArkAPIError as exc:
-                self._send_json(502, {"error": str(exc), "riverark_status": exc.status})
+            except (RiverArkAPIError, StripeConnectError) as exc:
+                self._send_json(502, {"error": str(exc), "provider_status": exc.status})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 
@@ -953,10 +1253,27 @@ def make_handler(app: SpaceFabApp):
             qs = parse_qs(parsed.query)
 
             try:
-                # Public buyer routes (checkout, invoice renewal, sandbox simulation)
+                # Public buyer routes (cart quote, checkout, Visa/Stripe card pay, invoice renewal)
+                if path == "/api/cart/quote":
+                    body = self._read_json()
+                    self._send_json(200, app.quote_cart(body))
+                    return
+
                 if path == "/api/orders":
                     body = self._read_json()
                     self._send_json(201, app.create_order_and_invoice(body))
+                    return
+
+                m_card = re.match(r"^/api/orders/([^/]+)/pay-card$", path)
+                if m_card:
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.pay_order_with_card(
+                            m_card.group(1),
+                            card_method=str(body.get("card_method") or "visa"),
+                        ),
+                    )
                     return
 
                 m_renew = re.match(r"^/api/orders/([^/]+)/renew$", path)
@@ -967,6 +1284,75 @@ def make_handler(app: SpaceFabApp):
                 m_sim = re.match(r"^/api/orders/([^/]+)/simulate-pay$", path)
                 if m_sim:
                     self._send_json(200, app.simulate_sandbox_payment(m_sim.group(1)))
+                    return
+
+                # Designer Studio routes (watertight pre-flight + single/kit publishing)
+                if path == "/api/designer/preflight":
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in ctype:
+                        body = self._read_json()
+                        raw = base64.b64decode(str(body.get("stl_base64") or ""))
+                        fname = str(body.get("filename") or "design.stl")
+                    else:
+                        fname = (qs.get("filename") or [self.headers.get("X-Filename") or "design.stl"])[0]
+                        length = int(self.headers.get("Content-Length") or 0)
+                        raw = self.rfile.read(length)
+                    self._send_json(200, validate_stl_preflight(raw, fname))
+                    return
+
+                if path == "/api/designer/publish":
+                    body = self._read_json()
+                    pub_type = str(body.get("publish_type") or "single").lower()
+                    tags = body.get("tags")
+                    if isinstance(tags, str):
+                        tags = [t.strip() for t in tags.split(",") if t.strip()]
+                    if pub_type == "kit":
+                        raw_parts = body.get("parts") or []
+                        decoded_parts = []
+                        for p in raw_parts:
+                            decoded_parts.append(
+                                {
+                                    "name": p.get("name") or "",
+                                    "filename": p.get("filename") or "part.stl",
+                                    "quantity": int(p.get("quantity") or 1),
+                                    "role": p.get("role") or "",
+                                    "stl_bytes": base64.b64decode(str(p.get("stl_base64") or "")),
+                                }
+                            )
+                        item = app.catalog.publish_kit(
+                            name=str(body.get("name") or ""),
+                            parts=decoded_parts,
+                            category=str(body.get("category") or "Doomsday & Off-Grid"),
+                            tagline=str(body.get("tagline") or ""),
+                            description=str(body.get("description") or ""),
+                            assembly_notes=str(body.get("assembly_notes") or ""),
+                            recommended_material=str(body.get("recommended_material") or "PETG"),
+                            difficulty=str(body.get("difficulty") or "Easy"),
+                            tags=tags or [],
+                            designer_handle=str(body.get("designer_handle") or "Community Designer"),
+                            designer_address=str(body.get("designer_address") or ""),
+                            royalty_ada=float(body.get("royalty_ada") or 0.0),
+                            is_ra_official=bool(body.get("is_ra_official", False)),
+                            license_name=str(body.get("license") or "MIT Open Hardware"),
+                        )
+                    else:
+                        stl_bytes = base64.b64decode(str(body.get("stl_base64") or ""))
+                        item = app.catalog.publish_single_design(
+                            name=str(body.get("name") or ""),
+                            filename=str(body.get("filename") or "design.stl"),
+                            stl_bytes=stl_bytes,
+                            category=str(body.get("category") or "Field Tools"),
+                            tagline=str(body.get("tagline") or ""),
+                            description=str(body.get("description") or ""),
+                            recommended_material=str(body.get("recommended_material") or "PETG"),
+                            tags=tags or [],
+                            designer_handle=str(body.get("designer_handle") or "Community Designer"),
+                            designer_address=str(body.get("designer_address") or ""),
+                            royalty_ada=float(body.get("royalty_ada") or 0.0),
+                            is_ra_official=bool(body.get("is_ra_official", False)),
+                            license_name=str(body.get("license") or "MIT Open Hardware"),
+                        )
+                    self._send_json(201, {"item": item})
                     return
 
                 # Operator / Admin routes (protected when ADOSIA_ADMIN_TOKEN is configured)
@@ -1074,6 +1460,15 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, {"printer": printer})
                     return
 
+                m_rtopup = re.match(r"^/api/printers/([^/]+)/royalty-topup$", path)
+                if m_rtopup:
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    printer = app.db.topup_royalty_wallet(m_rtopup.group(1), float(body.get("added_ada") or 0))
+                    self._send_json(200, {"printer": printer})
+                    return
+
                 m_cd = re.match(r"^/api/printers/([^/]+)/cooldown$", path)
                 if m_cd:
                     if not self._require_operator():
@@ -1143,8 +1538,8 @@ def make_handler(app: SpaceFabApp):
                 self._send_json(400, {"error": str(exc)})
             except (FileNotFoundError, KeyError) as exc:
                 self._send_json(404, {"error": str(exc)})
-            except RiverArkAPIError as exc:
-                self._send_json(502, {"error": str(exc), "riverark_status": exc.status})
+            except (RiverArkAPIError, StripeConnectError) as exc:
+                self._send_json(502, {"error": str(exc), "provider_status": exc.status})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 
@@ -1179,7 +1574,7 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
         )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Order {e(order['order_id'])} — Adosia Space Fab</title>
+<title>Order {e(order['order_id'])} - Adosia Space Fab</title>
 <link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
 <link rel="stylesheet" href="/styles.css"/></head>
 <body style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px">
@@ -1236,7 +1631,7 @@ def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
         )
         parts_html = f'<div class="lbl" style="margin-top:14px">QC Parts Checklist</div><ul style="list-style:none;padding:0;margin:6px 0 0">{rows}</ul>'
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"/><title>ADOSIA SPACE FAB — Packing Slip {e(order['order_id'])}</title>
+<html lang="en"><head><meta charset="utf-8"/><title>ADOSIA SPACE FAB - Packing Slip {e(order['order_id'])}</title>
 <link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
 <style>
   body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;max-width:560px;margin:24px auto;padding:24px;border:2px solid #111;border-radius:12px}}

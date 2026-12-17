@@ -11,7 +11,7 @@ from .server import run_server
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Adosia Space Fab — riverArk USD Checkout + Cardano ADA Bond"
+        description="Adosia Space Fab - riverArk USD Checkout + Cardano ADA Bond"
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)

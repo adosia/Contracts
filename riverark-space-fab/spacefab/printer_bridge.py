@@ -167,7 +167,7 @@ def test_printer_connection(
             "ok": True,
             "driver": "sim",
             "state": "Ready (Simulator)",
-            "details": "Local print-queue simulator ready — paid orders write STL + manifest to print-queue/.",
+            "details": "Local print-queue simulator ready - paid orders write STL + manifest to print-queue/.",
         }
 
     if drv == "bambu":

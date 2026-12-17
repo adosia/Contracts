@@ -14,7 +14,7 @@ pub const min_ref_utxo_lovelace: Int = 2_000_000
 /// Immutable network-wide parameters compiled into the validator.
 ///
 /// Slashed ADA is donated natively to the Cardano Protocol Treasury via Conway
-/// Plutus V3 `tx.treasury_donation` (CIP-1694) — zero custody, zero private keys,
+/// Plutus V3 `tx.treasury_donation` (CIP-1694) - zero custody, zero private keys,
 /// zero MTLs.
 pub type BondParams {
   /// 32-byte Ed25519 public key of the shipping/deadline attestation oracle.
@@ -67,6 +67,18 @@ pub type BondRedeemer {
   TopUp { added_lovelace: Int }
   /// Records one or more carrier-verified shipments using a signed oracle attestation.
   RecordShipments { count: Int, batch_hash: ByteArray, signature: ByteArray }
+  /// Records carrier-verified shipment(s) AND atomically enforces direct P2P ADA
+  /// royalty payout to the 3D design creator (+ optional protocol oracle fee) funded
+  /// from the operator's separate Royalty/Gas wallet without draining their ADA bond.
+  RecordShipmentWithRoyalty {
+    count: Int,
+    batch_hash: ByteArray,
+    designer_pkh: VerificationKeyHash,
+    royalty_lovelace: Int,
+    oracle_fee_pkh: VerificationKeyHash,
+    oracle_fee_lovelace: Int,
+    signature: ByteArray,
+  }
   /// Slashes bond natively to the Cardano Protocol Treasury on a missed deadline.
   Slash { order_hash: ByteArray, slash_lovelace: Int, signature: ByteArray }
   /// Self-healing rescue: splits a missed-deadline slash between a Backup Operator B
@@ -144,6 +156,39 @@ pub fn slash_message(
     |> bytearray.concat(bytearray.from_int_big_endian(slash_lovelace, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(order_hash)
+}
+
+/// Deterministic Ed25519 payload verified for `RecordShipmentWithRoyalty`.
+///
+/// Format:
+///   `"ADOSIA:SHIPROYALTY:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || designer_pkh || "|" || be64(royalty_lovelace) || "|" || oracle_fee_pkh || "|" || be64(oracle_fee_lovelace) || "|" || batch_hash`
+pub fn shipment_royalty_message(
+  machine_id: ByteArray,
+  nonce: Int,
+  count: Int,
+  designer_pkh: VerificationKeyHash,
+  royalty_lovelace: Int,
+  oracle_fee_pkh: VerificationKeyHash,
+  oracle_fee_lovelace: Int,
+  batch_hash: ByteArray,
+) -> ByteArray {
+  let sep = #"7c"
+  #"41444f5349413a53484950524f59414c54593a76317c"
+    |> bytearray.concat(machine_id)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(count, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(designer_pkh)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(royalty_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(oracle_fee_pkh)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(oracle_fee_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(batch_hash)
 }
 
 /// Deterministic Ed25519 payload verified for `SlashToReprintBounty`.

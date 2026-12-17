@@ -78,6 +78,56 @@ def slash_message(
     )
 
 
+def shipment_royalty_message(
+    machine_id: str,
+    nonce: int,
+    count: int,
+    designer_pkh: bytes,
+    royalty_lovelace: int,
+    oracle_fee_pkh: bytes,
+    oracle_fee_lovelace: int,
+    batch_hash: bytes,
+) -> bytes:
+    if len(designer_pkh) != 28:
+        raise ValueError("designer_pkh must be 28 bytes")
+    if len(oracle_fee_pkh) != 28:
+        raise ValueError("oracle_fee_pkh must be 28 bytes")
+    if len(batch_hash) != 32:
+        raise ValueError("batch_hash must be 32 bytes")
+    return (
+        b"ADOSIA:SHIPROYALTY:v1|"
+        + machine_id.encode("utf-8")
+        + b"|"
+        + struct.pack(">Q", nonce)
+        + b"|"
+        + struct.pack(">Q", count)
+        + b"|"
+        + designer_pkh
+        + b"|"
+        + struct.pack(">Q", royalty_lovelace)
+        + b"|"
+        + oracle_fee_pkh
+        + b"|"
+        + struct.pack(">Q", oracle_fee_lovelace)
+        + b"|"
+        + batch_hash
+    )
+
+
+def moonpay_ada_topup_url(wallet_address: str, default_usd: int = 50) -> str:
+    """Build a direct non-custodial MoonPay ADA onramp URL pre-filled with the operator's wallet."""
+    from urllib.parse import urlencode
+
+    params = {
+        "currencyCode": "ada",
+        "baseCurrencyCode": "usd",
+        "baseCurrencyAmount": str(max(20, int(default_usd))),
+    }
+    if wallet_address and wallet_address.strip():
+        params["walletAddress"] = wallet_address.strip()
+    return f"https://buy.moonpay.com/?{urlencode(params)}"
+
+
 def reprint_bounty_message(
     machine_id: str,
     nonce: int,
@@ -216,6 +266,61 @@ class Ed25519ShippingOracle:
             },
         }
 
+    def sign_shipment_with_royalty(
+        self,
+        machine_id: str,
+        nonce: int,
+        count: int,
+        batch_hash: bytes,
+        designer_pkh_hex: str,
+        royalty_lovelace: int,
+        oracle_fee_pkh_hex: str,
+        oracle_fee_lovelace: int,
+        tx_metadata_6810: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        designer_bytes = bytes.fromhex(designer_pkh_hex)
+        oracle_bytes = bytes.fromhex(oracle_fee_pkh_hex)
+        msg = shipment_royalty_message(
+            machine_id=machine_id,
+            nonce=nonce,
+            count=count,
+            designer_pkh=designer_bytes,
+            royalty_lovelace=royalty_lovelace,
+            oracle_fee_pkh=oracle_bytes,
+            oracle_fee_lovelace=oracle_fee_lovelace,
+            batch_hash=batch_hash,
+        )
+        sig = self._sk.sign(msg)
+        return {
+            "kind": "RecordShipmentWithRoyalty",
+            "oracle_vkey": self.vkey_hex,
+            "machine_id": machine_id,
+            "nonce": nonce,
+            "count": count,
+            "batch_hash": batch_hash.hex(),
+            "designer_pkh": designer_pkh_hex,
+            "royalty_lovelace": royalty_lovelace,
+            "royalty_ada": round(royalty_lovelace / LOVELACE_PER_ADA, 2),
+            "oracle_fee_pkh": oracle_fee_pkh_hex,
+            "oracle_fee_lovelace": oracle_fee_lovelace,
+            "oracle_fee_ada": round(oracle_fee_lovelace / LOVELACE_PER_ADA, 2),
+            "tx_metadata_6810": tx_metadata_6810 or {},
+            "message_hex": msg.hex(),
+            "signature_hex": sig.hex(),
+            "aiken_redeemer": {
+                "constructor": 2,
+                "fields": [
+                    {"int": count},
+                    {"bytes": batch_hash.hex()},
+                    {"bytes": designer_pkh_hex},
+                    {"int": royalty_lovelace},
+                    {"bytes": oracle_fee_pkh_hex},
+                    {"int": oracle_fee_lovelace},
+                    {"bytes": sig.hex()},
+                ],
+            },
+        }
+
     def sign_slash(
         self,
         machine_id: str,
@@ -235,7 +340,7 @@ class Ed25519ShippingOracle:
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
             "aiken_redeemer": {
-                "constructor": 2,
+                "constructor": 3,
                 "fields": [
                     {"bytes": order_hash.hex()},
                     {"int": slash_lovelace},
@@ -275,7 +380,7 @@ class Ed25519ShippingOracle:
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
             "aiken_redeemer": {
-                "constructor": 3,
+                "constructor": 4,
                 "fields": [
                     {"bytes": order_hash.hex()},
                     {"int": bounty_lovelace},

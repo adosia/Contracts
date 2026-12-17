@@ -1649,3 +1649,193 @@ pre.proof-code {
   .market-hero { padding: 22px 20px; }
   .canvas-frame { height: 360px; }
 }
+
+/* ==========================================================================
+   PAGINATION BAR, COMBINED SHIPPING TOOLS, DUAL-RAIL CHECKOUT & DESIGNER STUDIO
+   ========================================================================== */
+
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 26px;
+}
+.pagination-bar .page-meta {
+  font-size: 0.82rem;
+  color: var(--text-2);
+  padding: 0 8px;
+}
+
+.savings-banner {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(6, 182, 212, 0.1));
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #a7f3d0;
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  font-weight: 620;
+  line-height: 1.4;
+}
+
+.free-ship-bar {
+  background: rgba(7, 8, 12, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+.free-ship-text {
+  font-size: 0.77rem;
+  color: var(--text-2);
+  margin-bottom: 5px;
+}
+.free-ship-text strong { color: #fff; }
+
+.box-tier-pill {
+  font-size: 0.74rem;
+  font-weight: 650;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+}
+
+/* Dual-Rail Checkout Tabs inside Light Pay Sheet */
+.rail-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  padding: 4px;
+  border-radius: 12px;
+  margin: 8px 0 12px;
+}
+.rail-tab {
+  background: transparent;
+  border: none;
+  border-radius: 9px;
+  padding: 8px 8px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 720;
+  color: #52525b;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  transition: all 0.15s ease;
+}
+.rail-tab.active {
+  background: #ffffff;
+  color: #09090b;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.09);
+}
+.rail-sub {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #10b981;
+}
+.rail-panel { display: none; }
+.rail-panel.active { display: block; }
+
+.card-rail-box {
+  background: #fafafa;
+  border: 1px solid #e4e4e7;
+  border-radius: 14px;
+  padding: 14px;
+  margin-top: 12px;
+  text-align: left;
+}
+.card-rail-note {
+  font-size: 0.74rem;
+  color: #52525b;
+  margin-bottom: 10px;
+  line-height: 1.4;
+}
+.card-inputs { display: grid; gap: 8px; }
+.card-inputs input {
+  background: #ffffff;
+  color: #09090b;
+  border: 1px solid #d4d4d8;
+  font-size: 0.84rem;
+}
+.card-inputs input:focus {
+  border-color: #09090b;
+  box-shadow: 0 0 0 3px rgba(9, 9, 11, 0.08);
+}
+.pay-apple {
+  background: #18181b;
+  color: #ffffff;
+  border: 1px solid #27272a;
+}
+.pay-apple:hover { background: #27272a; }
+
+.rail-savings-pill {
+  margin-top: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+/* Designer Studio Pre-Flight & Flow Cards */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.82rem;
+  color: var(--text-2);
+  cursor: pointer;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.check-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.preflight-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.79rem;
+}
+.preflight-card.ok { border-color: rgba(16, 185, 129, 0.4); }
+.preflight-card.warn { border-color: rgba(249, 115, 22, 0.5); }
+
+.flow-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.flow-step {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 14px;
+  font-size: 0.82rem;
+  color: var(--text-2);
+  line-height: 1.48;
+}
+.flow-step strong { color: #fff; }
+
+.royalty-wallet-box {
+  margin-top: 10px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-size: 0.78rem;
+}
+
