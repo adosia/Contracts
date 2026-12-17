@@ -10,6 +10,7 @@
     { id: 'sage', name: 'Olive Sage', hex: '#65a30d' },
   ];
 
+  var ALL_MATERIALS = ['PLA', 'PETG', 'ABS', 'ASA', 'TPU'];
   var COLOR_PALETTE_CYCLE = ['#f97316', '#3b82f6', '#65a30d', '#71717a', '#e4e4e7', '#3f3f46'];
   var THUMB_CACHE = {};
   var WEBGL_THUMB_QUEUE = [];
@@ -49,7 +50,7 @@
     supports: false,
     shippingMethod: 'usps_ground',
     quantity: 1,
-    selectedPrinterId: null,
+    selectedPrinterId: 'auto',
     cart: loadCartFromStorage(),
     activeOrder: null,
     activeOrderResp: null,
@@ -810,8 +811,8 @@
         var pct = Math.min(100, Math.round((q.print_subtotal_usd / cs.free_ground_threshold_usd) * 100));
         document.getElementById('cartFreeShipFill').style.width = pct + '%';
         document.getElementById('cartFreeShipText').innerHTML = cs.free_ground_unlocked
-          ? '<strong>Free USPS Ground Advantage unlocked!</strong> ($75+ bundle threshold reached)'
-          : 'Add <strong>$' + cs.free_ground_remaining_usd.toFixed(2) + '</strong> more for <strong>Free USPS Ground</strong> combined box shipping';
+          ? '<strong>Free Standard Ground Shipping unlocked!</strong> ($75+ bundle threshold reached)'
+          : 'Add <strong>$' + cs.free_ground_remaining_usd.toFixed(2) + '</strong> more for <strong>Free Standard Ground</strong> combined box shipping';
         document.getElementById('cartWeightLbl').textContent = cs.parcel_grams + 'g packed';
         document.getElementById('cartBoxTierLabel').textContent = 'Auto-Selected Box: ' + cs.box_label;
 
@@ -825,13 +826,16 @@
         });
       }
 
-      // Bond-matched printer selector
+      // Bond + material matched printer selector
       var matchLbl = document.getElementById('cartPrinterMatchLbl');
       var eligible = q.eligible_printers || [];
       if (matchLbl) {
-        matchLbl.textContent = eligible.length + ' bonded node(s) qualify';
+        var reqList = (q.required_materials || []).join('/');
+        matchLbl.textContent = eligible.length
+          ? ('Auto-Match (' + eligible.length + ' ' + (reqList ? reqList + ' ' : '') + 'ready)')
+          : ('No node supports ' + (reqList || 'cart'));
       }
-      renderCartPrinterSelect(eligible.length ? eligible : null);
+      renderCartPrinterSelect(eligible);
 
       sumBox.innerHTML =
         '<div class="p-row"><span>Parts &amp; Kits (' + q.total_grams + 'g &middot; ' + q.total_hours + 'h)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
@@ -864,11 +868,7 @@
 
   document.getElementById('btnCartCheckout').addEventListener('click', async function () {
     if (!state.cart.length) return;
-    var printerId = document.getElementById('cartPrinterSelect').value || state.selectedPrinterId;
-    if (!printerId) {
-      toast('Select an Active ADA-bonded printer.', 'err');
-      return;
-    }
+    var printerId = document.getElementById('cartPrinterSelect').value || 'auto';
     try {
       var res = await api('/api/orders', {
         method: 'POST',
@@ -898,7 +898,7 @@
       state.cart = [];
       saveCart();
       renderCartDrawer();
-      openCheckoutModal(res);
+      openCheckoutModal(res, false);
     } catch (e) {
       toast(e.message, 'err');
     }
@@ -954,6 +954,7 @@
       }
       state.material = btn.dataset.mat;
       syncMaterialButtons();
+      renderPrinterSelector();
       loadCatalog();
     });
   });
@@ -962,7 +963,8 @@
     var el = document.getElementById('pdpSlicerSummary');
     if (!el) return;
     var lhName = state.layerHeight === '0.12' ? '0.12mm Fine' : (state.layerHeight === '0.28' ? '0.28mm Draft' : '0.20mm Std');
-    el.textContent = lhName + ' · ' + state.infillPct + '% Infill · ' + (state.supports ? 'Supports On' : 'No Supports');
+    var nodeLabel = (!state.selectedPrinterId || state.selectedPrinterId === 'auto') ? 'Auto Maker' : state.selectedPrinterId;
+    el.textContent = lhName + ' · ' + state.infillPct + '% · ' + nodeLabel;
   }
 
   document.querySelectorAll('#layerSeg .seg-btn').forEach(function (btn) {
@@ -1469,6 +1471,9 @@
 
     document.getElementById('checkoutBtn').textContent =
       (isKit ? 'Buy Kit - $' : 'Buy Now - $') + q.total_usd.toFixed(2) + ' USD';
+
+    renderPrinterSelector();
+    refreshShippingStepSummary();
   }
 
   async function loadStudioVerification(item) {
@@ -1858,8 +1863,8 @@
     var kpiBonded = document.getElementById('opKpiBonded');
     if (kpiBonded) kpiBonded.textContent = Math.round(totalBond).toLocaleString() + ' ADA';
 
-    if (!state.selectedPrinterId && state.printers.length) {
-      state.selectedPrinterId = (activePrinters[0] || state.printers[0]).machine_id;
+    if (!state.selectedPrinterId) {
+      state.selectedPrinterId = 'auto';
     }
     renderPrinterSelector();
     renderCartPrinterSelect();
@@ -1868,47 +1873,133 @@
 
   function renderCartPrinterSelect(overrideList) {
     var sel = document.getElementById('cartPrinterSelect');
-    var currentVal = sel.value || state.selectedPrinterId;
+    var currentVal = sel.value || 'auto';
     sel.innerHTML = '';
-    var list = overrideList || state.printers.filter(function (p) { return p.status === 'Active'; });
+    var list = overrideList !== undefined && overrideList !== null
+      ? overrideList
+      : state.printers.filter(function (p) { return p.status === 'Active'; });
+
+    var autoOpt = document.createElement('option');
+    autoOpt.value = 'auto';
+    autoOpt.textContent = list.length
+      ? ('Auto-Match Best Certified Node (' + list.length + ' eligible)')
+      : 'No eligible node for selected materials/cap';
+    if (currentVal === 'auto' || !list.some(function (x) { return x.machine_id === currentVal; })) {
+      autoOpt.selected = true;
+    }
+    sel.appendChild(autoOpt);
+
     list.forEach(function (p) {
       var opt = document.createElement('option');
       opt.value = p.machine_id;
-      opt.textContent = p.display_name + ' (' + p.bond_ada + ' ADA · $' + p.available_cap_usd + ' cap · ' + p.region_code + ')';
+      var mats = (p.supported_materials || ALL_MATERIALS).join('/');
+      opt.textContent = p.display_name + ' (' + p.region_code + ' · ' + mats + ' · ' + p.bond_ada + ' ADA)';
       if (p.machine_id === currentVal) opt.selected = true;
       sel.appendChild(opt);
     });
   }
 
+  function getCompatiblePrintersForMaterial(mat) {
+    var m = String(mat || 'PETG').toUpperCase();
+    return state.printers.filter(function (p) {
+      var mats = p.supported_materials || ALL_MATERIALS;
+      return p.status === 'Active' && mats.indexOf(m) !== -1;
+    });
+  }
+
   function renderPrinterSelector() {
     var wrap = document.getElementById('printerSelector');
+    if (!wrap) return;
     wrap.innerHTML = '';
-    var chosen = state.printers.find(function (x) { return x.machine_id === state.selectedPrinterId; }) || state.printers[0];
-    var pSum = document.getElementById('pdpPrinterSummary');
-    if (pSum && chosen) {
-      pSum.textContent = chosen.display_name + ' · ' + chosen.bond_ada + ' ADA Bond';
+
+    var mat = String(state.material || 'PETG').toUpperCase();
+    var compat = getCompatiblePrintersForMaterial(mat);
+
+    // If manually chosen printer does not support the newly selected material, revert gracefully to Auto-Match
+    if (state.selectedPrinterId && state.selectedPrinterId !== 'auto') {
+      var picked = state.printers.find(function (x) { return x.machine_id === state.selectedPrinterId; });
+      var pickedMats = (picked && picked.supported_materials) || ALL_MATERIALS;
+      if (!picked || picked.status !== 'Active' || pickedMats.indexOf(mat) === -1) {
+        state.selectedPrinterId = 'auto';
+      }
     }
+
+    var isAuto = !state.selectedPrinterId || state.selectedPrinterId === 'auto';
+    var chosen = !isAuto
+      ? state.printers.find(function (x) { return x.machine_id === state.selectedPrinterId; })
+      : null;
+
+    var pSum = document.getElementById('pdpPrinterSummary');
+    if (pSum) {
+      pSum.textContent = isAuto
+        ? ('Auto-Match (' + compat.length + ' ' + mat + '-ready)')
+        : (chosen ? chosen.display_name : state.selectedPrinterId);
+    }
+
+    var reassure = document.getElementById('pdpFulfillReassure');
+    if (reassure) {
+      if (isAuto) {
+        reassure.textContent = compat.length
+          ? ('Auto-routed to best certified ' + mat + ' maker (' + compat.length + ' global node' + (compat.length === 1 ? '' : 's') + ' ready)')
+          : ('No active printer currently supports ' + mat + ' - pick another material');
+      } else if (chosen) {
+        reassure.textContent = 'Assigned to ' + chosen.display_name + ' (' + chosen.region_code + ' · ' + chosen.bond_ada + ' ADA Bond)';
+      }
+    }
+    updateSlicerSummary();
+
+    // Option 0: Auto-Match Best Certified Node (Default for everyday buyers)
+    var autoCard = document.createElement('div');
+    autoCard.className = 'printer-opt' + (isAuto ? ' selected' : '');
+    autoCard.innerHTML =
+      '<div class="printer-opt-top">' +
+        '<span class="printer-opt-name">Auto-Match Best Certified Node</span>' +
+        '<span class="badge green">Recommended</span>' +
+      '</div>' +
+      '<div class="printer-opt-sub">' +
+        '<span>Automatically assigns the highest-rated bonded node supporting <strong>' + escapeHtml(mat) + '</strong></span>' +
+      '</div>';
+    autoCard.addEventListener('click', function () {
+      state.selectedPrinterId = 'auto';
+      renderPrinterSelector();
+      refreshShippingStepSummary();
+    });
+    wrap.appendChild(autoCard);
+
     state.printers.forEach(function (p) {
+      var pMats = p.supported_materials || ALL_MATERIALS;
+      var supportsMat = pMats.indexOf(mat) !== -1;
+      var isCompat = p.status === 'Active' && supportsMat;
       var utilPct = p.max_active_usd > 0 ? Math.min(100, Math.round((p.available_cap_usd / p.max_active_usd) * 100)) : 0;
       var shipRate = (p.jobs_completed + p.jobs_missed) > 0
         ? Math.round((p.jobs_completed / (p.jobs_completed + p.jobs_missed)) * 100) + '%'
         : 'New';
+
+      var matTagsHtml = pMats.map(function (m) {
+        return '<span class="mat-tag' + (m === mat ? ' active-mat' : '') + '">' + escapeHtml(m) + '</span>';
+      }).join('') + (!supportsMat ? '<span class="mat-tag missing-mat">No ' + escapeHtml(mat) + '</span>' : '');
+
       var el = document.createElement('div');
-      el.className = 'printer-opt' + (p.machine_id === state.selectedPrinterId ? ' selected' : '');
+      el.className = 'printer-opt' + (p.machine_id === state.selectedPrinterId ? ' selected' : '') + (!isCompat ? ' incompatible' : '');
       el.innerHTML =
         '<div class="printer-opt-top">' +
           '<span class="printer-opt-name">' + escapeHtml(p.display_name) + '</span>' +
           '<span class="badge ' + (p.status === 'Active' ? 'blue' : 'danger') + '">' + p.bond_ada + ' ADA</span>' +
         '</div>' +
         '<div class="printer-opt-sub num">' +
-          '<span>' + escapeHtml(p.region_code) + ' &middot; ' + escapeHtml(p.printer_driver.toUpperCase()) + (p.accepts_card ? ' &middot; Visa OK' : '') + '</span>' +
+          '<span>' + escapeHtml(p.region_code) + ' &middot; ' + escapeHtml(p.printer_model || p.printer_driver.toUpperCase()) + '</span>' +
           '<span>' + shipRate + ' (' + p.jobs_completed + ' ships) &middot; <strong>$' + p.available_cap_usd + ' cap</strong></span>' +
         '</div>' +
+        '<div class="printer-mat-pills">' + matTagsHtml + '</div>' +
         '<div class="cap-bar"><span style="width:' + utilPct + '%"></span></div>';
       el.addEventListener('click', function () {
+        if (!isCompat) {
+          toast(p.display_name + ' does not support ' + mat + ' (supports: ' + pMats.join(', ') + ').', 'err');
+          return;
+        }
         state.selectedPrinterId = p.machine_id;
         renderPrinterSelector();
-        renderCartPrinterSelect();
+        refreshShippingStepSummary();
       });
       wrap.appendChild(el);
     });
@@ -1918,6 +2009,14 @@
     var wrap = document.getElementById('fleetList');
     wrap.innerHTML = '';
     state.printers.forEach(function (p) {
+      var pMats = p.supported_materials || ALL_MATERIALS;
+      var matToggleBtns = ALL_MATERIALS.map(function (m) {
+        var on = pMats.indexOf(m) !== -1;
+        return '<button type="button" class="mat-toggle-btn' + (on ? ' on' : '') + '" data-mat-node="' + escapeHtml(p.machine_id) + '" data-mat-code="' + m + '">' +
+          (on ? '✓ ' : '+ ') + m +
+        '</button>';
+      }).join('');
+
       var el = document.createElement('div');
       el.className = 'order-card';
       el.innerHTML =
@@ -1926,7 +2025,7 @@
             '<strong style="font-size:0.94rem">' + escapeHtml(p.display_name) + '</strong> ' +
             '<span class="mono" style="font-size:0.75rem;color:var(--text-3)">' + escapeHtml(p.machine_id) + '</span>' +
             '<div style="font-size:0.78rem;color:var(--text-2);margin-top:3px">' +
-              escapeHtml(p.printer_model || '3D Printer') + ' &middot; Driver: <strong>' + escapeHtml(p.printer_driver.toUpperCase()) + '</strong>' +
+              escapeHtml(p.printer_model || '3D Printer') + ' &middot; Region: <strong>' + escapeHtml(p.region_code) + '</strong> &middot; Driver: <strong>' + escapeHtml(p.printer_driver.toUpperCase()) + '</strong>' +
               (p.printer_endpoint ? ' (' + escapeHtml(p.printer_endpoint) + ')' : '') +
             '</div>' +
           '</div>' +
@@ -1934,6 +2033,10 @@
             '<span class="badge ' + (p.status === 'Active' ? 'green' : 'orange') + '">' + escapeHtml(p.status) + '</span>' +
             '<span class="badge blue">' + p.bond_ada + ' ADA Bond</span>' +
           '</div>' +
+        '</div>' +
+        '<div class="fleet-mats-box">' +
+          '<div class="ship-box-title">Supported Filament Materials (click to toggle job eligibility)</div>' +
+          '<div class="fleet-mats-row">' + matToggleBtns + '</div>' +
         '</div>' +
         '<div class="order-body-grid" style="margin-top:12px">' +
           '<div class="ship-box">' +
@@ -1966,6 +2069,35 @@
           (p.status === 'Active' ? '<button class="btn btn-danger btn-sm" data-cooldown="' + escapeHtml(p.machine_id) + '">7-Day Cooldown</button>' : '') +
         '</div>';
       wrap.appendChild(el);
+    });
+
+    wrap.querySelectorAll('[data-mat-node]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var mid = btn.dataset.matNode;
+        var code = btn.dataset.matCode;
+        var printer = state.printers.find(function (x) { return x.machine_id === mid; });
+        if (!printer) return;
+        var cur = (printer.supported_materials || ALL_MATERIALS).slice();
+        var idx = cur.indexOf(code);
+        if (idx !== -1) {
+          if (cur.length <= 1) {
+            toast('A printer must support at least one filament material.', 'err');
+            return;
+          }
+          cur.splice(idx, 1);
+        } else {
+          cur.push(code);
+        }
+        try {
+          var res = await api('/api/printers/' + encodeURIComponent(mid) + '/materials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ supported_materials: cur }),
+          });
+          toast(mid + ' now supports: ' + res.printer.supported_materials.join(', '), 'ok');
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
     });
 
     wrap.querySelectorAll('[data-probe]').forEach(function (btn) {
@@ -2030,8 +2162,13 @@
     var form = document.getElementById('printerForm');
     var fd = new FormData(form);
     var body = {};
-    fd.forEach(function (v, k) { body[k] = v; });
+    var mats = [];
+    fd.forEach(function (v, k) {
+      if (k === 'mat_opt') mats.push(v);
+      else body[k] = v;
+    });
     body.bond_ada = parseFloat(body.bond_ada);
+    body.supported_materials = mats;
     if (body.printer_driver === 'octoprint' || body.printer_driver === 'moonraker') {
       body.printer_endpoint = document.getElementById('restEndpointInput').value.trim();
     }
@@ -2074,21 +2211,79 @@
   });
 
   // ---------------------------------------------------------------------------
-  // Dual-Rail Checkout Modal (Visa / Apple Pay + riverArk Verified Cash App / Strike)
+  // Coherent 2-Step Checkout Modal: 1. Shipping -> 2. Dual-Rail USD Payment -> 3. Confirmed
   // ---------------------------------------------------------------------------
 
-  document.getElementById('checkoutBtn').addEventListener('click', async function () {
+  var checkoutFromSingle = false;
+
+  function setCheckoutStep(stepNum) {
+    var s1 = document.getElementById('coStep1');
+    var s2 = document.getElementById('coStep2');
+    var s3 = document.getElementById('coStep3');
+    if (s1) s1.className = 'co-step ' + (stepNum === 1 ? 'active' : 'done');
+    if (s2) s2.className = 'co-step ' + (stepNum === 2 ? 'active' : (stepNum > 2 ? 'done' : ''));
+    if (s3) s3.className = 'co-step ' + (stepNum === 3 ? 'active' : '');
+    document.getElementById('checkoutShippingView').style.display = stepNum === 1 ? 'block' : 'none';
+    document.getElementById('checkoutActiveView').style.display = stepNum === 2 ? 'block' : 'none';
+    document.getElementById('checkoutReceiptView').style.display = stepNum === 3 ? 'block' : 'none';
+  }
+
+  function refreshShippingStepSummary() {
     var item = currentItem();
-    if (!item || !state.selectedPrinterId) {
-      toast('Select a kit/model and an ADA-bonded printer.', 'err');
+    var sumEl = document.getElementById('coShipSummary');
+    var nextBtn = document.getElementById('btnProceedToPay');
+    if (!item || !sumEl) return;
+    var q = item.quote;
+    var nodeTxt = (!state.selectedPrinterId || state.selectedPrinterId === 'auto')
+      ? 'Auto-Match Certified Node'
+      : state.selectedPrinterId;
+    sumEl.innerHTML =
+      '<div>' +
+        '<div class="co-sum-title">' + state.quantity + 'x ' + escapeHtml(item.name) + '</div>' +
+        '<div class="co-sum-meta">' + escapeHtml(state.material) + ' &middot; ' + escapeHtml(state.color.name) + ' &middot; ' + escapeHtml(nodeTxt) + '</div>' +
+      '</div>' +
+      '<div class="co-sum-price num">$' + q.total_usd.toFixed(2) + '</div>';
+    if (nextBtn) {
+      nextBtn.textContent = 'Continue to Payment - $' + q.total_usd.toFixed(2) + ' USD';
+    }
+  }
+
+  document.getElementById('checkoutBtn').addEventListener('click', function () {
+    var item = currentItem();
+    if (!item) {
+      toast('Select a kit or design first.', 'err');
+      return;
+    }
+    var compat = getCompatiblePrintersForMaterial(state.material);
+    if (!compat.length) {
+      toast('No active bonded printer currently supports ' + state.material + '. Choose another material.', 'err');
       return;
     }
     var fitWrap = document.getElementById('fitCheckWrap');
     var fitInp = document.getElementById('fitCheckInput');
     if (fitWrap && fitWrap.style.display !== 'none' && fitInp && !fitInp.checked) {
-      toast('Please confirm the sizing / Beta verification checkbox above checkout first.', 'err');
+      toast('Please confirm the sizing verification checkbox first.', 'err');
       return;
     }
+    checkoutFromSingle = true;
+    refreshShippingStepSummary();
+    setCheckoutStep(1);
+    document.getElementById('checkoutModal').classList.add('open');
+  });
+
+  document.getElementById('btnCancelShipping').addEventListener('click', closeCheckoutModal);
+  document.getElementById('btnBackToShipping').addEventListener('click', function () {
+    clearInterval(state.pollTimer);
+    clearInterval(state.tickTimer);
+    refreshShippingStepSummary();
+    setCheckoutStep(1);
+  });
+
+  document.getElementById('btnProceedToPay').addEventListener('click', async function () {
+    var item = currentItem();
+    if (!item) return;
+    var btn = document.getElementById('btnProceedToPay');
+    btn.disabled = true;
     try {
       var payload = {
         item_type: item.item_type,
@@ -2101,7 +2296,7 @@
         supports: state.supports,
         shipping_method: state.shippingMethod,
         quantity: state.quantity,
-        machine_id: state.selectedPrinterId,
+        machine_id: state.selectedPrinterId || 'auto',
         buyer_name: document.getElementById('buyerName').value || 'Community Buyer',
         shipping_address: document.getElementById('shippingAddress').value || '',
         shipping_zip: document.getElementById('shippingZip').value || '33101',
@@ -2111,9 +2306,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      openCheckoutModal(res);
+      openCheckoutModal(res, true);
     } catch (e) {
       toast(e.message, 'err');
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -2137,23 +2334,24 @@
   function showOrderReceipt(order) {
     clearInterval(state.pollTimer);
     clearInterval(state.tickTimer);
-    document.getElementById('checkoutActiveView').style.display = 'none';
-    document.getElementById('checkoutReceiptView').style.display = 'block';
+    setCheckoutStep(3);
     document.getElementById('receiptMeta').textContent =
       order.model_name + ' · Paid via ' + (order.payment_rail === 'stripe_card' ? 'Visa / Apple Pay' : 'riverArk USD');
     document.getElementById('receiptDetails').innerHTML =
       '<div><span>Order ID</span><strong class="mono">' + escapeHtml(order.order_id) + '</strong></div>' +
       '<div><span>Total Paid</span><strong class="num">$' + Number(order.total_usd || 0).toFixed(2) + ' USD</strong></div>' +
-      '<div><span>Bonded Printer Node</span><strong>' + escapeHtml(order.machine_id) + '</strong></div>' +
+      '<div><span>Assigned Maker Node</span><strong>' + escapeHtml(order.machine_id) + '</strong></div>' +
       '<div><span>Print Queue Status</span><strong>' + escapeHtml(order.print_job_id || order.fulfillment_status || 'Queued') + '</strong></div>';
     document.getElementById('btnReceiptTrack').href = '/track/' + encodeURIComponent(order.order_id);
     document.getElementById('btnReceiptSlip').href = '/api/orders/' + encodeURIComponent(order.order_id) + '/packing-slip';
   }
   document.getElementById('btnReceiptDone').addEventListener('click', closeCheckoutModal);
 
-  function openCheckoutModal(resp) {
-    document.getElementById('checkoutActiveView').style.display = 'block';
-    document.getElementById('checkoutReceiptView').style.display = 'none';
+  function openCheckoutModal(resp, allowBackToShipping) {
+    checkoutFromSingle = Boolean(allowBackToShipping);
+    var backBtn = document.getElementById('btnBackToShipping');
+    if (backBtn) backBtn.style.display = checkoutFromSingle ? 'inline-flex' : 'none';
+    setCheckoutStep(2);
     state.activeOrder = resp.order;
     state.activeOrderResp = resp;
     var pay = resp.payment;
@@ -2413,7 +2611,7 @@
                 ? '<div style="color:#f87171;font-weight:600">Missed deadline - ADA bond donated to Cardano Treasury</div>'
                 : paid
                   ? '<div style="display:flex;gap:6px;margin-bottom:8px">' +
-                      '<select data-carrier="' + escapeHtml(o.order_id) + '" style="width:86px;padding:6px"><option>USPS</option><option>UPS</option><option>FEDEX</option></select>' +
+                      '<select data-carrier="' + escapeHtml(o.order_id) + '" style="width:104px;padding:6px"><option>USPS</option><option>UPS</option><option>FEDEX</option><option>DHL</option><option>ROYAL MAIL</option><option>CANADA POST</option><option>LOCAL POST</option></select>' +
                       '<input data-track="' + escapeHtml(o.order_id) + '" type="text" placeholder="Tracking #" style="padding:6px 8px" />' +
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +

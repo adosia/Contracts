@@ -3152,6 +3152,201 @@ details.pdp-cost-details summary:hover { color: var(--text); }
   mix-blend-mode: multiply;
 }
 
+/* ==========================================================================
+   CLEAN AUTO-FULFILLMENT BAR, MATERIAL CAPABILITY PILLS & COHERENT CHECKOUT
+   ========================================================================== */
+
+.pdp-auto-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 560;
+  color: #cbd5e1;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+}
+.pdp-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.printer-opt.incompatible {
+  opacity: 0.48;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+.printer-opt.incompatible:hover {
+  border-color: var(--border);
+}
+
+.printer-mat-pills {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+}
+.mat-tag {
+  font-size: 0.65rem;
+  font-weight: 760;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #cbd5e1;
+}
+.mat-tag.active-mat {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #6ee7b7;
+}
+.mat-tag.missing-mat {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+/* Operator Fleet Interactive Material Capability Toggles */
+.mat-checks-row {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.mat-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.mat-check-pill input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+.mat-check-pill:has(input:checked) {
+  border-color: rgba(249, 115, 22, 0.5);
+  background: rgba(249, 115, 22, 0.12);
+  color: #ffedd5;
+}
+
+.fleet-mats-box {
+  margin-top: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.fleet-mats-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.mat-toggle-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 750;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.mat-toggle-btn:hover { border-color: var(--border-strong); color: var(--text); }
+.mat-toggle-btn.on {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #6ee7b7;
+}
+
+/* Coherent 2-Step Light Checkout Sheet */
+.pay-sheet {
+  max-width: 460px;
+  max-height: 92vh;
+  overflow-y: auto;
+}
+.co-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: #a1a1aa;
+}
+.co-step.active { color: #09090b; }
+.co-step.done { color: #059669; }
+.co-step-sep { color: #d4d4d8; }
+
+.co-ship-view {
+  text-align: left;
+  margin-top: 8px;
+}
+.co-order-summary {
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  padding: 11px 13px;
+  margin-bottom: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.co-sum-title { font-weight: 760; font-size: 0.88rem; color: #09090b; }
+.co-sum-meta { font-size: 0.75rem; color: #52525b; margin-top: 2px; }
+.co-sum-price { font-weight: 850; font-size: 1.08rem; color: #09090b; white-space: nowrap; }
+
+.co-field-block {
+  margin-bottom: 13px;
+}
+.co-field-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.71rem;
+  font-weight: 760;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #52525b;
+  margin-bottom: 7px;
+}
+.co-ship-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.co-ship-grid .ship-card {
+  background: #fafafa;
+  border: 1.5px solid #e4e4e7;
+  color: #09090b;
+  padding: 9px 10px;
+  border-radius: 10px;
+}
+.co-ship-grid .ship-card:hover { border-color: #a1a1aa; }
+.co-ship-grid .ship-card.selected {
+  border-color: #f97316;
+  background: #fff7ed;
+  box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.25);
+}
+.co-ship-grid .ship-card .s-top { font-size: 0.78rem; color: #09090b; }
+.co-ship-grid .ship-card .s-eta { font-size: 0.69rem; color: #71717a; }
+
+
 
 
 

@@ -17,6 +17,34 @@ from .cardano_bond import (
     compute_order_cap_usd,
     moonpay_ada_topup_url,
 )
+from .slicer import ALL_MATERIALS
+
+
+def normalize_supported_materials(raw: Any, allow_default: bool = True) -> List[str]:
+    """Validate and canonicalize a printer's supported filament list."""
+    items: List[str] = []
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    items = [str(x).strip().upper() for x in parsed]
+            except Exception:
+                items = [x.strip().upper() for x in stripped.split(",")]
+        elif stripped:
+            items = [x.strip().upper() for x in stripped.split(",")]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(x).strip().upper() for x in raw]
+
+    valid = [m for m in ALL_MATERIALS if m in set(items)]
+    if not valid:
+        if allow_default:
+            return list(ALL_MATERIALS)
+        raise ValueError(
+            f"Select at least one supported material ({', '.join(ALL_MATERIALS)})."
+        )
+    return valid
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS printers (
@@ -154,6 +182,7 @@ class SpaceFabDB:
                     "accepts_card": "INTEGER NOT NULL DEFAULT 1",
                     "royalty_wallet_address": "TEXT NOT NULL DEFAULT ''",
                     "royalty_wallet_ada": "REAL NOT NULL DEFAULT 125.0",
+                    "supported_materials_json": 'TEXT NOT NULL DEFAULT \'["PLA","PETG","ABS","ASA","TPU"]\'',
                 },
             )
             self._ensure_columns(
@@ -214,6 +243,8 @@ class SpaceFabDB:
                     0,
                     14,
                     "Active",
+                    "Bambu Lab X1C",
+                    json.dumps(["PLA", "PETG", "ABS", "ASA", "TPU"]),
                     now,
                 ),
                 (
@@ -228,6 +259,8 @@ class SpaceFabDB:
                     0,
                     52,
                     "Active",
+                    "Prusa MK4S",
+                    json.dumps(["PLA", "PETG", "TPU"]),
                     now,
                 ),
             ]
@@ -237,8 +270,8 @@ class SpaceFabDB:
                     machine_id, display_name, region_code, operator_pkh,
                     stake_key_hash, cip68_asset_id, bond_lovelace,
                     jobs_completed, jobs_missed, attestation_nonce,
-                    status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, printer_model, supported_materials_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 seeds,
             )
@@ -273,6 +306,9 @@ class SpaceFabDB:
         d["royalty_wallet_address"] = rw_addr
         d["royalty_wallet_ada"] = round(float(d.get("royalty_wallet_ada", 125.0)), 2)
         d["moonpay_topup_url"] = moonpay_ada_topup_url(rw_addr, default_usd=50)
+        d["supported_materials"] = normalize_supported_materials(
+            d.get("supported_materials_json"), allow_default=True
+        )
         rails = ["riverArk USD" + (" (Live)" if has_live_key else " (Sandbox)")]
         if d["accepts_card"]:
             rails.append("Visa/Apple Pay" + (" (Stripe Live)" if d["has_live_stripe"] else " (Card Sandbox)"))
@@ -345,6 +381,12 @@ class SpaceFabDB:
         accepts_card = 1 if data.get("accepts_card", True) else 0
         royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
         royalty_wallet_ada = float(data.get("royalty_wallet_ada", 125.0))
+        raw_mats = data.get("supported_materials")
+        if raw_mats is not None:
+            supported_mats = normalize_supported_materials(raw_mats, allow_default=False)
+        else:
+            supported_mats = list(ALL_MATERIALS)
+        supported_mats_json = json.dumps(supported_mats)
 
         with self._lock, self._connect() as conn:
             existing = conn.execute(
@@ -364,7 +406,8 @@ class SpaceFabDB:
                         bambu_access_code = CASE WHEN ? != '' THEN ? ELSE bambu_access_code END,
                         stripe_account_id = CASE WHEN ? != '' THEN ? ELSE stripe_account_id END,
                         accepts_card = ?,
-                        royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END
+                        royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END,
+                        supported_materials_json = ?
                     WHERE machine_id = ?
                     """,
                     (
@@ -389,6 +432,7 @@ class SpaceFabDB:
                         accepts_card,
                         royalty_wallet_address,
                         royalty_wallet_address,
+                        supported_mats_json,
                         machine_id,
                     ),
                 )
@@ -402,8 +446,8 @@ class SpaceFabDB:
                         printer_model, printer_endpoint, printer_api_key,
                         bambu_serial, bambu_access_code, stripe_account_id,
                         accepts_card, royalty_wallet_address, royalty_wallet_ada,
-                        created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        supported_materials_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -425,10 +469,45 @@ class SpaceFabDB:
                         accepts_card,
                         royalty_wallet_address,
                         royalty_wallet_ada,
+                        supported_mats_json,
                         now,
                     ),
                 )
         return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def update_printer_materials(self, machine_id: str, materials: Any) -> Dict[str, Any]:
+        """Update the filament materials a printer node supports for job routing."""
+        valid = normalize_supported_materials(materials, allow_default=False)
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT machine_id FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            conn.execute(
+                "UPDATE printers SET supported_materials_json = ? WHERE machine_id = ?",
+                (json.dumps(valid), machine_id),
+            )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def filter_eligible_printers(
+        self,
+        required_materials: List[str],
+        min_cap_usd: float = 0.0,
+    ) -> List[Dict[str, Any]]:
+        """Return Active printers that support ALL required materials and have sufficient ADA bond cap."""
+        req_set = {str(m).strip().upper() for m in required_materials if str(m).strip()}
+        eligible: List[Dict[str, Any]] = []
+        for p in self.list_printers():
+            if p["status"] != "Active":
+                continue
+            if float(p["available_cap_usd"]) < float(min_cap_usd):
+                continue
+            p_mats = set(p.get("supported_materials") or ALL_MATERIALS)
+            if req_set and not req_set.issubset(p_mats):
+                continue
+            eligible.append(p)
+        return eligible
 
     def topup_royalty_wallet(self, machine_id: str, added_ada: float) -> Dict[str, Any]:
         if added_ada <= 0:

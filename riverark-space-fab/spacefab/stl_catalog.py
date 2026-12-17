@@ -47,7 +47,7 @@ def infer_category(filename: str) -> str:
 
 def normalize_material(raw: str) -> str:
     up = (raw or "").upper()
-    for m in ("PETG", "ABS", "TPU", "PLA"):
+    for m in ("PETG", "ASA", "ABS", "TPU", "PLA"):
         if m in up:
             return m
     return "PETG"
@@ -59,14 +59,14 @@ def infer_safety_guardrails(name: str, text: str, explicit_req: Any = None, expl
     if isinstance(explicit_req, list) and explicit_req:
         for m in explicit_req:
             up = str(m).strip().upper()
-            if up in ("PLA", "PETG", "ABS", "TPU"):
+            if up in ("PLA", "PETG", "ABS", "ASA", "TPU") and up not in req:
                 req.append(up)
     hay = f"{name} {text}".lower()
     if not req:
         if any(k in hay for k in ("dishwasher", "hot water", "boiling", "exhaust", "oven")):
-            req = ["ABS"]
+            req = ["ABS", "ASA"]
         elif any(k in hay for k in ("car ", "dash", "vehicle", "overland", "starlink", "solar", "outdoor", "boat", "marine", "kayak", "rv ", "rain barrel", "hose", "landscape", "landscaping", "irrigation", "sprinkler", "drip", "lawn", "edging", "trellis", "mulch", "paver", "spigot", "fence", "pathway", "sapling")):
-            req = ["PETG", "ABS"]
+            req = ["PETG", "ASA", "ABS"]
     fit_prompt = (explicit_fit or "").strip()
     if not fit_prompt:
         m = re.search(r"(\d+(?:\.\d+)?\s*mm|\d+/\d+\s*in\b|wide[- ]mouth|regular[- ]mouth)", hay)

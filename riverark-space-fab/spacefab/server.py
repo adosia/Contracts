@@ -324,12 +324,8 @@ class SpaceFabApp:
         )
         ship_usd = float(combined["selected"]["price_usd"])
         grand_total = round(total_print_usd + BASE_HANDLING_USD + ship_usd, 2)
-        printers = self.db.list_printers()
-        eligible = [
-            p
-            for p in printers
-            if p["status"] == "Active" and float(p["available_cap_usd"]) >= grand_total
-        ]
+        cart_materials = sorted({str(line["material"]).upper() for line in priced_lines})
+        eligible = self.db.filter_eligible_printers(cart_materials, min_cap_usd=grand_total)
         return {
             "items": priced_lines,
             "print_subtotal_usd": round(total_print_usd, 2),
@@ -340,6 +336,7 @@ class SpaceFabApp:
             "total_hours": round(total_hours, 2),
             "total_volume_cm3": round(total_vol, 1),
             "royalty_ada": round(total_royalty_ada, 2),
+            "required_materials": cart_materials,
             "combined_shipping": combined,
             "dual_rail": compute_dual_rail_pricing(grand_total),
             "eligible_printers": eligible,
@@ -361,6 +358,7 @@ class SpaceFabApp:
         total_print_usd = 0.0
         total_qty = 0
         line_names = []
+        cart_materials_set = set()
         first_mat = "PETG"
         first_color = "signal"
         first_lh = "0.20"
@@ -370,6 +368,7 @@ class SpaceFabApp:
         for idx, line in enumerate(cart_items):
             l_type = str(line.get("item_type") or ("kit" if line.get("kit_id") else "single")).lower()
             l_mat = str(line.get("material") or "PETG").upper()
+            cart_materials_set.add(l_mat)
             l_col = str(line.get("color") or "signal").lower()
             l_lh = str(line.get("layer_height") or "0.20")
             l_inf = max(10, min(100, int(line.get("infill_pct") or 20)))
@@ -477,6 +476,7 @@ class SpaceFabApp:
             designer_address=DEFAULT_RA_DESIGNER_ADDR,
             designer_pkh=DEFAULT_RA_DESIGNER_PKH,
             royalty_ada=round(max(1.0, len(cart_items) * 1.5), 2),
+            required_materials=sorted(cart_materials_set),
         )
 
     def _finalize_order(
@@ -505,12 +505,34 @@ class SpaceFabApp:
         designer_address: str = DEFAULT_RA_DESIGNER_ADDR,
         designer_pkh: str = DEFAULT_RA_DESIGNER_PKH,
         royalty_ada: float = 0.0,
+        required_materials: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        printer = self.db.get_printer(machine_id, include_secrets=True)
+        req_mats = sorted({str(m).strip().upper() for m in (required_materials or [material]) if str(m).strip()})
+        requested_mid = (machine_id or "").strip()
+        if not requested_mid or requested_mid.lower() == "auto":
+            eligible = self.db.filter_eligible_printers(req_mats, min_cap_usd=total_usd)
+            if not eligible:
+                raise ValueError(
+                    f"No active ADA-bonded printer currently supports {', '.join(req_mats)} "
+                    f"with ${total_usd:.2f} available bond capacity."
+                )
+            machine_id = str(eligible[0]["machine_id"])
+            printer = self.db.get_printer(machine_id, include_secrets=True)
+        else:
+            machine_id = requested_mid.upper()
+            printer = self.db.get_printer(machine_id, include_secrets=True)
+
         if not printer:
             raise ValueError(f"Unknown printer machine_id: {machine_id}")
         if printer["status"] != "Active":
             raise ValueError(f"Printer {machine_id} is currently {printer['status']} and not accepting orders.")
+        supported = set(printer.get("supported_materials") or [])
+        missing_mats = [m for m in req_mats if m not in supported]
+        if missing_mats:
+            raise ValueError(
+                f"Printer {machine_id} only supports {', '.join(printer.get('supported_materials') or [])} "
+                f"and cannot print {', '.join(missing_mats)}. Choose a compatible printer or use Auto-Match."
+            )
         if total_usd > printer["available_cap_usd"]:
             raise ValueError(
                 f"Order total (${total_usd:.2f}) exceeds {machine_id}'s available ADA-bonded cap "
@@ -922,12 +944,14 @@ class SpaceFabApp:
         if not orig:
             raise KeyError("Original printer not found.")
 
+        order_mat = str(order.get("material") or "PETG").upper()
         candidates = [
             p
             for p in self.db.list_printers()
             if p["status"] == "Active"
             and p["machine_id"] != orig["machine_id"]
             and p["operator_pkh"] != orig["operator_pkh"]
+            and order_mat in set(p.get("supported_materials") or [])
         ]
         if backup_machine_id:
             backup = next((p for p in candidates if p["machine_id"] == backup_machine_id.upper()), None)
@@ -1505,6 +1529,18 @@ def make_handler(app: SpaceFabApp):
                         return
                     body = self._read_json()
                     printer = app.db.topup_royalty_wallet(m_rtopup.group(1), float(body.get("added_ada") or 0))
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_mats = re.match(r"^/api/printers/([^/]+)/materials$", path)
+                if m_mats:
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    printer = app.db.update_printer_materials(
+                        m_mats.group(1),
+                        body.get("supported_materials"),
+                    )
                     self._send_json(200, {"printer": printer})
                     return
 

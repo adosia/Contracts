@@ -1051,6 +1051,43 @@ class TestDesignerDualRailAndRoyaltyEngine(unittest.TestCase):
         self.assertTrue(swap["swap_credit_code"].startswith("SWAP-"))
         self.assertEqual(swap["fiat_refund_fee_lost_usd"], 0.0)
 
+        # 12. ASA Material Support + Printer Material Capability Routing & Auto-Match
+        # ADOSIA-PRINTER-02 (Prusa MK4S) defaults to PLA/PETG/TPU, so explicit ASA fails with 400
+        code, asa_blocked = self._req(
+            "POST",
+            "/api/orders",
+            body={"item_type": "kit", "kit_id": kit_id, "material": "ASA", "machine_id": "ADOSIA-PRINTER-02"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("ASA", asa_blocked["error"])
+
+        # Auto-Match (machine_id="auto") automatically routes ASA to the enclosed ASA-capable node (ADOSIA-PRINTER-01)
+        code, asa_auto = self._req(
+            "POST",
+            "/api/orders",
+            body={"item_type": "kit", "kit_id": kit_id, "material": "ASA", "machine_id": "auto"},
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(asa_auto["order"]["machine_id"], "ADOSIA-PRINTER-01")
+        self.assertEqual(asa_auto["order"]["material"], "ASA")
+
+        # Operator updates ADOSIA-PRINTER-02 supported materials to include ASA -> now eligible for ASA jobs!
+        code, mat_upd = self._req(
+            "POST",
+            "/api/printers/ADOSIA-PRINTER-02/materials",
+            body={"supported_materials": ["PLA", "PETG", "ASA", "TPU"]},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("ASA", mat_upd["printer"]["supported_materials"])
+
+        code, asa_ok = self._req(
+            "POST",
+            "/api/orders",
+            body={"item_type": "kit", "kit_id": kit_id, "material": "ASA", "machine_id": "ADOSIA-PRINTER-02"},
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(asa_ok["order"]["machine_id"], "ADOSIA-PRINTER-02")
+
 
 if __name__ == "__main__":
     unittest.main()

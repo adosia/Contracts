@@ -42,6 +42,15 @@ MATERIALS: Dict[str, Dict[str, Any]] = {
         "nozzle_c": 265,
         "bed_c": 100,
     },
+    "ASA": {
+        "label": "ASA UV-Outdoor",
+        "density_g_cm3": 1.07,
+        "usd_per_gram": 0.065,
+        "machine_usd_per_hour": 2.35,
+        "cm3_per_hour": 9.2,
+        "nozzle_c": 260,
+        "bed_c": 100,
+    },
     "TPU": {
         "label": "TPU 95A Flex",
         "density_g_cm3": 1.21,
@@ -52,6 +61,8 @@ MATERIALS: Dict[str, Dict[str, Any]] = {
         "bed_c": 50,
     },
 }
+
+ALL_MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU")
 
 FILAMENT_COLORS = [
     {"id": "obsidian", "name": "Obsidian Black", "hex": "#27272a"},

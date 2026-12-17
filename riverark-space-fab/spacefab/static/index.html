@@ -71,7 +71,7 @@
               <span>DECENTRALIZED 3D MANUFACTURING &middot; OPEN SOURCE</span>
             </div>
             <h1>On-Demand 3D Printed<br /><span class="hero-gradient">Hardware, Shipped Locally.</span></h1>
-            <p>Browse thousands of watertight multi-part kits &amp; functional hardware parts. Pay in USD with <strong>Visa, Apple Pay</strong>, or <strong>riverArk (Verified Cash App &amp; Strike)</strong> - printed locally by bonded US maker nodes with guaranteed replacement protection.</p>
+            <p>Browse thousands of watertight multi-part kits &amp; functional hardware parts. Pay in USD with <strong>Visa, Apple Pay</strong>, or <strong>riverArk (Verified Cash App &amp; Strike)</strong> - printed locally by bonded global maker nodes with guaranteed replacement protection.</p>
           </div>
           <div class="hero-cta-group">
             <button id="btnHeroStudio" class="btn btn-cta" type="button">
@@ -95,7 +95,7 @@
             <span id="heroCatalogStat" class="t-val"><span class="dot orange"></span> Loading catalog...</span>
           </div>
           <div class="telemetry-tile">
-            <span class="t-label">BONDED US MAKER FLEET</span>
+            <span class="t-label">GLOBAL BONDED MAKER FLEET</span>
             <span id="heroFleetStat" class="t-val"><span class="dot blue"></span> Loading bonded printers...</span>
           </div>
           <div class="telemetry-tile">
@@ -302,7 +302,7 @@
           <div class="pdp-price-bar">
             <div>
               <div id="configLivePrice" class="pdp-hero-price num">$0.00 <small>USD</small></div>
-              <div id="pdpPriceSub" class="pdp-price-sub">Includes on-demand print &amp; shipping</div>
+              <div id="pdpPriceSub" class="pdp-price-sub">Includes on-demand print &amp; standard shipping</div>
             </div>
             <div class="pdp-qty-box">
               <span class="pdp-qty-lbl">Qty</span>
@@ -321,6 +321,7 @@
               <button class="seg-btn" data-mat="PLA" type="button">PLA</button>
               <button class="seg-btn active" data-mat="PETG" type="button">PETG</button>
               <button class="seg-btn" data-mat="ABS" type="button">ABS</button>
+              <button class="seg-btn" data-mat="ASA" type="button">ASA</button>
               <button class="seg-btn" data-mat="TPU" type="button">TPU</button>
             </div>
             <div id="materialSafetyNote" class="safety-note" style="display:none"></div>
@@ -331,21 +332,37 @@
             <div id="swatchRow" class="swatch-row"></div>
           </div>
 
-          <!-- Shipping Method -->
-          <div class="pdp-section">
-            <div class="section-label"><span>Shipping Speed</span><span id="parcelWeight" class="val num"></span></div>
-            <div id="shipGrid" class="ship-grid"></div>
+          <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
+
+          <label id="fitCheckWrap" class="check-row" style="display:none">
+            <input id="fitCheckInput" type="checkbox" />
+            <span id="fitCheckLabel"></span>
+          </label>
+
+          <!-- Primary Purchase Actions (Above the fold, clean & direct) -->
+          <div class="checkout-cta-stack">
+            <button id="checkoutBtn" class="btn btn-cta" type="button">
+              Buy Now - $0.00 USD
+            </button>
+            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
+              + Add to Cart (Combine Box Shipping)
+            </button>
           </div>
 
-          <!-- Progressive Disclosure Drawers: Slicer & Printer Node -->
-          <div class="pdp-drawers">
-            <details class="pdp-drawer">
-              <summary class="pdp-drawer-sum">
-                <span class="pdp-drawer-title">Print Profile</span>
-                <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm Std &middot; 20% Infill &middot; No Supports</span>
-              </summary>
-              <div class="pdp-drawer-body">
-                <div class="section-label" style="margin-bottom:7px"><span>Layer Resolution</span><span id="infillLabel" class="val num">20% Infill</span></div>
+          <div class="pdp-auto-bar">
+            <span class="dot green"></span>
+            <span id="pdpFulfillReassure">Auto-routed to best certified local maker</span>
+          </div>
+
+          <!-- Single Progressive-Disclosure Drawer for Pro / Sophisticated Users -->
+          <details id="pdpAdvancedDrawer" class="pdp-drawer pdp-advanced-drawer">
+            <summary class="pdp-drawer-sum">
+              <span class="pdp-drawer-title">Advanced Print &amp; Operator Options</span>
+              <span id="pdpSlicerSummary" class="pdp-drawer-val num">0.20mm Std &middot; Auto Maker</span>
+            </summary>
+            <div class="pdp-drawer-body pdp-adv-body">
+              <div>
+                <div class="section-label" style="margin-bottom:7px"><span>Slicer Profile</span><span id="infillLabel" class="val num">20% Infill</span></div>
                 <div id="layerSeg" class="seg-group">
                   <button class="seg-btn" data-lh="0.12" type="button">0.12mm Fine</button>
                   <button class="seg-btn active" data-lh="0.20" type="button">0.20mm Std</button>
@@ -356,49 +373,16 @@
                   <button id="btnSupports" class="toggle-chip" type="button">Tree Supports: Off</button>
                 </div>
               </div>
-            </details>
 
-            <details class="pdp-drawer">
-              <summary class="pdp-drawer-sum">
-                <span class="pdp-drawer-title">Maker Node</span>
-                <span id="pdpPrinterSummary" class="pdp-drawer-val">Auto-matched ADA-bonded node</span>
-              </summary>
-              <div class="pdp-drawer-body">
+              <div style="border-top:1px solid rgba(255,255,255,0.07);padding-top:12px">
+                <div class="section-label" style="margin-bottom:7px">
+                  <span>Print Operator Node</span>
+                  <span id="pdpPrinterSummary" class="val">Auto-Match Certified</span>
+                </div>
                 <div id="printerSelector"></div>
               </div>
-            </details>
-
-            <details class="pdp-drawer" open>
-              <summary class="pdp-drawer-sum">
-                <span class="pdp-drawer-title">Ship To</span>
-                <span class="pdp-drawer-val">Carrier label details</span>
-              </summary>
-              <div class="pdp-drawer-body">
-                <div class="field-grid">
-                  <input id="buyerName" type="text" placeholder="Full Name" />
-                  <input id="shippingZip" type="text" placeholder="ZIP Code (e.g. 33101)" />
-                  <input id="shippingAddress" class="field-full" type="text" placeholder="Street Address, City, State" />
-                </div>
-              </div>
-            </details>
-          </div>
-
-          <div id="quarantineAlert" class="quarantine-alert" style="display:none"></div>
-
-          <label id="fitCheckWrap" class="check-row" style="display:none">
-            <input id="fitCheckInput" type="checkbox" />
-            <span id="fitCheckLabel"></span>
-          </label>
-
-          <!-- Primary Purchase Actions -->
-          <div class="checkout-cta-stack">
-            <button id="checkoutBtn" class="btn btn-cta" type="button">
-              Buy Now - Visa / Apple Pay or riverArk USD
-            </button>
-            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add to Cart (Combine Box Shipping)
-            </button>
-          </div>
+            </div>
+          </details>
 
           <details class="pdp-cost-details">
             <summary>
@@ -409,7 +393,7 @@
           </details>
 
           <div id="betaNoticePill" class="beta-notice-pill" style="display:none">
-            <strong>CAD-Checked Beta:</strong> Watertight geometry verified, awaiting first physical bench test. Covered by our <strong>0%-fee Free v2 Replacement or Same-Operator Swap Guarantee</strong>.
+            <strong>CAD-Checked Beta:</strong> Watertight geometry verified. Covered by our <strong>0%-fee Free v2 Replacement or Same-Operator Swap Guarantee</strong>.
           </div>
 
           <div class="riverark-micro">
@@ -553,6 +537,7 @@
                 <label class="f-lbl">Recommended Material</label>
                 <select id="desMaterial">
                   <option value="PETG">PETG (Tough / Outdoor)</option>
+                  <option value="ASA">ASA (UV-Resistant Outdoor / Auto)</option>
                   <option value="PLA">PLA (Precision / Indoor)</option>
                   <option value="ABS">ABS (Heat Resistant)</option>
                   <option value="TPU">TPU (Flexible / Gasket)</option>
@@ -782,7 +767,7 @@
               </div>
               <div>
                 <label class="f-lbl">Shipping Region</label>
-                <input name="region_code" type="text" value="US-EAST" required />
+                <input name="region_code" type="text" placeholder="e.g. US-EAST, EU-WEST, UK, CA, APAC" value="US-EAST" required />
               </div>
               <div>
                 <label class="f-lbl">ADA Bond (min 200 ADA)</label>
@@ -799,6 +784,16 @@
               <div class="field-full">
                 <label class="f-lbl">Separate Royalty &amp; Gas Cardano Wallet Address (Wallet B - toppable via ADA or MoonPay)</label>
                 <input name="royalty_wallet_address" type="text" placeholder="addr1q... (separate from Cold Bond Wallet A)" />
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Supported Filament Materials (controls which print jobs route to this node)</label>
+                <div class="mat-checks-row" id="printerRegMaterials">
+                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PLA" checked /><span>PLA</span></label>
+                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PETG" checked /><span>PETG</span></label>
+                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ABS" checked /><span>ABS</span></label>
+                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ASA" checked /><span>ASA</span></label>
+                  <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="TPU" checked /><span>TPU</span></label>
+                </div>
               </div>
             </div>
 
@@ -905,17 +900,22 @@
             </select>
           </div>
           <div>
-            <div class="section-label"><span>Bond-Matched Fulfillment Printer</span><span id="cartPrinterMatchLbl" class="val"></span></div>
-            <select id="cartPrinterSelect"></select>
-          </div>
-          <div>
             <div class="section-label"><span>Shipping Address</span></div>
             <div class="field-grid">
               <input id="cartBuyerName" type="text" placeholder="Full Name" />
-              <input id="cartShippingZip" type="text" placeholder="ZIP Code" />
-              <input id="cartShippingAddress" class="field-full" type="text" placeholder="Street Address, City, State" />
+              <input id="cartShippingZip" type="text" placeholder="Postal / ZIP Code" />
+              <input id="cartShippingAddress" class="field-full" type="text" placeholder="Street Address, City, Region / Country" />
             </div>
           </div>
+          <details class="pdp-drawer">
+            <summary class="pdp-drawer-sum">
+              <span class="pdp-drawer-title">Advanced: Maker Node</span>
+              <span id="cartPrinterMatchLbl" class="pdp-drawer-val">Auto-Match Certified</span>
+            </summary>
+            <div class="pdp-drawer-body">
+              <select id="cartPrinterSelect"></select>
+            </div>
+          </details>
         </div>
       </div>
       <div class="drawer-foot">
@@ -925,19 +925,58 @@
     </aside>
   </div>
 
-  <!-- DUAL-RAIL CHECKOUT SHEET: VISA / APPLE PAY + RIVERARK (VERIFIED CASH APP & STRIKE) -->
+  <!-- COHERENT 2-STEP CHECKOUT SHEET: 1. SHIPPING -> 2. DUAL-RAIL USD PAYMENT -> 3. CONFIRMED -->
   <div id="checkoutModal" class="modal-backdrop">
-    <div class="pay-sheet" role="dialog" aria-label="Dual-Rail USD Checkout">
+    <div class="pay-sheet" role="dialog" aria-label="Adosia Space Fab Checkout">
       <div class="pay-brand-bar">
         <div class="pay-brand-logos">
           <img class="pay-adosia-ic" src="/assets/adosia-icon.png" alt="Adosia" />
           <span class="pay-x">&times;</span>
           <img class="pay-riverark-ic" src="/assets/riverark-mark.png" alt="riverArk" />
         </div>
-        <span class="pay-brand-tag">Direct USD Settlement - Zero Custodial Hold</span>
+        <div class="co-steps" id="checkoutStepBar">
+          <span id="coStep1" class="co-step active">1. Shipping</span>
+          <span class="co-step-sep">&rsaquo;</span>
+          <span id="coStep2" class="co-step">2. Payment</span>
+          <span class="co-step-sep">&rsaquo;</span>
+          <span id="coStep3" class="co-step">3. Confirmed</span>
+        </div>
       </div>
 
-      <div id="checkoutActiveView">
+      <!-- STEP 1: SHIPPING SPEED & DELIVERY ADDRESS (Single-Item Checkout) -->
+      <div id="checkoutShippingView" class="co-ship-view" style="display:none">
+        <div id="coShipSummary" class="co-order-summary"></div>
+
+        <div class="co-field-block">
+          <div class="co-field-head">
+            <span>Shipping Method</span>
+            <span id="parcelWeight" class="num"></span>
+          </div>
+          <div id="shipGrid" class="co-ship-grid"></div>
+        </div>
+
+        <div class="co-field-block">
+          <div class="co-field-head">
+            <span>Delivery Address</span>
+            <span>Tracked Carrier Label</span>
+          </div>
+          <div class="card-inputs">
+            <div class="pay-secondary-row">
+              <input id="buyerName" type="text" placeholder="Full Name" autocomplete="name" />
+              <input id="shippingZip" type="text" placeholder="Postal / ZIP Code" autocomplete="postal-code" />
+            </div>
+            <input id="shippingAddress" type="text" placeholder="Street Address, City, Region / Country" autocomplete="street-address" />
+          </div>
+        </div>
+
+        <div class="pay-actions" style="margin-top:14px">
+          <button id="btnProceedToPay" class="btn btn-cta" type="button">Continue to Payment</button>
+          <button id="btnCancelShipping" class="btn pay-ln btn-sm" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <!-- STEP 2: DUAL-RAIL PAYMENT (VISA / APPLE PAY OR RIVERARK USD) -->
+      <div id="checkoutActiveView" style="display:none">
         <div class="rail-tabs" id="checkoutRailTabs">
           <button id="tabRailCard" class="rail-tab active" data-rail="card" type="button">
             Visa / Apple Pay
@@ -999,9 +1038,12 @@
         </div>
 
         <div class="pay-trust-foot">
-          Backed by Operator's Cardano ADA Bond &middot; Free Replacement Guarantee
+          Direct USD Settlement &middot; Backed by Operator's Cardano ADA Bond &middot; Free Replacement Guarantee
         </div>
-        <button id="btnCloseModal" class="btn pay-ln btn-sm" style="margin-top:10px;width:100%" type="button">Cancel</button>
+        <div class="pay-secondary-row" style="margin-top:10px">
+          <button id="btnBackToShipping" class="btn pay-ln btn-sm" type="button" style="display:none">&larr; Edit Shipping</button>
+          <button id="btnCloseModal" class="btn pay-ln btn-sm" style="grid-column:auto" type="button">Cancel</button>
+        </div>
       </div>
 
       <!-- ORDER CONFIRMED RECEIPT VIEW (shown immediately after settlement!) -->
