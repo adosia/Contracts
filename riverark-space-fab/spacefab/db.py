@@ -17,7 +17,79 @@ from .cardano_bond import (
     compute_order_cap_usd,
     moonpay_ada_topup_url,
 )
-from .slicer import ALL_MATERIALS
+from .slicer import ALL_MATERIALS, BASE_HANDLING_USD
+
+MIN_PRICE_MULTIPLIER = 0.70
+MAX_PRICE_MULTIPLIER = 1.50
+ALLOWED_TURNAROUND_HOURS = (24, 48, 72)
+
+
+def clamp_price_multiplier(raw: Any) -> float:
+    try:
+        val = float(raw)
+    except Exception:
+        val = 1.0
+    return round(max(MIN_PRICE_MULTIPLIER, min(MAX_PRICE_MULTIPLIER, val)), 2)
+
+
+def clamp_turnaround_hours(raw: Any) -> int:
+    try:
+        hrs = int(round(float(raw)))
+    except Exception:
+        hrs = 48
+    if hrs <= 24:
+        return 24
+    if hrs <= 48:
+        return 48
+    return 72
+
+
+def compute_slash_multiplier(price_multiplier: float, turnaround_hours: int) -> float:
+    """Dynamic Cardano ADA bond slash exposure.
+
+    Cheaper underbidders (price_multiplier < 1.0) and tighter ship-by SLAs (24h/48h)
+    rank higher for orders AND post higher slash exposure if they miss their deadline,
+    incentivizing honest capacity/pricing and punishing flaky race-to-the-bottom bids.
+    """
+    pm = clamp_price_multiplier(price_multiplier)
+    ta = clamp_turnaround_hours(turnaround_hours)
+    mult = 2.0
+    if pm < 1.0:
+        # Up to +1.20x additional slash risk at the 0.70x floor (3.20x total before SLA bonus)
+        mult += (1.0 - pm) * 4.0
+    if ta <= 24:
+        mult += 0.25
+    elif ta <= 48:
+        mult += 0.10
+    return round(mult, 2)
+
+
+def estimate_transit_hours(
+    printer_region: str,
+    printer_postal: str,
+    buyer_region: str,
+    buyer_zip: str = "",
+) -> int:
+    """Estimate carrier transit hours from region and postal prefix proximity."""
+    p_reg = str(printer_region or "US-EAST").strip().upper()
+    p_pref = p_reg.split("-")[0]
+    b_pref = str(buyer_region or "US").strip().upper().split("-")[0]
+    p_zip = "".join(ch for ch in str(printer_postal or "").upper() if ch.isalnum())
+    b_zip = "".join(ch for ch in str(buyer_zip or "").upper() if ch.isalnum())
+
+    if b_pref == "ANY":
+        return 48
+    if p_pref == b_pref:
+        if p_zip and b_zip and p_zip[:2] == b_zip[:2]:
+            return 24  # Local metro / same postal zone (1-day ground)
+        if p_zip and b_zip and p_zip[:1] == b_zip[:1]:
+            return 36  # Same regional hub
+        return 48      # Domestic standard ground
+    if {p_pref, b_pref} <= {"EU", "UK"}:
+        return 72      # Cross-channel EU <-> UK
+    if {p_pref, b_pref} <= {"US", "CA"}:
+        return 84      # Cross-border US <-> Canada
+    return 120         # Intercontinental transit
 
 
 def normalize_supported_materials(raw: Any, allow_default: bool = True) -> List[str]:
@@ -208,6 +280,9 @@ class SpaceFabDB:
                     "royalty_wallet_ada": "REAL NOT NULL DEFAULT 125.0",
                     "supported_materials_json": 'TEXT NOT NULL DEFAULT \'["PLA","PETG","ABS","ASA","TPU"]\'',
                     "owner_user_id": "TEXT NOT NULL DEFAULT ''",
+                    "price_multiplier": "REAL NOT NULL DEFAULT 1.0",
+                    "turnaround_hours": "INTEGER NOT NULL DEFAULT 48",
+                    "postal_code": "TEXT NOT NULL DEFAULT ''",
                 },
             )
             self._ensure_columns(
@@ -243,6 +318,11 @@ class SpaceFabDB:
                     "royalty_splits_json": "TEXT NOT NULL DEFAULT '[]'",
                     "royalty_tx_chunks_json": "TEXT NOT NULL DEFAULT '[]'",
                     "buyer_user_id": "TEXT NOT NULL DEFAULT ''",
+                    "price_multiplier": "REAL NOT NULL DEFAULT 1.0",
+                    "turnaround_hours": "INTEGER NOT NULL DEFAULT 48",
+                    "slash_multiplier": "REAL NOT NULL DEFAULT 2.0",
+                    "est_delivery_days": "INTEGER NOT NULL DEFAULT 4",
+                    "released_from": "TEXT NOT NULL DEFAULT ''",
                 },
             )
 
@@ -274,6 +354,9 @@ class SpaceFabDB:
                     "Active",
                     "Bambu Lab X1C",
                     json.dumps(["PLA", "PETG", "ABS", "ASA", "TPU"]),
+                    0.92,
+                    24,
+                    "33101",
                     now,
                 ),
                 (
@@ -290,6 +373,9 @@ class SpaceFabDB:
                     "Active",
                     "Prusa MK4S",
                     json.dumps(["PLA", "PETG", "TPU"]),
+                    1.00,
+                    48,
+                    "78701",
                     now,
                 ),
                 (
@@ -306,6 +392,9 @@ class SpaceFabDB:
                     "Active",
                     "Bambu Lab X1C",
                     json.dumps(["PLA", "PETG", "ABS", "ASA", "TPU"]),
+                    0.95,
+                    24,
+                    "10115",
                     now,
                 ),
                 (
@@ -322,6 +411,9 @@ class SpaceFabDB:
                     "Active",
                     "Bambu Lab P1S",
                     json.dumps(["PLA", "PETG", "ABS", "ASA", "TPU"]),
+                    1.05,
+                    48,
+                    "SW1A",
                     now,
                 ),
             ]
@@ -331,13 +423,19 @@ class SpaceFabDB:
                     machine_id, display_name, region_code, operator_pkh,
                     stake_key_hash, cip68_asset_id, bond_lovelace,
                     jobs_completed, jobs_missed, attestation_nonce,
-                    status, printer_model, supported_materials_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, printer_model, supported_materials_json,
+                    price_multiplier, turnaround_hours, postal_code, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 seeds,
             )
 
-    def _enrich_printer(self, row: sqlite3.Row, active_unshipped_usd: float) -> Dict[str, Any]:
+    def _enrich_printer(
+        self,
+        row: sqlite3.Row,
+        active_unshipped_usd: float,
+        active_queue_hours: float = 0.0,
+    ) -> Dict[str, Any]:
         d = dict(row)
         cap = compute_order_cap_usd(
             bond_lovelace=d["bond_lovelace"],
@@ -355,7 +453,12 @@ class SpaceFabDB:
         d.pop("bambu_access_code", None)
         d.update(cap)
         d["active_unshipped_usd"] = round(active_unshipped_usd, 2)
+        d["active_queue_hours"] = round(float(active_queue_hours or 0.0), 1)
         d["available_cap_usd"] = available_usd
+        d["price_multiplier"] = clamp_price_multiplier(d.get("price_multiplier", 1.0))
+        d["turnaround_hours"] = clamp_turnaround_hours(d.get("turnaround_hours", 48))
+        d["postal_code"] = str(d.get("postal_code") or "").strip().upper()
+        d["slash_multiplier"] = compute_slash_multiplier(d["price_multiplier"], d["turnaround_hours"])
         d["has_live_riverark_key"] = has_live_key
         d["has_bambu_access_code"] = has_bambu_code
         d["staking_yield_enabled"] = bool(d.get("stake_key_hash"))
@@ -376,10 +479,10 @@ class SpaceFabDB:
         d["settlement_rail"] = " + ".join(rails)
         return d
 
-    def _active_unshipped_usd(self, conn: sqlite3.Connection, machine_id: str) -> float:
+    def _active_queue_stats(self, conn: sqlite3.Connection, machine_id: str) -> tuple:
         row = conn.execute(
             """
-            SELECT COALESCE(SUM(total_usd), 0.0)
+            SELECT COALESCE(SUM(total_usd), 0.0), COALESCE(SUM(print_hours), 0.0)
             FROM orders
             WHERE machine_id = ?
               AND payment_status = 'paid'
@@ -387,17 +490,22 @@ class SpaceFabDB:
             """,
             (machine_id,),
         ).fetchone()
-        return float(row[0] or 0.0)
+        return float(row[0] or 0.0), float(row[1] or 0.0)
+
+    def _active_unshipped_usd(self, conn: sqlite3.Connection, machine_id: str) -> float:
+        usd, _ = self._active_queue_stats(conn, machine_id)
+        return usd
 
     def list_printers(self) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM printers ORDER BY jobs_completed DESC, bond_lovelace DESC"
+                "SELECT * FROM printers ORDER BY price_multiplier ASC, turnaround_hours ASC, jobs_completed DESC"
             ).fetchall()
-            return [
-                self._enrich_printer(r, self._active_unshipped_usd(conn, r["machine_id"]))
-                for r in rows
-            ]
+            out = []
+            for r in rows:
+                usd, hrs = self._active_queue_stats(conn, r["machine_id"])
+                out.append(self._enrich_printer(r, usd, hrs))
+            return out
 
     def get_printer(self, machine_id: str, include_secrets: bool = False) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -406,8 +514,8 @@ class SpaceFabDB:
             ).fetchone()
             if not row:
                 return None
-            unshipped = self._active_unshipped_usd(conn, machine_id)
-            enriched = self._enrich_printer(row, unshipped)
+            unshipped, q_hrs = self._active_queue_stats(conn, machine_id)
+            enriched = self._enrich_printer(row, unshipped, q_hrs)
             if include_secrets:
                 enriched["riverark_api_key"] = row["riverark_api_key"]
                 enriched["printer_api_key"] = row["printer_api_key"]
@@ -443,6 +551,9 @@ class SpaceFabDB:
         royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
         royalty_wallet_ada = float(data.get("royalty_wallet_ada", 125.0))
         owner_user_id = str(data.get("owner_user_id") or "").strip()
+        price_multiplier = clamp_price_multiplier(data.get("price_multiplier", 1.0))
+        turnaround_hours = clamp_turnaround_hours(data.get("turnaround_hours", 48))
+        postal_code = str(data.get("postal_code") or "").strip().upper()[:16]
         raw_mats = data.get("supported_materials")
         if raw_mats is not None:
             supported_mats = normalize_supported_materials(raw_mats, allow_default=False)
@@ -470,7 +581,10 @@ class SpaceFabDB:
                         accepts_card = ?,
                         royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END,
                         supported_materials_json = ?,
-                        owner_user_id = CASE WHEN ? != '' THEN ? ELSE owner_user_id END
+                        owner_user_id = CASE WHEN ? != '' THEN ? ELSE owner_user_id END,
+                        price_multiplier = ?,
+                        turnaround_hours = ?,
+                        postal_code = CASE WHEN ? != '' THEN ? ELSE postal_code END
                     WHERE machine_id = ?
                     """,
                     (
@@ -498,6 +612,10 @@ class SpaceFabDB:
                         supported_mats_json,
                         owner_user_id,
                         owner_user_id,
+                        price_multiplier,
+                        turnaround_hours,
+                        postal_code,
+                        postal_code,
                         machine_id,
                     ),
                 )
@@ -511,8 +629,9 @@ class SpaceFabDB:
                         printer_model, printer_endpoint, printer_api_key,
                         bambu_serial, bambu_access_code, stripe_account_id,
                         accepts_card, royalty_wallet_address, royalty_wallet_ada,
-                        supported_materials_json, owner_user_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        supported_materials_json, owner_user_id,
+                        price_multiplier, turnaround_hours, postal_code, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -536,6 +655,9 @@ class SpaceFabDB:
                         royalty_wallet_ada,
                         supported_mats_json,
                         owner_user_id,
+                        price_multiplier,
+                        turnaround_hours,
+                        postal_code,
                         now,
                     ),
                 )
@@ -556,45 +678,148 @@ class SpaceFabDB:
             )
         return self.get_printer(machine_id)  # type: ignore[return-value]
 
+    def update_printer_pricing(
+        self,
+        machine_id: str,
+        price_multiplier: Any = None,
+        turnaround_hours: Any = None,
+        postal_code: Any = None,
+    ) -> Dict[str, Any]:
+        """Update an operator's competitive bid rate, ship-by turnaround SLA, and postal code."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT price_multiplier, turnaround_hours, postal_code FROM printers WHERE machine_id = ?",
+                (machine_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            new_pm = (
+                clamp_price_multiplier(price_multiplier)
+                if price_multiplier is not None
+                else clamp_price_multiplier(row["price_multiplier"])
+            )
+            new_ta = (
+                clamp_turnaround_hours(turnaround_hours)
+                if turnaround_hours is not None
+                else clamp_turnaround_hours(row["turnaround_hours"])
+            )
+            new_zip = (
+                str(postal_code).strip().upper()[:16]
+                if postal_code is not None
+                else str(row["postal_code"] or "")
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET price_multiplier = ?, turnaround_hours = ?, postal_code = ?
+                WHERE machine_id = ?
+                """,
+                (new_pm, new_ta, new_zip, machine_id),
+            )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
     def filter_eligible_printers(
         self,
         required_materials: List[str],
         min_cap_usd: float = 0.0,
         buyer_region: str = "",
+        buyer_zip: str = "",
+        base_print_usd: Optional[float] = None,
+        shipping_usd: float = 0.0,
+        print_hours: float = 2.0,
+        sort_strategy: str = "best_value",
     ) -> List[Dict[str, Any]]:
-        """Return Active printers supporting ALL required materials and cap, prioritizing local buyer region."""
+        """Rank Active eligible printers by Price/Cost + Delivery Time, enforcing dynamic bond-risk coverage.
+
+        Cheaper bids (price_multiplier < 1.0) and tighter turnaround SLAs (24h) score higher
+        on price and delivery speed, while carrying higher ADA bond slash multipliers so
+        aggressive underbidders must post sufficient ADA bond to back their extra risk.
+        """
         req_set = {str(m).strip().upper() for m in required_materials if str(m).strip()}
-        reg_prefix = str(buyer_region or "").strip().upper().split("-")[0]
+        strat = str(sort_strategy or "best_value").strip().lower()
+        if strat not in ("best_value", "cheapest", "fastest"):
+            strat = "best_value"
+
         eligible: List[Dict[str, Any]] = []
         for p in self.list_printers():
             if p["status"] != "Active":
                 continue
-            if float(p["available_cap_usd"]) < float(min_cap_usd):
-                continue
             p_mats = set(p.get("supported_materials") or ALL_MATERIALS)
             if req_set and not req_set.issubset(p_mats):
                 continue
-            eligible.append(p)
 
-        def _region_rank(printer: Dict[str, Any]) -> int:
-            if not reg_prefix or reg_prefix == "ANY":
-                return 0
-            p_reg = str(printer.get("region_code") or "").strip().upper()
-            p_pref = p_reg.split("-")[0]
-            if p_pref == reg_prefix:
-                return 0
-            # EU and UK are cross-border neighbors if exact region unavailable
-            if {p_pref, reg_prefix} <= {"EU", "UK"}:
-                return 1
-            return 2
+            pm = float(p.get("price_multiplier") or 1.0)
+            ta = int(p.get("turnaround_hours") or 48)
+            slash_mult = float(p.get("slash_multiplier") or compute_slash_multiplier(pm, ta))
 
-        eligible.sort(
-            key=lambda p: (
-                _region_rank(p),
-                -int(p.get("jobs_completed") or 0),
-                -float(p.get("bond_ada") or 0.0),
+            if base_print_usd is not None and float(base_print_usd) > 0:
+                op_print_usd = round(max(1.0, float(base_print_usd) * pm), 2)
+                op_total_usd = round(op_print_usd + BASE_HANDLING_USD + float(shipping_usd or 0.0), 2)
+            else:
+                op_total_usd = round(max(0.0, float(min_cap_usd or 0.0) * pm), 2)
+
+            check_cap = op_total_usd if op_total_usd > 0 else float(min_cap_usd or 0.0)
+            if float(p["available_cap_usd"]) < check_cap:
+                continue
+
+            # Dynamic bond-risk solvency check: cheap underbidders with higher slash_multiplier
+            # must have enough staked ADA bond to cover their elevated slash exposure!
+            bond_usd = float(p.get("bond_ada") or 0.0) * float(self.ada_usd)
+            required_bond_usd = round(check_cap * slash_mult, 2)
+            if check_cap > 0 and bond_usd < required_bond_usd:
+                continue
+
+            q_hrs = float(p.get("active_queue_hours") or 0.0)
+            transit_hrs = estimate_transit_hours(
+                p.get("region_code", "US-EAST"),
+                p.get("postal_code", ""),
+                buyer_region or "US",
+                buyer_zip or "",
             )
-        )
+            est_deliv_hrs = round(q_hrs + float(print_hours or 2.0) + ta + transit_hrs, 1)
+            est_deliv_days = max(1, int(round(est_deliv_hrs / 24.0)))
+            # Composite score: trades $1.75 of price against 1 day of delivery time
+            value_score = round(op_total_usd + (est_deliv_hrs / 24.0) * 1.75, 2)
+
+            enriched = dict(p)
+            enriched["bid_quote"] = {
+                "operator_total_usd": op_total_usd,
+                "price_multiplier": pm,
+                "turnaround_hours": ta,
+                "active_queue_hours": q_hrs,
+                "transit_hours": transit_hrs,
+                "est_delivery_hours": est_deliv_hrs,
+                "est_delivery_days": est_deliv_days,
+                "slash_multiplier": slash_mult,
+                "required_bond_usd": required_bond_usd,
+                "value_score": value_score,
+            }
+            eligible.append(enriched)
+
+        if strat == "cheapest":
+            eligible.sort(
+                key=lambda p: (
+                    p["bid_quote"]["operator_total_usd"],
+                    p["bid_quote"]["est_delivery_hours"],
+                    -float(p.get("bond_ada") or 0.0),
+                )
+            )
+        elif strat == "fastest":
+            eligible.sort(
+                key=lambda p: (
+                    p["bid_quote"]["est_delivery_hours"],
+                    p["bid_quote"]["operator_total_usd"],
+                    -float(p.get("bond_ada") or 0.0),
+                )
+            )
+        else:
+            eligible.sort(
+                key=lambda p: (
+                    p["bid_quote"]["value_score"],
+                    p["bid_quote"]["operator_total_usd"],
+                    p["bid_quote"]["est_delivery_hours"],
+                )
+            )
         return eligible
 
     def topup_royalty_wallet(self, machine_id: str, added_ada: float) -> Dict[str, Any]:
@@ -669,6 +894,11 @@ class SpaceFabDB:
         row_data.setdefault("royalty_splits_json", "[]")
         row_data.setdefault("royalty_tx_chunks_json", "[]")
         row_data.setdefault("buyer_user_id", "")
+        row_data.setdefault("price_multiplier", 1.0)
+        row_data.setdefault("turnaround_hours", 48)
+        row_data.setdefault("slash_multiplier", 2.0)
+        row_data.setdefault("est_delivery_days", 4)
+        row_data.setdefault("released_from", "")
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -685,7 +915,8 @@ class SpaceFabDB:
                     payment_rail, stripe_payment_intent_id,
                     designer_handle, designer_address, designer_pkh,
                     royalty_ada, oracle_fee_ada,
-                    royalty_splits_json, royalty_tx_chunks_json
+                    royalty_splits_json, royalty_tx_chunks_json,
+                    price_multiplier, turnaround_hours, slash_multiplier, est_delivery_days, released_from
                 ) VALUES (
                     :order_id, :model_id, :model_name, :item_type, :parts_json, :material, :color,
                     :layer_height, :infill_pct, :supports, :quantity,
@@ -699,7 +930,8 @@ class SpaceFabDB:
                     :payment_rail, :stripe_payment_intent_id,
                     :designer_handle, :designer_address, :designer_pkh,
                     :royalty_ada, :oracle_fee_ada,
-                    :royalty_splits_json, :royalty_tx_chunks_json
+                    :royalty_splits_json, :royalty_tx_chunks_json,
+                    :price_multiplier, :turnaround_hours, :slash_multiplier, :est_delivery_days, :released_from
                 )
                 """,
                 row_data,
@@ -1742,10 +1974,11 @@ class SpaceFabDB:
                     """,
                     (uid,),
                 ).fetchall()
-            return [
-                self._enrich_printer(r, self._active_unshipped_usd(conn, r["machine_id"]))
-                for r in rows
-            ]
+            out = []
+            for r in rows:
+                usd, hrs = self._active_queue_stats(conn, r["machine_id"])
+                out.append(self._enrich_printer(r, usd, hrs))
+            return out
 
     def list_orders_for_operator(
         self, user_id: str, include_shared_demo: bool = True
@@ -1771,3 +2004,61 @@ class SpaceFabDB:
         if not owner:
             return True
         return owner == (user_id or "").strip()
+
+    # ------------------------------------------------------------------
+    # Uber-Style Open Job Pool (Broadcast -> First Qualified Operator Claims)
+    # ------------------------------------------------------------------
+
+    def list_open_pool_orders(self) -> List[Dict[str, Any]]:
+        """List all open jobs waiting in the Uber-style operator dispatch pool, sorted by payout & urgency."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM orders
+                WHERE fulfillment_status = 'open_for_claim'
+                ORDER BY turnaround_hours ASC, total_usd DESC, created_at ASC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def release_order_to_pool(self, order_id: str, released_by_machine_id: str = "") -> Dict[str, Any]:
+        """Allow an operator who cannot print a queued job to release it cleanly to the Uber Open Pool."""
+        order = self.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline", "refunded_by_operator"):
+            raise ValueError(f"Order {order_id} is already {order['fulfillment_status']} and cannot be released.")
+        prev_mid = released_by_machine_id or str(order.get("machine_id") or "")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE orders
+                SET fulfillment_status = 'open_for_claim',
+                    released_from = ?,
+                    machine_id = 'POOL',
+                    print_job_id = ''
+                WHERE order_id = ?
+                """,
+                (prev_mid, order_id),
+            )
+        return self.get_order(order_id)  # type: ignore[return-value]
+
+    def claim_pool_order_atomic(
+        self,
+        order_id: str,
+        machine_id: str,
+        fields: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Atomically lock an open_for_claim order to the first claiming bonded operator (prevents double-claim)."""
+        params = dict(fields)
+        params["machine_id"] = machine_id
+        params["order_id"] = order_id
+        cols = ", ".join(f"{k} = :{k}" for k in params if k != "order_id")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE orders SET {cols} WHERE order_id = :order_id AND fulfillment_status = 'open_for_claim'",
+                params,
+            )
+            if cur.rowcount != 1:
+                raise ValueError(f"Order {order_id} was already claimed by another operator.")
+        return self.get_order(order_id)  # type: ignore[return-value]

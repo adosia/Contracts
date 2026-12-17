@@ -27,7 +27,7 @@ from .cardano_bond import (
     fetch_bond_utxos,
     hash32,
 )
-from .db import SpaceFabDB
+from .db import SpaceFabDB, compute_slash_multiplier, estimate_transit_hours
 from .printer_bridge import dispatch_print_job, test_printer_connection
 from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
 from .shipping import carrier_tracking_url, get_shipping_price, quote_combined_cart_shipping
@@ -165,6 +165,7 @@ class SpaceFabApp:
         shipping_zip = str(payload.get("shipping_zip") or "").strip()
         buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
         buyer_user_id = str(payload.get("buyer_user_id") or "").strip()
+        sort_strategy = str(payload.get("sort_strategy") or "best_value").strip().lower()
 
         raw_cart = payload.get("cart_items")
         if isinstance(raw_cart, list) and len(raw_cart) > 0:
@@ -177,6 +178,7 @@ class SpaceFabApp:
                 shipping_zip=shipping_zip,
                 buyer_region=buyer_region,
                 buyer_user_id=buyer_user_id,
+                sort_strategy=sort_strategy,
             )
 
         item_type = str(payload.get("item_type") or ("kit" if payload.get("kit_id") else "single")).strip().lower()
@@ -310,6 +312,7 @@ class SpaceFabApp:
             shipping_zip=shipping_zip,
             buyer_region=buyer_region,
             buyer_user_id=buyer_user_id,
+            sort_strategy=sort_strategy,
             designer_handle=designer_handle,
             designer_address=designer_address,
             designer_pkh=designer_pkh,
@@ -432,34 +435,54 @@ class SpaceFabApp:
         shipping_method: str,
         buyer_region: str = "US",
         preferred_machine_id: str = "",
+        buyer_zip: str = "",
+        sort_strategy: str = "best_value",
     ) -> List[Dict[str, Any]]:
         """Partition cart items into the minimum number of bonded operator sub-orders.
 
-        Uses 1 combined box whenever a single regional/material-compatible printer has
-        enough bond cap, and automatically splits large or mixed-material carts across
-        multiple bonded printers so 100-item orders never hit single-node caps.
+        Ranks eligible printers by Price/Cost + Delivery Time (cheaper/faster bids carry
+        higher ADA bond slash risk) and splits large/mixed carts only when necessary.
         """
         if not priced_lines:
             return []
 
         all_mats = sorted({str(x["material"]).upper() for x in priced_lines})
         total_print = round(sum(float(x["line_print_usd"]) for x in priced_lines), 2)
+        total_hours = round(sum(float(x["hours"]) for x in priced_lines), 2)
         ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in priced_lines]
         combined = quote_combined_cart_shipping(ship_lines, shipping_method=shipping_method, print_subtotal_usd=total_print, region=buyer_region)
-        grand_total = round(total_print + BASE_HANDLING_USD + float(combined["selected"]["price_usd"]), 2)
+        ship_usd = float(combined["selected"]["price_usd"])
+        grand_total = round(total_print + BASE_HANDLING_USD + ship_usd, 2)
 
         pref = (preferred_machine_id or "").strip().upper()
+        if pref == "POOL":
+            return [{"printer": {"machine_id": "POOL", "display_name": "Open Maker Pool (Uber Dispatch)", "region_code": buyer_region}, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
         if pref and pref != "AUTO":
             p = self.db.get_printer(pref)
             if p:
                 return [{"printer": p, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
 
-        single_eligible = self.db.filter_eligible_printers(all_mats, min_cap_usd=grand_total, buyer_region=buyer_region)
+        single_eligible = self.db.filter_eligible_printers(
+            all_mats,
+            min_cap_usd=grand_total,
+            buyer_region=buyer_region,
+            buyer_zip=buyer_zip,
+            base_print_usd=total_print,
+            shipping_usd=ship_usd,
+            print_hours=total_hours,
+            sort_strategy=sort_strategy,
+        )
         if single_eligible:
             return [{"printer": single_eligible[0], "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
 
-        # Greedy multi-operator split: assign each line to an active printer with matching material & remaining bond cap
-        pool = self.db.filter_eligible_printers([], min_cap_usd=0.0, buyer_region=buyer_region)
+        # Greedy multi-operator split: assign each line to the best-priced/fastest compatible printer
+        pool = self.db.filter_eligible_printers(
+            [],
+            min_cap_usd=0.0,
+            buyer_region=buyer_region,
+            buyer_zip=buyer_zip,
+            sort_strategy=sort_strategy,
+        )
         remaining_cap: Dict[str, float] = {p["machine_id"]: float(p["available_cap_usd"]) for p in pool}
         buckets: Dict[str, Dict[str, Any]] = {}
         bucket_order: List[str] = []
@@ -507,10 +530,12 @@ class SpaceFabApp:
         return groups
 
     def quote_cart(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Compute exact backend combined-box shipping, regional routing, multi-operator split & Cardano royalty chunks."""
+        """Compute exact backend combined-box shipping, price+delivery routing, multi-operator split & Cardano royalty chunks."""
         raw_cart = payload.get("cart_items") or []
         shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
         buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
+        buyer_zip = str(payload.get("shipping_zip") or "").strip()
+        sort_strategy = str(payload.get("sort_strategy") or "best_value").strip().lower()
         if not isinstance(raw_cart, list) or not raw_cart:
             return {
                 "items": [],
@@ -521,7 +546,7 @@ class SpaceFabApp:
                 "royalty_ada": 0.0,
                 "combined_shipping": None,
                 "dual_rail": compute_dual_rail_pricing(0.50),
-                "eligible_printers": self.db.filter_eligible_printers([], min_cap_usd=0.0, buyer_region=buyer_region),
+                "eligible_printers": self.db.filter_eligible_printers([], min_cap_usd=0.0, buyer_region=buyer_region, buyer_zip=buyer_zip, sort_strategy=sort_strategy),
                 "shipment_count": 0,
                 "royalty_plan": build_cardano_royalty_plan([]),
             }
@@ -555,25 +580,46 @@ class SpaceFabApp:
         ship_usd = float(combined["selected"]["price_usd"])
         grand_total = round(total_print_usd + BASE_HANDLING_USD + ship_usd, 2)
         cart_materials = sorted({str(line["material"]).upper() for line in priced_lines})
-        eligible = self.db.filter_eligible_printers(cart_materials, min_cap_usd=grand_total, buyer_region=buyer_region)
+        eligible = self.db.filter_eligible_printers(
+            cart_materials,
+            min_cap_usd=grand_total,
+            buyer_region=buyer_region,
+            buyer_zip=buyer_zip,
+            base_print_usd=total_print_usd,
+            shipping_usd=ship_usd,
+            print_hours=total_hours,
+            sort_strategy=sort_strategy,
+        )
 
         shipment_plan: List[Dict[str, Any]] = []
         try:
-            groups = self._plan_cart_shipments(priced_lines, shipping_method=shipping_method, buyer_region=buyer_region)
+            groups = self._plan_cart_shipments(
+                priced_lines,
+                shipping_method=shipping_method,
+                buyer_region=buyer_region,
+                buyer_zip=buyer_zip,
+                sort_strategy=sort_strategy,
+            )
             if len(groups) > 1:
                 ship_usd = round(sum(float(g["combined_shipping"]["selected"]["price_usd"]) for g in groups), 2)
                 handling_total = round(BASE_HANDLING_USD * len(groups), 2)
                 grand_total = round(total_print_usd + handling_total + ship_usd, 2)
             else:
                 handling_total = BASE_HANDLING_USD
+                if eligible and eligible[0].get("bid_quote"):
+                    grand_total = float(eligible[0]["bid_quote"]["operator_total_usd"])
             for g in groups:
+                bq = g["printer"].get("bid_quote") or {}
                 shipment_plan.append(
                     {
                         "machine_id": g["printer"]["machine_id"],
                         "display_name": g["printer"]["display_name"],
                         "region_code": g["printer"]["region_code"],
                         "item_count": len(g["lines"]),
-                        "total_usd": g["total_usd"],
+                        "total_usd": float(bq.get("operator_total_usd") or g["total_usd"]),
+                        "est_delivery_days": int(bq.get("est_delivery_days") or 4),
+                        "price_multiplier": float(bq.get("price_multiplier") or g["printer"].get("price_multiplier") or 1.0),
+                        "slash_multiplier": float(bq.get("slash_multiplier") or g["printer"].get("slash_multiplier") or 2.0),
                     }
                 )
         except ValueError:
@@ -610,6 +656,7 @@ class SpaceFabApp:
         shipping_zip: str,
         buyer_region: str = "US",
         buyer_user_id: str = "",
+        sort_strategy: str = "best_value",
     ) -> Dict[str, Any]:
         """Create unified or auto-split multi-operator cart orders with aggregated chunked designer royalties."""
         priced_lines = self._price_cart_lines(cart_items, shipping_method=shipping_method, buyer_region=buyer_region)
@@ -618,6 +665,8 @@ class SpaceFabApp:
             shipping_method=shipping_method,
             buyer_region=buyer_region,
             preferred_machine_id=machine_id,
+            buyer_zip=shipping_zip,
+            sort_strategy=sort_strategy,
         )
 
         created_responses: List[Dict[str, Any]] = []
@@ -678,6 +727,7 @@ class SpaceFabApp:
                 shipping_zip=shipping_zip,
                 buyer_region=buyer_region,
                 buyer_user_id=buyer_user_id,
+                sort_strategy=sort_strategy,
                 designer_handle=str(top_designer["designer_handle"]),
                 designer_address=str(top_designer["designer_address"]),
                 designer_pkh=str(top_designer["designer_pkh"]),
@@ -717,6 +767,7 @@ class SpaceFabApp:
         shipping_zip: str,
         buyer_region: str = "US",
         buyer_user_id: str = "",
+        sort_strategy: str = "best_value",
         designer_handle: str = DEFAULT_RA_DESIGNER_HANDLE,
         designer_address: str = DEFAULT_RA_DESIGNER_ADDR,
         designer_pkh: str = DEFAULT_RA_DESIGNER_PKH,
@@ -726,11 +777,89 @@ class SpaceFabApp:
     ) -> Dict[str, Any]:
         req_mats = sorted({str(m).strip().upper() for m in (required_materials or [material]) if str(m).strip()})
         requested_mid = (machine_id or "").strip()
+        base_print_usd = round(max(1.0, float(total_usd) - float(shipping_usd) - BASE_HANDLING_USD), 2)
+        now = int(time.time())
+        order_id = f"ADO-{uuid.uuid4().hex[:8].upper()}"
+        trade_no = f"FAB-{order_id}"
+        rplan = royalty_plan or build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+                    "designer_handle": designer_handle,
+                    "designer_address": designer_address,
+                    "royalty_ada": royalty_ada,
+                    "units": quantity,
+                }
+            ]
+        )
+
+        # Uber-style Open Maker Pool Broadcast: no fiat collected until a qualified bonded operator claims the job!
+        if requested_mid.upper() == "POOL":
+            order_record = {
+                "order_id": order_id,
+                "model_id": item_id,
+                "model_name": item_name,
+                "item_type": item_type,
+                "parts_json": json.dumps(parts_list),
+                "material": material,
+                "color": color,
+                "layer_height": layer_height,
+                "infill_pct": infill_pct,
+                "supports": 1 if supports else 0,
+                "quantity": quantity,
+                "total_usd": round(float(total_usd), 2),
+                "shipping_method": shipping_method,
+                "shipping_usd": shipping_usd,
+                "filament_grams": filament_grams,
+                "print_hours": print_hours,
+                "machine_id": "POOL",
+                "buyer_name": buyer_name,
+                "shipping_address": shipping_address,
+                "shipping_zip": shipping_zip,
+                "buyer_region": buyer_region,
+                "buyer_user_id": buyer_user_id,
+                "trade_no": trade_no,
+                "invoice_ref": "",
+                "bolt11": "",
+                "provider_invoice_id": "",
+                "quote_expiration": "",
+                "quote_expires_at": now + 1800,
+                "sandbox": 1,
+                "payment_status": "awaiting_operator",
+                "fulfillment_status": "open_for_claim",
+                "ship_deadline_at": now + 48 * 3600,
+                "created_at": now,
+                "payment_rail": "riverark",
+                "stripe_payment_intent_id": "",
+                "designer_handle": designer_handle,
+                "designer_address": designer_address,
+                "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+                "royalty_ada": round(max(0.0, float(rplan["total_royalty_ada"])), 2),
+                "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
+                "royalty_splits_json": json.dumps(rplan["splits"]),
+                "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
+                "price_multiplier": 1.0,
+                "turnaround_hours": 48,
+                "slash_multiplier": compute_slash_multiplier(1.0, 48),
+                "est_delivery_days": 4,
+                "released_from": "",
+            }
+            created = self.db.create_order(order_record)
+            out = self._format_order_response(created)
+            out["royalty_plan"] = rplan
+            out["awaiting_operator_claim"] = True
+            return out
+
         if not requested_mid or requested_mid.lower() == "auto":
             eligible = self.db.filter_eligible_printers(
                 req_mats,
                 min_cap_usd=total_usd,
                 buyer_region=buyer_region,
+                buyer_zip=shipping_zip,
+                base_print_usd=base_print_usd,
+                shipping_usd=shipping_usd,
+                print_hours=print_hours,
+                sort_strategy=sort_strategy,
             )
             if not eligible:
                 raise ValueError(
@@ -754,37 +883,50 @@ class SpaceFabApp:
                 f"Printer {machine_id} only supports {', '.join(printer.get('supported_materials') or [])} "
                 f"and cannot print {', '.join(missing_mats)}. Choose a compatible printer or use Auto-Match."
             )
-        if total_usd > printer["available_cap_usd"]:
+
+        pm = float(printer.get("price_multiplier") or 1.0)
+        ta_hours = int(printer.get("turnaround_hours") or 48)
+        slash_mult = float(printer.get("slash_multiplier") or compute_slash_multiplier(pm, ta_hours))
+        adjusted_total = round(max(1.0, base_print_usd * pm) + BASE_HANDLING_USD + float(shipping_usd), 2)
+
+        if adjusted_total > printer["available_cap_usd"]:
             raise ValueError(
-                f"Order total (${total_usd:.2f}) exceeds {machine_id}'s available ADA-bonded cap "
+                f"Order total (${adjusted_total:.2f}) exceeds {machine_id}'s available ADA-bonded cap "
                 f"(${printer['available_cap_usd']:.2f}). Choose a higher-bonded printer or top up bond."
             )
+        bond_usd = float(printer.get("bond_ada") or 0.0) * float(self.ada_usd)
+        required_bond_usd = round(adjusted_total * slash_mult, 2)
+        if bond_usd < required_bond_usd:
+            raise ValueError(
+                f"{machine_id}'s bid rate ({pm:.2f}x / {ta_hours}h SLA -> {slash_mult:.2f}x slash risk) "
+                f"requires ${required_bond_usd:.2f} in ADA bond, but only ${bond_usd:.2f} is bonded."
+            )
 
-        order_id = f"ADO-{uuid.uuid4().hex[:8].upper()}"
-        trade_no = f"FAB-{order_id}"
+        transit_hrs = estimate_transit_hours(
+            printer.get("region_code", "US-EAST"),
+            printer.get("postal_code", ""),
+            buyer_region or "US",
+            shipping_zip or "",
+        )
+        est_deliv_hrs = float(printer.get("active_queue_hours") or 0.0) + float(print_hours or 2.0) + ta_hours + transit_hrs
+        est_delivery_days = max(1, int(round(est_deliv_hrs / 24.0)))
+
+        # Keep invoice line item synchronized with the matched operator's competitive bid price
+        final_invoice_items = list(invoice_items)
+        if final_invoice_items:
+            final_invoice_items = [dict(final_invoice_items[0], amount=adjusted_total)]
+
         client, is_sandbox = self._riverark_for_printer(printer)
 
         inv_resp = client.create_invoice(
             machine_id=machine_id,
             trade_no=trade_no,
-            items=invoice_items,
+            items=final_invoice_items,
             currency="USD",
         )
         inv_data = inv_resp.get("data", inv_resp)
         meta = inv_data.get("metadata") or {}
         exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
-        now = int(time.time())
-        rplan = royalty_plan or build_cardano_royalty_plan(
-            [
-                {
-                    "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
-                    "designer_handle": designer_handle,
-                    "designer_address": designer_address,
-                    "royalty_ada": royalty_ada,
-                    "units": quantity,
-                }
-            ]
-        )
 
         order_record = {
             "order_id": order_id,
@@ -798,7 +940,7 @@ class SpaceFabApp:
             "infill_pct": infill_pct,
             "supports": 1 if supports else 0,
             "quantity": quantity,
-            "total_usd": total_usd,
+            "total_usd": adjusted_total,
             "shipping_method": shipping_method,
             "shipping_usd": shipping_usd,
             "filament_grams": filament_grams,
@@ -818,7 +960,7 @@ class SpaceFabApp:
             "sandbox": 1 if is_sandbox else 0,
             "payment_status": "pending",
             "fulfillment_status": "awaiting_payment",
-            "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
+            "ship_deadline_at": now + ta_hours * 3600,
             "created_at": now,
             "payment_rail": "riverark",
             "stripe_payment_intent_id": "",
@@ -829,6 +971,11 @@ class SpaceFabApp:
             "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
             "royalty_splits_json": json.dumps(rplan["splits"]),
             "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
+            "price_multiplier": pm,
+            "turnaround_hours": ta_hours,
+            "slash_multiplier": slash_mult,
+            "est_delivery_days": est_delivery_days,
+            "released_from": "",
         }
         created = self.db.create_order(order_record)
         out = self._format_order_response(created)
@@ -893,6 +1040,10 @@ class SpaceFabApp:
             raise KeyError(f"Order not found: {order_id}")
         if order["payment_status"] == "paid":
             return self._format_order_response(order)
+        if order["payment_status"] == "awaiting_operator" or order["fulfillment_status"] == "open_for_claim":
+            resp = self._format_order_response(order)
+            resp["awaiting_operator_claim"] = True
+            return resp
 
         printer = self.db.get_printer(order["machine_id"], include_secrets=True)
         if not printer:
@@ -1227,8 +1378,9 @@ class SpaceFabApp:
         if not printer:
             raise KeyError("Printer not found.")
 
-        # Slash penalty = 2x order value in ADA (sent to Cardano Treasury / burn, zero MTLs)
-        slash_ada = max(25.0, round((order["total_usd"] * 2.0) / self.ada_usd, 2))
+        # Dynamic bond-risk slash: cheaper/faster bids carry higher slash_multiplier (2.0x to 3.45x)
+        slash_mult = max(2.0, float(order.get("slash_multiplier") or 2.0))
+        slash_ada = max(25.0, round((order["total_usd"] * slash_mult) / self.ada_usd, 2))
         slash_lovelace = int(round(slash_ada * LOVELACE_PER_ADA))
         next_nonce = int(printer["attestation_nonce"]) + 1
         order_hash = hash32(f"{order_id}|MISSED_DEADLINE|{order['invoice_ref']}")
@@ -1238,11 +1390,133 @@ class SpaceFabApp:
             slash_lovelace=slash_lovelace,
             order_hash=order_hash,
         )
-        return self.db.apply_slash_attestation(
+        res = self.db.apply_slash_attestation(
             machine_id=order["machine_id"],
             order_id=order_id,
             attestation=attestation,
         )
+        res["slash_multiplier"] = slash_mult
+        return res
+
+    def claim_pool_order(self, order_id: str, machine_id: str) -> Dict[str, Any]:
+        """Uber-style dispatch claim: first qualified bonded operator claims an open_for_claim order."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["fulfillment_status"] != "open_for_claim":
+            raise ValueError(f"Order {order_id} is not open for claim (status: {order['fulfillment_status']}).")
+
+        mid = str(machine_id or "").strip().upper()
+        printer = self.db.get_printer(mid, include_secrets=True)
+        if not printer:
+            raise KeyError(f"Printer not found: {mid}")
+        if printer["status"] != "Active":
+            raise ValueError(f"Printer {mid} is {printer['status']} and cannot claim open jobs.")
+
+        order_mat = str(order.get("material") or "PETG").upper()
+        if order_mat not in set(printer.get("supported_materials") or []):
+            raise ValueError(f"Printer {mid} does not support {order_mat}.")
+
+        pm = float(printer.get("price_multiplier") or 1.0)
+        ta_hours = int(printer.get("turnaround_hours") or 48)
+        slash_mult = float(printer.get("slash_multiplier") or compute_slash_multiplier(pm, ta_hours))
+        already_paid = order["payment_status"] == "paid"
+
+        if already_paid:
+            final_total = round(float(order["total_usd"]), 2)
+        else:
+            base_print = round(
+                max(1.0, float(order["total_usd"]) - float(order.get("shipping_usd") or 0.0) - BASE_HANDLING_USD),
+                2,
+            )
+            final_total = round(
+                max(1.0, base_print * pm) + BASE_HANDLING_USD + float(order.get("shipping_usd") or 0.0),
+                2,
+            )
+
+        if final_total > float(printer["available_cap_usd"]):
+            raise ValueError(
+                f"Order total (${final_total:.2f}) exceeds {mid}'s available ADA-bonded cap "
+                f"(${printer['available_cap_usd']:.2f})."
+            )
+        bond_usd = float(printer.get("bond_ada") or 0.0) * float(self.ada_usd)
+        required_bond_usd = round(final_total * slash_mult, 2)
+        if bond_usd < required_bond_usd:
+            raise ValueError(
+                f"{mid}'s rate ({pm:.2f}x / {ta_hours}h SLA -> {slash_mult:.2f}x slash risk) "
+                f"requires ${required_bond_usd:.2f} in ADA bond, but only ${bond_usd:.2f} is bonded."
+            )
+
+        transit_hrs = estimate_transit_hours(
+            printer.get("region_code", "US-EAST"),
+            printer.get("postal_code", ""),
+            order.get("buyer_region", "US"),
+            order.get("shipping_zip", ""),
+        )
+        est_deliv_hrs = float(printer.get("active_queue_hours") or 0.0) + float(order.get("print_hours") or 2.0) + ta_hours + transit_hrs
+        est_delivery_days = max(1, int(round(est_deliv_hrs / 24.0)))
+        now = int(time.time())
+
+        if already_paid:
+            updates = {
+                "fulfillment_status": "queued",
+                "ship_deadline_at": now + ta_hours * 3600,
+                "price_multiplier": pm,
+                "turnaround_hours": ta_hours,
+                "slash_multiplier": slash_mult,
+                "est_delivery_days": est_delivery_days,
+            }
+            claimed = self.db.claim_pool_order_atomic(order_id, mid, updates)
+            if printer.get("printer_driver") in ("sim", "manual"):
+                claimed = self.dispatch_order(order_id)["order"]
+            resp = self._format_order_response(claimed)
+            resp["claimed_by"] = mid
+            return resp
+
+        # Unpaid broadcast order: generate direct riverArk invoice for the claiming operator (zero MTL!)
+        client, is_sandbox = self._riverark_for_printer(printer)
+        trade_no = f"FAB-{order_id}-C1"
+        inv_resp = client.create_invoice(
+            machine_id=mid,
+            trade_no=trade_no,
+            items=[
+                {
+                    "description": f"Adosia 3D Print: {order['model_name']} ({order['material']} x{order['quantity']})",
+                    "amount": final_total,
+                }
+            ],
+            currency="USD",
+        )
+        inv_data = inv_resp.get("data", inv_resp)
+        meta = inv_data.get("metadata") or {}
+        exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
+
+        updates = {
+            "total_usd": final_total,
+            "trade_no": trade_no,
+            "invoice_ref": str(inv_data.get("reference") or ""),
+            "bolt11": str(meta.get("bolt11_invoice") or ""),
+            "provider_invoice_id": str(inv_data.get("provider_invoice_id") or ""),
+            "quote_expiration": str(meta.get("quote_expiration") or ""),
+            "quote_expires_at": now + exp_sec,
+            "sandbox": 1 if is_sandbox else 0,
+            "payment_status": "pending",
+            "fulfillment_status": "awaiting_payment",
+            "ship_deadline_at": now + ta_hours * 3600,
+            "price_multiplier": pm,
+            "turnaround_hours": ta_hours,
+            "slash_multiplier": slash_mult,
+            "est_delivery_days": est_delivery_days,
+        }
+        claimed = self.db.claim_pool_order_atomic(order_id, mid, updates)
+        resp = self._format_order_response(claimed)
+        resp["claimed_by"] = mid
+        return resp
+
+    def release_order_to_pool(self, order_id: str) -> Dict[str, Any]:
+        """Release an unshipped queued order back to the Uber Open Maker Pool."""
+        order = self.db.release_order_to_pool(order_id)
+        return {"order": order, "pool_status": "open_for_claim"}
 
     def rescue_order_to_backup(
         self, order_id: str, backup_machine_id: str = ""
@@ -1279,8 +1553,9 @@ class SpaceFabApp:
         if not backup:
             raise ValueError("No distinct Active backup ADA-bonded printer available for rescue.")
 
-        bounty_ada = max(15.0, round((order["total_usd"] * 1.2) / self.ada_usd, 2))
-        treasury_ada = max(10.0, round((order["total_usd"] * 0.8) / self.ada_usd, 2))
+        slash_mult = max(2.0, float(order.get("slash_multiplier") or 2.0))
+        bounty_ada = max(15.0, round((order["total_usd"] * slash_mult * 0.60) / self.ada_usd, 2))
+        treasury_ada = max(10.0, round((order["total_usd"] * slash_mult * 0.40) / self.ada_usd, 2))
         bounty_lovelace = int(round(bounty_ada * LOVELACE_PER_ADA))
         treasury_lovelace = int(round(treasury_ada * LOVELACE_PER_ADA))
 
@@ -1784,6 +2059,11 @@ def make_handler(app: SpaceFabApp):
                     )
                     return
 
+                if path == "/api/orders/pool":
+                    pool_orders = app.db.list_open_pool_orders()
+                    self._send_json(200, {"orders": pool_orders, "count": len(pool_orders)})
+                    return
+
                 if path == "/api/orders":
                     mid = (qs.get("machine_id") or [None])[0]
                     scope = (qs.get("scope") or ["all"])[0].strip().lower()
@@ -2228,6 +2508,40 @@ def make_handler(app: SpaceFabApp):
                         body.get("supported_materials"),
                     )
                     self._send_json(200, {"printer": printer})
+                    return
+
+                m_price = re.match(r"^/api/printers/([^/]+)/pricing$", path)
+                if m_price:
+                    if not self._require_operator(target_machine_id=m_price.group(1)):
+                        return
+                    body = self._read_json()
+                    printer = app.db.update_printer_pricing(
+                        m_price.group(1),
+                        price_multiplier=body.get("price_multiplier"),
+                        turnaround_hours=body.get("turnaround_hours"),
+                        postal_code=body.get("postal_code"),
+                    )
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_claim = re.match(r"^/api/orders/([^/]+)/claim$", path)
+                if m_claim:
+                    body = self._read_json()
+                    target_mid = str(body.get("machine_id") or "").strip().upper()
+                    if not target_mid:
+                        raise ValueError("machine_id is required to claim a job.")
+                    if not self._require_operator(target_machine_id=target_mid):
+                        return
+                    res = app.claim_pool_order(m_claim.group(1), target_mid)
+                    self._send_json(200, res)
+                    return
+
+                m_rel = re.match(r"^/api/orders/([^/]+)/release$", path)
+                if m_rel:
+                    if not self._require_operator(order_id=m_rel.group(1)):
+                        return
+                    res = app.release_order_to_pool(m_rel.group(1))
+                    self._send_json(200, res)
                     return
 
                 m_cd = re.match(r"^/api/printers/([^/]+)/cooldown$", path)

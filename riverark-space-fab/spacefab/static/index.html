@@ -684,14 +684,27 @@
       </div>
 
       <div class="ops-grid">
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Print Fulfillment &amp; Carrier Shipping</h2>
-              <p>Paid orders (Visa/Apple Pay or riverArk USD) dispatch straight to your Bambu / OctoPrint hardware. Confirming shipment signs an atomic Plutus V3 <code>RecordShipmentWithRoyalty</code> proof.</p>
+        <div style="display:flex;flex-direction:column;gap:20px">
+          <div id="openPoolPanel" class="panel pool-panel">
+            <div class="panel-head">
+              <div>
+                <h2>Open Job Pool (Uber Dispatch) <span id="openPoolCountBadge" class="badge orange">0 Open</span></h2>
+                <p>Unclaimed print jobs sorted by urgency &amp; payout. First eligible bonded operator to click <strong>Accept &amp; Claim</strong> locks the job to their printer &amp; ADA bond.</p>
+              </div>
+              <button id="btnRefreshPool" class="btn btn-secondary btn-sm" type="button">Refresh Pool</button>
             </div>
+            <div id="openPoolList"></div>
           </div>
-          <div id="ordersList"></div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Print Fulfillment &amp; Carrier Shipping</h2>
+                <p>Paid orders (Visa/Apple Pay or riverArk USD) dispatch straight to your Bambu / OctoPrint hardware. Confirming shipment signs an atomic Plutus V3 <code>RecordShipmentWithRoyalty</code> proof.</p>
+              </div>
+            </div>
+            <div id="ordersList"></div>
+          </div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:20px">
@@ -847,6 +860,28 @@
               <div>
                 <label class="f-lbl">ADA Bond (min 200 ADA)</label>
                 <input name="bond_ada" type="number" min="200" step="50" value="500" required />
+              </div>
+              <div>
+                <label class="f-lbl">Postal / ZIP Code (for delivery ETA)</label>
+                <input name="postal_code" type="text" placeholder="e.g. 33101, 10115, SW1A" />
+              </div>
+              <div>
+                <label class="f-lbl">Competitive Bid Rate (cheaper = higher rank + bond risk)</label>
+                <select name="price_multiplier">
+                  <option value="0.80">0.80x (-20% Aggressive - 2.8x+ Bond Risk)</option>
+                  <option value="0.90">0.90x (-10% Competitive - 2.4x+ Bond Risk)</option>
+                  <option value="1.00" selected>1.00x (Standard Rate - 2.0x+ Bond Risk)</option>
+                  <option value="1.10">1.10x (+10% Premium Shop)</option>
+                  <option value="1.25">1.25x (+25% High-Margin Shop)</option>
+                </select>
+              </div>
+              <div class="field-full">
+                <label class="f-lbl">Promised Ship-By Turnaround SLA (enforced on-chain)</label>
+                <select name="turnaround_hours">
+                  <option value="24">24 Hours Express (+0.25x SLA Bond Stake)</option>
+                  <option value="48" selected>48 Hours Standard (+0.10x SLA Bond Stake)</option>
+                  <option value="72">72 Hours Relaxed (Base Bond Stake)</option>
+                </select>
               </div>
               <div class="field-full">
                 <label class="f-lbl">riverArk API Key (optional - blank = Sandbox mode)</label>
@@ -1082,6 +1117,14 @@
             <span id="pdpPrinterSummary" class="co-adv-val">Auto-Match Local Maker</span>
           </summary>
           <div class="co-adv-body">
+            <div class="co-sort-row">
+              <span class="co-sort-lbl">Match priority:</span>
+              <div class="co-sort-seg" id="coSortSeg">
+                <button class="co-sort-btn active" data-sort="best_value" type="button">Best Value</button>
+                <button class="co-sort-btn" data-sort="cheapest" type="button">Lowest Price</button>
+                <button class="co-sort-btn" data-sort="fastest" type="button">Fastest Delivery</button>
+              </div>
+            </div>
             <div id="printerSelector"></div>
           </div>
         </details>
@@ -1089,6 +1132,18 @@
         <div class="pay-actions" style="margin-top:14px">
           <button id="btnProceedToPay" class="btn btn-cta" type="button">Continue to Payment</button>
           <button id="btnCancelShipping" class="btn pay-ln btn-sm" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <!-- STEP 1.5 (UBER BROADCAST MODE): WAITING FOR AN OPERATOR TO CLAIM JOB -->
+      <div id="checkoutPoolWaitView" class="receipt-view" style="display:none">
+        <div class="pool-wait-pulse"></div>
+        <h3 style="margin:10px 0 4px;font-size:1.18rem;color:#09090b">Broadcasting to Nearby Makers...</h3>
+        <div id="poolWaitMeta" style="font-size:0.82rem;color:#52525b;margin-bottom:14px;line-height:1.45">
+          Your order is live in the Open Job Pool. As soon as an eligible bonded maker accepts it, payment opens automatically.
+        </div>
+        <div class="pay-actions" style="margin-top:10px">
+          <button id="btnPoolCancelWait" class="btn pay-ln btn-sm" type="button">Close (Order stays open in pool)</button>
         </div>
       </div>
 

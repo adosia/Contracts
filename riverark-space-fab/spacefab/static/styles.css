@@ -4126,6 +4126,131 @@ details.co-adv-drawer {
   background: #fff7ed;
 }
 
+/* ==========================================================================
+   PRICE + DELIVERY ROUTING CONTROLS & UBER-STYLE OPEN JOB POOL
+   ========================================================================== */
+
+.co-sort-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.co-sort-lbl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #52525b;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.co-sort-seg {
+  display: inline-flex;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+.co-sort-btn {
+  border: none;
+  background: transparent;
+  color: #52525b;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 680;
+  padding: 5px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.co-sort-btn.active {
+  background: #09090b;
+  color: #ffffff;
+}
+
+.pool-wait-pulse {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  margin: 4px auto 6px;
+  background: radial-gradient(circle, #f97316 35%, rgba(249, 115, 22, 0.2) 70%);
+  box-shadow: 0 0 0 8px rgba(249, 115, 22, 0.14);
+  animation: poolPulse 1.5s ease-in-out infinite;
+}
+@keyframes poolPulse {
+  0%, 100% { transform: scale(0.95); opacity: 0.85; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+.pool-panel {
+  border-color: rgba(249, 115, 22, 0.35);
+  background: linear-gradient(180deg, rgba(249, 115, 22, 0.06), rgba(16, 19, 28, 0.92));
+}
+.pool-job-card {
+  background: rgba(7, 8, 12, 0.85);
+  border: 1px solid rgba(249, 115, 22, 0.32);
+  border-radius: 13px;
+  padding: 13px 15px;
+  margin-bottom: 10px;
+}
+.pool-job-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pool-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pool-job-actions select {
+  flex: 1 1 180px;
+  max-width: 280px;
+  font-size: 0.78rem;
+  padding: 6px 10px;
+}
+
+.fleet-bid-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(249, 115, 22, 0.06);
+  border: 1px solid rgba(249, 115, 22, 0.22);
+}
+.fleet-bid-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #fed7aa;
+}
+.fleet-bid-controls {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 0.8fr auto;
+  gap: 7px;
+  align-items: center;
+}
+@media (max-width: 720px) {
+  .fleet-bid-controls { grid-template-columns: 1fr 1fr; }
+}
+.fleet-bid-controls select,
+.fleet-bid-controls input {
+  font-size: 0.76rem;
+  padding: 6px 8px;
+}
+
 
 
 

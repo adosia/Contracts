@@ -1445,5 +1445,164 @@ class TestUnifiedAuthAndMultiTenantIsolation(unittest.TestCase):
         self.assertIn("Max-Age=0", sc_clear)
 
 
+class TestCompetitiveBiddingAndUberJobPool(unittest.TestCase):
+    """Verify Price + Delivery Time sorting, elevated bond-slash risk on cheap/fast bids, and Uber-style Open Job Pool."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.server = run_server(
+            host="127.0.0.1",
+            port=0,
+            data_dir=root / "data",
+            models_dir=root / "models",
+        )
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def _req(self, method: str, path: str, body=None):
+        data = None
+        hdrs = {}
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        req = urlrequest.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urlrequest.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urlerror.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_price_delivery_ranking_elevated_bond_slash_and_uber_pool(self) -> None:
+        # 1. Register an aggressive cheap+fast node (0.75x rate, 24h SLA -> 3.25x bond slash risk!)
+        code, cheap_node = self._req(
+            "POST",
+            "/api/printers",
+            body={
+                "machine_id": "CHEAP-FAST-01",
+                "display_name": "Tampa Speed Farm",
+                "region_code": "US-EAST",
+                "postal_code": "33602",
+                "bond_ada": 1500,
+                "price_multiplier": 0.75,
+                "turnaround_hours": 24,
+                "supported_materials": ["PLA", "PETG", "ABS", "ASA", "TPU"],
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(cheap_node["printer"]["price_multiplier"], 0.75)
+        self.assertEqual(cheap_node["printer"]["turnaround_hours"], 24)
+        self.assertEqual(cheap_node["printer"]["slash_multiplier"], 3.25)
+
+        # 2. Auto-Match sorted by cheapest/best_value selects CHEAP-FAST-01 over standard nodes
+        code, cheap_ord = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "machine_id": "auto",
+                "sort_strategy": "cheapest",
+                "buyer_region": "US",
+                "shipping_zip": "33605",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertEqual(cheap_ord["order"]["machine_id"], "CHEAP-FAST-01")
+        self.assertEqual(cheap_ord["order"]["slash_multiplier"], 3.25)
+        self.assertEqual(cheap_ord["order"]["turnaround_hours"], 24)
+
+        # Compare price vs a standard 1.00x node (ADOSIA-PRINTER-02)
+        code, std_ord = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "machine_id": "ADOSIA-PRINTER-02",
+                "buyer_region": "US",
+                "shipping_zip": "33605",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertLess(cheap_ord["order"]["total_usd"], std_ord["order"]["total_usd"])
+        self.assertGreater(cheap_ord["order"]["slash_multiplier"], std_ord["order"]["slash_multiplier"])
+
+        # 3. Missing deadline on CHEAP-FAST-01 triggers the elevated 3.25x ADA bond slash!
+        self._req("POST", f"/api/orders/{cheap_ord['order']['order_id']}/simulate-pay")
+        code, slashed = self._req("POST", f"/api/orders/{cheap_ord['order']['order_id']}/slash")
+        self.assertEqual(code, 200)
+        self.assertEqual(slashed["slash_multiplier"], 3.25)
+        expected_min_slash = round((cheap_ord["order"]["total_usd"] * 3.25) / self.server.app.ada_usd, 1)
+        self.assertGreaterEqual(slashed["slashed_ada"], expected_min_slash - 1.0)
+
+        # 4. Update pricing live via POST /api/printers/{id}/pricing
+        code, upd = self._req(
+            "POST",
+            "/api/printers/ADOSIA-PRINTER-02/pricing",
+            body={"price_multiplier": 0.85, "turnaround_hours": 24, "postal_code": "78701"},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(upd["printer"]["price_multiplier"], 0.85)
+        self.assertEqual(upd["printer"]["slash_multiplier"], 2.85)
+
+        # 5. Uber-style Open Maker Pool: Broadcast -> Pool list -> Atomic Claim -> Double-Claim Blocked -> Pay -> Release -> Re-Claim
+        code, pool_ord = self._req(
+            "POST",
+            "/api/orders",
+            body={
+                "item_type": "kit",
+                "kit_id": "waterproof-edc-survival-capsule",
+                "material": "PETG",
+                "machine_id": "POOL",
+                "buyer_region": "US",
+                "shipping_zip": "78702",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertTrue(pool_ord.get("awaiting_operator_claim"))
+        self.assertEqual(pool_ord["order"]["fulfillment_status"], "open_for_claim")
+        self.assertEqual(pool_ord["order"]["payment_status"], "awaiting_operator")
+        p_oid = pool_ord["order"]["order_id"]
+
+        code, pool_list = self._req("GET", "/api/orders/pool")
+        self.assertEqual(code, 200)
+        self.assertIn(p_oid, [o["order_id"] for o in pool_list["orders"]])
+
+        # Operator claims job -> locks to ADOSIA-PRINTER-02 & creates direct payment invoice
+        code, claimed = self._req("POST", f"/api/orders/{p_oid}/claim", body={"machine_id": "ADOSIA-PRINTER-02"})
+        self.assertEqual(code, 200)
+        self.assertEqual(claimed["order"]["machine_id"], "ADOSIA-PRINTER-02")
+        self.assertEqual(claimed["order"]["payment_status"], "pending")
+        self.assertTrue(claimed["payment"]["bolt11"])
+
+        # Second operator racing to claim same job gets blocked cleanly (400)
+        code, double_claim = self._req("POST", f"/api/orders/{p_oid}/claim", body={"machine_id": "ADOSIA-PRINTER-01"})
+        self.assertEqual(code, 400)
+
+        # Buyer pays via Visa/Card -> Operator A releases queued job to Uber Pool -> Operator B claims it!
+        code, paid = self._req("POST", f"/api/orders/{p_oid}/pay-card", body={"card_method": "visa"})
+        self.assertEqual(code, 200)
+        self.assertEqual(paid["order"]["payment_status"], "paid")
+
+        code, released = self._req("POST", f"/api/orders/{p_oid}/release")
+        self.assertEqual(code, 200)
+        self.assertEqual(released["order"]["fulfillment_status"], "open_for_claim")
+        self.assertEqual(released["order"]["released_from"], "ADOSIA-PRINTER-02")
+
+        code, reclaimed = self._req("POST", f"/api/orders/{p_oid}/claim", body={"machine_id": "ADOSIA-PRINTER-01"})
+        self.assertEqual(code, 200)
+        self.assertEqual(reclaimed["order"]["machine_id"], "ADOSIA-PRINTER-01")
+        self.assertEqual(reclaimed["order"]["payment_status"], "paid")
+
+
 if __name__ == "__main__":
     unittest.main()

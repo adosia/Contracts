@@ -65,6 +65,8 @@
     authUser: null,
     authProviders: { google_live: false, smtp_live: false },
     operatorPrinters: [],
+    sortStrategy: 'best_value', // 'best_value' | 'cheapest' | 'fastest'
+    poolOrders: [],
   };
 
   function loadCartFromStorage() {
@@ -2028,7 +2030,7 @@
     var compat = getCompatiblePrintersForMaterial(mat);
 
     // If manually chosen printer does not support the newly selected material, revert gracefully to Auto-Match
-    if (state.selectedPrinterId && state.selectedPrinterId !== 'auto') {
+    if (state.selectedPrinterId && state.selectedPrinterId !== 'auto' && state.selectedPrinterId !== 'POOL') {
       var picked = state.printers.find(function (x) { return x.machine_id === state.selectedPrinterId; });
       var pickedMats = (picked && picked.supported_materials) || ALL_MATERIALS;
       if (!picked || picked.status !== 'Active' || pickedMats.indexOf(mat) === -1) {
@@ -2037,28 +2039,32 @@
     }
 
     var isAuto = !state.selectedPrinterId || state.selectedPrinterId === 'auto';
-    var chosen = !isAuto
+    var isPool = state.selectedPrinterId === 'POOL';
+    var chosen = (!isAuto && !isPool)
       ? state.printers.find(function (x) { return x.machine_id === state.selectedPrinterId; })
       : null;
 
     var pSum = document.getElementById('pdpPrinterSummary');
     if (pSum) {
-      pSum.textContent = isAuto
-        ? ('Auto-Match Local Maker (' + compat.length + ' ready)')
-        : (chosen ? chosen.display_name : state.selectedPrinterId);
+      var stratLbl = state.sortStrategy === 'cheapest' ? 'Lowest Price' : (state.sortStrategy === 'fastest' ? 'Fastest' : 'Best Value');
+      pSum.textContent = isPool
+        ? 'Uber Maker Pool (First Available)'
+        : (isAuto
+          ? ('Auto-Match ' + stratLbl + ' (' + compat.length + ' ready)')
+          : (chosen ? chosen.display_name : state.selectedPrinterId));
     }
     updateSlicerSummary();
 
-    // Option 0: Auto-Match Best Certified Node (Default for everyday buyers)
+    // Option 0: Auto-Match by Price + Delivery Time (Default)
     var autoCard = document.createElement('div');
     autoCard.className = 'printer-opt' + (isAuto ? ' selected' : '');
     autoCard.innerHTML =
       '<div class="printer-opt-top">' +
-        '<span class="printer-opt-name">Auto-Match Best Certified Node</span>' +
-        '<span class="badge green">Recommended</span>' +
+        '<span class="printer-opt-name">Auto-Match Best Local Maker</span>' +
+        '<span class="badge green">Instant</span>' +
       '</div>' +
       '<div class="printer-opt-sub">' +
-        '<span>Automatically assigns the highest-rated bonded node supporting <strong>' + escapeHtml(mat) + '</strong></span>' +
+        '<span>Automatically ranks active makers by <strong>price &amp; delivery speed</strong> for ' + escapeHtml(mat) + '</span>' +
       '</div>';
     autoCard.addEventListener('click', function () {
       state.selectedPrinterId = 'auto';
@@ -2067,14 +2073,45 @@
     });
     wrap.appendChild(autoCard);
 
-    state.printers.forEach(function (p) {
+    // Option 1: Uber-Style Open Maker Pool Broadcast
+    var poolCard = document.createElement('div');
+    poolCard.className = 'printer-opt' + (isPool ? ' selected' : '');
+    poolCard.innerHTML =
+      '<div class="printer-opt-top">' +
+        '<span class="printer-opt-name">Broadcast to Open Maker Pool</span>' +
+        '<span class="badge orange">Uber Dispatch</span>' +
+      '</div>' +
+      '<div class="printer-opt-sub">' +
+        '<span>Posts your job live - first available bonded maker accepts &amp; locks in their rate</span>' +
+      '</div>';
+    poolCard.addEventListener('click', function () {
+      state.selectedPrinterId = 'POOL';
+      renderPrinterSelector();
+      refreshShippingStepSummary();
+    });
+    wrap.appendChild(poolCard);
+
+    var sortedPrinters = state.printers.slice().sort(function (a, b) {
+      var aRate = Number(a.price_multiplier || 1.0);
+      var bRate = Number(b.price_multiplier || 1.0);
+      var aEta = Number(a.turnaround_hours || 48) + Number(a.active_queue_hours || 0);
+      var bEta = Number(b.turnaround_hours || 48) + Number(b.active_queue_hours || 0);
+      if (state.sortStrategy === 'cheapest') return (aRate - bRate) || (aEta - bEta);
+      if (state.sortStrategy === 'fastest') return (aEta - bEta) || (aRate - bRate);
+      return (aRate * 25 + aEta / 12) - (bRate * 25 + bEta / 12);
+    });
+
+    sortedPrinters.forEach(function (p) {
       var pMats = p.supported_materials || ALL_MATERIALS;
       var supportsMat = pMats.indexOf(mat) !== -1;
       var isCompat = p.status === 'Active' && supportsMat;
       var utilPct = p.max_active_usd > 0 ? Math.min(100, Math.round((p.available_cap_usd / p.max_active_usd) * 100)) : 0;
-      var shipRate = (p.jobs_completed + p.jobs_missed) > 0
-        ? Math.round((p.jobs_completed / (p.jobs_completed + p.jobs_missed)) * 100) + '%'
-        : 'New';
+      var pm = Number(p.price_multiplier || 1.0);
+      var pctDiff = Math.round((pm - 1.0) * 100);
+      var rateBadge = pctDiff < 0
+        ? '<span class="badge green">' + pctDiff + '% Rate</span>'
+        : (pctDiff > 0 ? '<span class="badge">+' + pctDiff + '% Rate</span>' : '<span class="badge blue">Std Rate</span>');
+      var ta = Number(p.turnaround_hours || 48);
 
       var matTagsHtml = pMats.map(function (m) {
         return '<span class="mat-tag' + (m === mat ? ' active-mat' : '') + '">' + escapeHtml(m) + '</span>';
@@ -2085,11 +2122,11 @@
       el.innerHTML =
         '<div class="printer-opt-top">' +
           '<span class="printer-opt-name">' + escapeHtml(p.display_name) + '</span>' +
-          '<span class="badge ' + (p.status === 'Active' ? 'blue' : 'danger') + '">' + p.bond_ada + ' ADA</span>' +
+          '<div style="display:flex;gap:5px;align-items:center">' + rateBadge + '<span class="badge">' + ta + 'h ship</span></div>' +
         '</div>' +
         '<div class="printer-opt-sub num">' +
-          '<span>' + escapeHtml(p.region_code) + ' &middot; ' + escapeHtml(p.printer_model || p.printer_driver.toUpperCase()) + '</span>' +
-          '<span>' + shipRate + ' (' + p.jobs_completed + ' ships) &middot; <strong>$' + p.available_cap_usd + ' cap</strong></span>' +
+          '<span>' + escapeHtml(p.region_code) + (p.postal_code ? ' (' + escapeHtml(p.postal_code) + ')' : '') + ' &middot; ' + escapeHtml(p.printer_model || p.printer_driver.toUpperCase()) + '</span>' +
+          '<span>Queue: ' + Number(p.active_queue_hours || 0).toFixed(1) + 'h &middot; ' + p.jobs_completed + ' ships</span>' +
         '</div>' +
         '<div class="printer-mat-pills">' + matTagsHtml + '</div>' +
         '<div class="cap-bar"><span style="width:' + utilPct + '%"></span></div>';
@@ -2139,6 +2176,31 @@
         '<div class="fleet-mats-box">' +
           '<div class="ship-box-title">Supported Filament Materials (click to toggle job eligibility)</div>' +
           '<div class="fleet-mats-row">' + matToggleBtns + '</div>' +
+        '</div>' +
+        '<div class="fleet-bid-box">' +
+          '<div class="fleet-bid-head">' +
+            '<span>Competitive Bid Rate &amp; Ship SLA (cheaper/faster = higher rank + higher bond slash risk)</span>' +
+            '<span class="badge ' + ((p.slash_multiplier || 2.0) >= 2.4 ? 'danger' : 'orange') + ' num">Bond Slash Risk: ' + Number(p.slash_multiplier || 2.0).toFixed(2) + 'x</span>' +
+          '</div>' +
+          '<div class="fleet-bid-controls">' +
+            '<select data-bid-rate="' + escapeHtml(p.machine_id) + '">' +
+              '<option value="0.75"' + (Math.abs((p.price_multiplier || 1) - 0.75) < 0.03 ? ' selected' : '') + '>0.75x (-25% Aggressive)</option>' +
+              '<option value="0.85"' + (Math.abs((p.price_multiplier || 1) - 0.85) < 0.03 ? ' selected' : '') + '>0.85x (-15% Fast Win)</option>' +
+              '<option value="0.92"' + (Math.abs((p.price_multiplier || 1) - 0.92) < 0.03 ? ' selected' : '') + '>0.92x (-8% Competitive)</option>' +
+              '<option value="0.95"' + (Math.abs((p.price_multiplier || 1) - 0.95) < 0.02 ? ' selected' : '') + '>0.95x (-5% Competitive)</option>' +
+              '<option value="1.00"' + (Math.abs((p.price_multiplier || 1) - 1.00) < 0.03 ? ' selected' : '') + '>1.00x (Standard)</option>' +
+              '<option value="1.05"' + (Math.abs((p.price_multiplier || 1) - 1.05) < 0.03 ? ' selected' : '') + '>1.05x (+5% Margin)</option>' +
+              '<option value="1.15"' + (Math.abs((p.price_multiplier || 1) - 1.15) < 0.04 ? ' selected' : '') + '>1.15x (+15% Premium)</option>' +
+              '<option value="1.25"' + (Math.abs((p.price_multiplier || 1) - 1.25) < 0.05 ? ' selected' : '') + '>1.25x (+25% Premium)</option>' +
+            '</select>' +
+            '<select data-bid-sla="' + escapeHtml(p.machine_id) + '">' +
+              '<option value="24"' + ((p.turnaround_hours || 48) <= 24 ? ' selected' : '') + '>24h Ship SLA</option>' +
+              '<option value="48"' + ((p.turnaround_hours || 48) === 48 ? ' selected' : '') + '>48h Ship SLA</option>' +
+              '<option value="72"' + ((p.turnaround_hours || 48) >= 72 ? ' selected' : '') + '>72h Ship SLA</option>' +
+            '</select>' +
+            '<input type="text" data-bid-zip="' + escapeHtml(p.machine_id) + '" value="' + escapeHtml(p.postal_code || '') + '" placeholder="ZIP/Postal" />' +
+            '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px" type="button" data-save-bid="' + escapeHtml(p.machine_id) + '">Save Bid</button>' +
+          '</div>' +
         '</div>' +
         '<div class="order-body-grid" style="margin-top:12px">' +
           '<div class="ship-box">' +
@@ -2197,6 +2259,28 @@
             body: JSON.stringify({ supported_materials: cur }),
           });
           toast(mid + ' now supports: ' + res.printer.supported_materials.join(', '), 'ok');
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-save-bid]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var mid = btn.dataset.saveBid;
+        var rate = parseFloat(wrap.querySelector('[data-bid-rate="' + mid + '"]').value);
+        var sla = parseInt(wrap.querySelector('[data-bid-sla="' + mid + '"]').value, 10);
+        var zip = wrap.querySelector('[data-bid-zip="' + mid + '"]').value.trim();
+        try {
+          var res = await api('/api/printers/' + encodeURIComponent(mid) + '/pricing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ price_multiplier: rate, turnaround_hours: sla, postal_code: zip }),
+          });
+          toast(
+            mid + ' updated: ' + res.printer.price_multiplier.toFixed(2) + 'x rate, ' +
+            res.printer.turnaround_hours + 'h SLA (Bond Slash Risk: ' + res.printer.slash_multiplier.toFixed(2) + 'x)',
+            'ok'
+          );
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
       });
@@ -2272,6 +2356,8 @@
       else body[k] = v;
     });
     body.bond_ada = parseFloat(body.bond_ada);
+    if (body.price_multiplier) body.price_multiplier = parseFloat(body.price_multiplier);
+    if (body.turnaround_hours) body.turnaround_hours = parseInt(body.turnaround_hours, 10);
     body.supported_materials = mats;
     if (body.printer_driver === 'octoprint' || body.printer_driver === 'moonraker' || body.printer_driver === 'prusalink') {
       body.printer_endpoint = document.getElementById('restEndpointInput').value.trim();
@@ -2325,12 +2411,25 @@
     var s2 = document.getElementById('coStep2');
     var s3 = document.getElementById('coStep3');
     if (s1) s1.className = 'co-step ' + (stepNum === 1 ? 'active' : 'done');
-    if (s2) s2.className = 'co-step ' + (stepNum === 2 ? 'active' : (stepNum > 2 ? 'done' : ''));
+    if (s2) s2.className = 'co-step ' + ((stepNum === 2 || stepNum === 1.5) ? 'active' : (stepNum > 2 ? 'done' : ''));
     if (s3) s3.className = 'co-step ' + (stepNum === 3 ? 'active' : '');
     document.getElementById('checkoutShippingView').style.display = stepNum === 1 ? 'block' : 'none';
+    document.getElementById('checkoutPoolWaitView').style.display = stepNum === 1.5 ? 'block' : 'none';
     document.getElementById('checkoutActiveView').style.display = stepNum === 2 ? 'block' : 'none';
     document.getElementById('checkoutReceiptView').style.display = stepNum === 3 ? 'block' : 'none';
   }
+
+  document.querySelectorAll('#coSortSeg .co-sort-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.sortStrategy = btn.dataset.sort || 'best_value';
+      document.querySelectorAll('#coSortSeg .co-sort-btn').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      renderPrinterSelector();
+      refreshShippingStepSummary();
+    });
+  });
+  document.getElementById('btnPoolCancelWait').addEventListener('click', closeCheckoutModal);
 
   function refreshShippingStepSummary() {
     var item = currentItem();
@@ -2338,9 +2437,12 @@
     var nextBtn = document.getElementById('btnProceedToPay');
     if (!item || !sumEl) return;
     var q = item.quote;
-    var nodeTxt = (!state.selectedPrinterId || state.selectedPrinterId === 'auto')
-      ? 'Auto-Match Certified Node'
-      : state.selectedPrinterId;
+    var isPool = state.selectedPrinterId === 'POOL';
+    var nodeTxt = isPool
+      ? 'Open Maker Pool (Uber Dispatch)'
+      : ((!state.selectedPrinterId || state.selectedPrinterId === 'auto')
+        ? ('Auto-Match (' + (state.sortStrategy === 'cheapest' ? 'Lowest Price' : (state.sortStrategy === 'fastest' ? 'Fastest Delivery' : 'Best Value')) + ')')
+        : state.selectedPrinterId);
     sumEl.innerHTML =
       '<div>' +
         '<div class="co-sum-title">' + state.quantity + 'x ' + escapeHtml(item.name) + '</div>' +
@@ -2348,7 +2450,9 @@
       '</div>' +
       '<div class="co-sum-price num">$' + q.total_usd.toFixed(2) + '</div>';
     if (nextBtn) {
-      nextBtn.textContent = 'Continue to Payment - $' + q.total_usd.toFixed(2) + ' USD';
+      nextBtn.textContent = isPool
+        ? ('Broadcast to Open Maker Pool - Est. $' + q.total_usd.toFixed(2))
+        : ('Continue to Payment - $' + q.total_usd.toFixed(2) + ' USD');
     }
   }
 
@@ -2402,6 +2506,7 @@
         buyer_region: document.getElementById('checkoutRegionSelect').value || state.buyerRegion || 'US',
         quantity: state.quantity,
         machine_id: state.selectedPrinterId || 'auto',
+        sort_strategy: state.sortStrategy || 'best_value',
         buyer_name: document.getElementById('buyerName').value || 'Community Buyer',
         shipping_address: document.getElementById('shippingAddress').value || '',
         shipping_zip: document.getElementById('shippingZip').value || '33101',
@@ -2456,9 +2561,25 @@
     checkoutFromSingle = Boolean(allowBackToShipping);
     var backBtn = document.getElementById('btnBackToShipping');
     if (backBtn) backBtn.style.display = checkoutFromSingle ? 'inline-flex' : 'none';
-    setCheckoutStep(2);
     state.activeOrder = resp.order;
     state.activeOrderResp = resp;
+
+    // Uber-style Open Maker Pool Broadcast: wait live for first bonded operator to accept
+    if (resp.awaiting_operator_claim || (resp.order && resp.order.fulfillment_status === 'open_for_claim')) {
+      setCheckoutStep(1.5);
+      var wMeta = document.getElementById('poolWaitMeta');
+      if (wMeta) {
+        wMeta.innerHTML =
+          'Order <strong class="mono">' + escapeHtml(resp.order.order_id) + '</strong> (' + escapeHtml(resp.order.model_name) +
+          ' &middot; ' + escapeHtml(resp.order.material) + ') is live in the <strong>Open Maker Pool</strong>. ' +
+          'Payment opens immediately as soon as a qualified local operator claims your job.';
+      }
+      document.getElementById('checkoutModal').classList.add('open');
+      startPolling();
+      return;
+    }
+
+    setCheckoutStep(2);
     var pay = resp.payment;
     var dr = pay.dual_rail || {
       base_usd: resp.order.total_usd,
@@ -2547,13 +2668,20 @@
         clearInterval(state.tickTimer);
       }
     }
-    tick();
-    state.tickTimer = setInterval(tick, 1000);
+    if (state.activeOrder && state.activeOrder.fulfillment_status !== 'open_for_claim') {
+      tick();
+      state.tickTimer = setInterval(tick, 1000);
+    }
 
     state.pollTimer = setInterval(async function () {
       if (!state.activeOrder) return;
       try {
         var st = await api('/api/orders/' + encodeURIComponent(state.activeOrder.order_id) + '/status');
+        if (state.activeOrder.fulfillment_status === 'open_for_claim' && st.order && st.order.fulfillment_status !== 'open_for_claim' && st.order.payment_status === 'pending') {
+          toast('Maker ' + st.order.machine_id + ' claimed your job! Ready to pay.', 'ok');
+          openCheckoutModal(st, checkoutFromSingle);
+          return;
+        }
         if (st.order.payment_status === 'paid') {
           var oid = st.order.order_id;
           showOrderReceipt(st.order);
@@ -2564,7 +2692,7 @@
           document.getElementById('btnRenewInv').style.display = 'inline-flex';
         }
       } catch (_) {}
-    }, 3000);
+    }, 2500);
   }
 
   document.getElementById('btnCloseModal').addEventListener('click', closeCheckoutModal);
@@ -2592,9 +2720,14 @@
 
   async function loadOrdersAndAttestations() {
     var ordersUrl = state.authUser ? '/api/orders?scope=mine' : '/api/orders';
-    var [ordData, attData] = await Promise.all([api(ordersUrl), api('/api/attestations')]);
+    var [ordData, attData, poolData] = await Promise.all([
+      api(ordersUrl),
+      api('/api/attestations'),
+      api('/api/orders/pool').catch(function () { return { orders: [] }; }),
+    ]);
     state.orders = ordData.orders || [];
     state.attestations = attData.attestations || [];
+    state.poolOrders = poolData.orders || [];
     document.getElementById('oracleVkey').textContent = attData.oracle_vkey || '';
     var kpiOrd = document.getElementById('opKpiOrders');
     var kpiAct = document.getElementById('opKpiActive');
@@ -2611,9 +2744,82 @@
         return o.fulfillment_status === 'shipped';
       }).length);
     }
+    renderOpenPool();
     renderOrders();
     renderAttestations();
   }
+
+  function renderOpenPool() {
+    var wrap = document.getElementById('openPoolList');
+    var badge = document.getElementById('openPoolCountBadge');
+    if (!wrap) return;
+    if (badge) badge.textContent = state.poolOrders.length + ' Open';
+    if (!state.poolOrders.length) {
+      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem;padding:8px 0">No open jobs waiting right now. Orders broadcast to the Uber Maker Pool or released by another operator appear here in real time.</div>';
+      return;
+    }
+    var myNodes = (state.authUser ? state.operatorPrinters : state.printers).filter(function (p) {
+      return p.status === 'Active';
+    });
+    wrap.innerHTML = '';
+    state.poolOrders.forEach(function (o) {
+      var mat = String(o.material || 'PETG').toUpperCase();
+      var elig = myNodes.filter(function (p) {
+        return (p.supported_materials || ALL_MATERIALS).indexOf(mat) !== -1;
+      });
+      var opts = elig.map(function (p) {
+        return '<option value="' + escapeHtml(p.machine_id) + '">' +
+          escapeHtml(p.display_name) + ' (' + Number(p.price_multiplier || 1).toFixed(2) + 'x · ' + (p.turnaround_hours || 48) + 'h SLA · ' + Number(p.slash_multiplier || 2).toFixed(2) + 'x risk)' +
+        '</option>';
+      }).join('');
+      var card = document.createElement('div');
+      card.className = 'pool-job-card';
+      card.innerHTML =
+        '<div class="pool-job-top">' +
+          '<div>' +
+            '<strong style="font-size:0.93rem">' + escapeHtml(o.model_name) + '</strong> ' +
+            '<span class="mono" style="font-size:0.74rem;color:var(--text-3)">' + escapeHtml(o.order_id) + '</span> ' +
+            (o.released_from ? '<span class="badge blue">RELEASED FROM ' + escapeHtml(o.released_from) + '</span>' : '<span class="badge orange">LIVE BROADCAST</span>') +
+            '<div style="font-size:0.77rem;color:var(--text-2);margin-top:3px">' +
+              escapeHtml(mat) + ' (' + escapeHtml(o.color || 'obsidian') + ') &middot; ' + o.filament_grams + 'g &middot; ' + o.print_hours + 'h print &middot; Ship to: <strong>' +
+              escapeHtml(o.buyer_region || 'US') + ' ' + escapeHtml(o.shipping_zip || '') + '</strong>' +
+            '</div>' +
+          '</div>' +
+          '<div style="text-align:right">' +
+            '<div class="num" style="font-size:1.05rem;font-weight:800;color:#6ee7b7">Est. $' + Number(o.total_usd || 0).toFixed(2) + '</div>' +
+            '<div style="font-size:0.71rem;color:var(--text-3)">' + (o.payment_status === 'paid' ? 'Pre-Paid Handoff' : 'Direct USD on Claim') + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="pool-job-actions">' +
+          (elig.length
+            ? '<select data-claim-node="' + escapeHtml(o.order_id) + '">' + opts + '</select>' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 14px" type="button" data-claim-order="' + escapeHtml(o.order_id) + '">Accept &amp; Claim Job</button>'
+            : '<span style="font-size:0.76rem;color:#fca5a5">None of your active printers currently support ' + escapeHtml(mat) + '. Enable ' + escapeHtml(mat) + ' in Fleet to claim.</span>') +
+        '</div>';
+      wrap.appendChild(card);
+    });
+
+    wrap.querySelectorAll('[data-claim-order]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var oid = btn.dataset.claimOrder;
+        var sel = wrap.querySelector('[data-claim-node="' + oid + '"]');
+        var mid = sel ? sel.value : '';
+        if (!mid) return;
+        try {
+          var res = await api('/api/orders/' + encodeURIComponent(oid) + '/claim', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ machine_id: mid }),
+          });
+          toast('Claimed ' + oid + ' onto ' + mid + ' ($' + Number(res.order.total_usd || 0).toFixed(2) + ', ' + res.order.turnaround_hours + 'h SLA, ' + res.order.slash_multiplier + 'x bond risk)!', 'ok');
+          loadOrdersAndAttestations();
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+  }
+
+  document.getElementById('btnRefreshPool').addEventListener('click', loadOrdersAndAttestations);
 
   function renderOrders() {
     var wrap = document.getElementById('ordersList');
@@ -2728,6 +2934,7 @@
                       '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track Page</a>' +
                       '<button class="btn btn-secondary btn-sm" data-flagcad="' + escapeHtml(orderDesignKey) + '" data-flagord="' + escapeHtml(o.order_id) + '">Flag CAD Defect (No Slash)</button>' +
                       '<button class="btn btn-secondary btn-sm" data-kitswap="' + escapeHtml(o.order_id) + '">Kit Swap (0% Fee)</button>' +
+                      '<button class="btn btn-secondary btn-sm" data-release-pool="' + escapeHtml(o.order_id) + '">Release to Uber Pool</button>' +
                       '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue -> Backup Printer</button>' +
                     '</div>'
                   : '<div style="color:var(--text-3)">Awaiting USD payment (Visa / Apple Pay or riverArk).</div>'
@@ -2828,6 +3035,17 @@
             body: JSON.stringify({ refund_reference: ref }),
           });
           toast('Recorded direct Strike self-refund - bond spared.', 'ok');
+          loadOrdersAndAttestations();
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-release-pool]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        try {
+          await api('/api/orders/' + encodeURIComponent(btn.dataset.releasePool) + '/release', { method: 'POST' });
+          toast('Released ' + btn.dataset.releasePool + ' to the Open Job Pool for another bonded maker to claim.', 'ok');
           loadOrdersAndAttestations();
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
