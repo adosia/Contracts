@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.DS_Store
+data/
+models/
+print-queue/
+*.sqlite3
+*.ed25519.hex

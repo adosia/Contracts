@@ -1,0 +1,406 @@
+/**
+ * Adosia Space Fab - In-Browser Cardano CIP-30 Plutus V3 Transaction Builder
+ *
+ * Uses Lucid-Evolution + decentralized Koios (zero Blockfrost/Maestro dependency)
+ * to build, sign (Lace / Eternl / Nami / Vespr / Typhon), and submit real
+ * Cardano Plutus V3 transactions directly from the operator's browser wallet:
+ *   1. lockBondOnChain         - RegisterPrinter (CIP-68 mint) or TopUp ADA bond
+ *   2. requestCooldownOnChain  - Enter 7-day Cooldown on-chain
+ *   3. withdrawBondOnChain     - Reclaim 100% of bonded ADA after Cooldown
+ *   4. depositBountyPoolOnChain - Deposit ADA into the Test-Print Bounty Pool
+ */
+
+const CIP68_REF_PREFIX = '000643b0';
+const CIP68_USR_PREFIX = '000de140';
+const MIN_REF_UTXO_LOVELACE = 2_000_000n;
+
+let _lucidMod = null;
+let _blake2bFn = null;
+let _blueprintCache = null;
+
+async function loadCryptoLibs() {
+  if (!_lucidMod) {
+    _lucidMod = await import('https://esm.sh/@lucid-evolution/lucid@0.4.29?bundle');
+  }
+  if (!_blake2bFn) {
+    const hashMod = await import('https://esm.sh/@noble/hashes@1.6.1/blake2b?bundle');
+    _blake2bFn = hashMod.blake2b;
+  }
+  return { lucidMod: _lucidMod, blake2b: _blake2bFn };
+}
+
+export async function fetchCardanoBlueprint(force = false) {
+  if (_blueprintCache && !force) return _blueprintCache;
+  const resp = await fetch('/api/cardano/blueprint');
+  const data = await resp.json();
+  if (!resp.ok || !data.ready) {
+    throw new Error(data.error || 'Cardano Plutus V3 blueprint is not available on this server.');
+  }
+  _blueprintCache = data;
+  return data;
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || '').replace(/^0x/, '');
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function deriveAssetSuffix(txHash, outputIndex, blake2b) {
+  const hashBytes = hexToBytes(txHash);
+  const idxBytes = new Uint8Array(4);
+  const view = new DataView(idxBytes.buffer);
+  view.setUint32(0, Number(outputIndex), false);
+  const combined = new Uint8Array(hashBytes.length + 4);
+  combined.set(hashBytes, 0);
+  combined.set(idxBytes, hashBytes.length);
+  return bytesToHex(blake2b(combined, { dkLen: 28 }));
+}
+
+function detectAvailableWalletKey(preferredKey) {
+  const cardano = window.cardano || {};
+  if (preferredKey && cardano[preferredKey] && typeof cardano[preferredKey].enable === 'function') {
+    return preferredKey;
+  }
+  const order = ['lace', 'eternl', 'nami', 'vespr', 'typhon', 'flint', 'yoroi', 'gerowallet'];
+  for (const k of order) {
+    if (cardano[k] && typeof cardano[k].enable === 'function') return k;
+  }
+  throw new Error(
+    'No Cardano CIP-30 wallet extension detected. Install Lace, Eternl, Vespr, or Nami and switch it to the matching network.'
+  );
+}
+
+async function initConnectedLucid(preferredWalletKey) {
+  const bp = await fetchCardanoBlueprint();
+  const { lucidMod, blake2b } = await loadCryptoLibs();
+  const {
+    Lucid,
+    Koios,
+    Constr,
+    Data,
+    credentialToAddress,
+    fromText,
+    getAddressDetails,
+    validatorToScriptHash,
+  } = lucidMod;
+
+  const walletKey = detectAvailableWalletKey(preferredWalletKey);
+  const walletApi = await window.cardano[walletKey].enable();
+  const provider = new Koios(bp.koios_url);
+  const lucid = await Lucid(provider, bp.network);
+  lucid.selectWallet.fromAPI(walletApi);
+
+  const walletAddr = await lucid.wallet().address();
+  const details = getAddressDetails(walletAddr);
+  if (!details.paymentCredential) {
+    throw new Error('Connected Cardano wallet did not return a payment credential.');
+  }
+  const validator = { type: 'PlutusV3', script: bp.bond_validator_cbor };
+  const policyId = bp.policy_id || validatorToScriptHash(validator);
+  // Preserve the operator's OWN staking credential so bonded ADA earns native staking rewards!
+  const operatorBondAddr = credentialToAddress(
+    bp.network,
+    { type: 'Script', hash: policyId },
+    details.stakeCredential
+  );
+
+  return {
+    bp,
+    lucid,
+    blake2b,
+    Constr,
+    Data,
+    fromText,
+    validator,
+    policyId,
+    walletKey,
+    walletAddr,
+    details,
+    operatorBondAddr,
+  };
+}
+
+function encodePrinterDatum(Data, Constr, fromText, d) {
+  return Data.to(
+    new Constr(0, [
+      d.operatorPkh,
+      fromText(d.machineId),
+      fromText(d.regionCode),
+      d.bondLovelace,
+      d.jobsCompleted,
+      d.jobsMissed,
+      d.attestationNonce,
+      d.lastAttestationHash,
+      d.status,
+    ])
+  );
+}
+
+async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
+  const ctx = await initConnectedLucid(walletKey);
+  const {
+    bp,
+    lucid,
+    blake2b,
+    Constr,
+    Data,
+    fromText,
+    validator,
+    policyId,
+    walletAddr,
+    details,
+    operatorBondAddr,
+  } = ctx;
+
+  const adaVal = Math.max(200, Math.round(Number(bondAda || 500)));
+  const bondLovelace = BigInt(adaVal) * 1_000_000n;
+  const pkh = details.paymentCredential.hash;
+
+  // Check if operator already has a live bond UTxO at their staking-preserved script address
+  const existingUtxos = await lucid.utxosAt(operatorBondAddr);
+  const existing = existingUtxos.find((u) => u.datum);
+
+  if (existing && existing.datum) {
+    // TopUp existing account bond on-chain
+    const d = Data.from(existing.datum);
+    const fields = [...d.fields];
+    const addedLovelace = bondLovelace;
+    const nextBondLov = BigInt(fields[3]) + addedLovelace;
+    const nextStatus = nextBondLov >= BigInt(bp.min_bond_lovelace || 200_000_000)
+      ? new Constr(0, [])
+      : fields[8];
+    const nextDatum = Data.to(
+      new Constr(0, [
+        fields[0],
+        fields[1],
+        fields[2],
+        nextBondLov,
+        fields[4],
+        fields[5],
+        fields[6],
+        fields[7],
+        nextStatus,
+      ])
+    );
+    const redeemer = Data.to(new Constr(0, [addedLovelace]));
+    const nextAssets = { ...existing.assets, lovelace: (existing.assets.lovelace || 0n) + addedLovelace };
+
+    const tx = await lucid
+      .newTx()
+      .collectFrom([existing], redeemer)
+      .attach.SpendingValidator(validator)
+      .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, nextAssets)
+      .addSignerKey(pkh)
+      .complete();
+
+    const signed = await tx.sign.withWallet().complete();
+    const txHash = await signed.submit();
+    return {
+      action: 'TopUp',
+      txHash,
+      walletAddress: walletAddr,
+      operatorPkh: pkh,
+      operatorBondAddr,
+      bondAda: Number(nextBondLov / 1_000_000n),
+      network: bp.network,
+      explorerUrl: bp.explorer_tx_prefix + txHash,
+    };
+  }
+
+  // First-time Account Bond: Mint CIP-68 (100)+(222) pair + lock ADA bond
+  const walletUtxos = await lucid.wallet().getUtxos();
+  if (!walletUtxos.length) {
+    throw new Error('Your connected Cardano wallet has 0 UTxOs on ' + bp.network + '.');
+  }
+  const seed = walletUtxos[0];
+  const suffix = deriveAssetSuffix(seed.txHash, seed.outputIndex, blake2b);
+  const refUnit = policyId + CIP68_REF_PREFIX + suffix;
+  const usrUnit = policyId + CIP68_USR_PREFIX + suffix;
+
+  const mintRedeemer = Data.to(
+    new Constr(0, [new Constr(0, [seed.txHash, BigInt(seed.outputIndex)])])
+  );
+  const datum = encodePrinterDatum(Data, Constr, fromText, {
+    operatorPkh: pkh,
+    machineId: String(accountId || 'ADOSIA-SHOP-01').slice(0, 32),
+    regionCode: String(regionCode || 'US-EAST').slice(0, 16),
+    bondLovelace,
+    jobsCompleted: 0n,
+    jobsMissed: 0n,
+    attestationNonce: 0n,
+    lastAttestationHash: '',
+    status: new Constr(0, []), // Active
+  });
+
+  const tx = await lucid
+    .newTx()
+    .collectFrom([seed])
+    .mintAssets({ [refUnit]: 1n, [usrUnit]: 1n }, mintRedeemer)
+    .attach.MintingPolicy(validator)
+    .pay.ToContract(
+      operatorBondAddr,
+      { kind: 'inline', value: datum },
+      { lovelace: bondLovelace + MIN_REF_UTXO_LOVELACE, [refUnit]: 1n }
+    )
+    .pay.ToAddress(walletAddr, { lovelace: 2_000_000n, [usrUnit]: 1n })
+    .addSignerKey(pkh)
+    .complete();
+
+  const signed = await tx.sign.withWallet().complete();
+  const txHash = await signed.submit();
+  return {
+    action: 'RegisterPrinter',
+    txHash,
+    walletAddress: walletAddr,
+    operatorPkh: pkh,
+    operatorBondAddr,
+    refUnit,
+    usrUnit,
+    bondAda: adaVal,
+    network: bp.network,
+    explorerUrl: bp.explorer_tx_prefix + txHash,
+  };
+}
+
+async function requestCooldownOnChain({ walletKey }) {
+  const ctx = await initConnectedLucid(walletKey);
+  const { bp, lucid, Constr, Data, validator, details, operatorBondAddr } = ctx;
+  const pkh = details.paymentCredential.hash;
+
+  const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
+  const target = scriptUtxos.find((u) => u.datum);
+  if (!target || !target.datum) {
+    throw new Error('No live bond UTxO found at ' + operatorBondAddr + ' on ' + bp.network + '.');
+  }
+  const d = Data.from(target.datum);
+  const fields = [...d.fields];
+  const validToMs = Date.now() + 10 * 60 * 1000;
+  const unlockTimeMs = validToMs + Number(bp.cooldown_ms || 604_800_000);
+
+  const nextDatum = Data.to(
+    new Constr(0, [
+      fields[0],
+      fields[1],
+      fields[2],
+      fields[3],
+      fields[4],
+      fields[5],
+      fields[6],
+      fields[7],
+      new Constr(1, [BigInt(unlockTimeMs)]), // Cooldown { unlock_time }
+    ])
+  );
+  const redeemer = Data.to(new Constr(5, [BigInt(unlockTimeMs)]));
+
+  const tx = await lucid
+    .newTx()
+    .collectFrom([target], redeemer)
+    .attach.SpendingValidator(validator)
+    .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, target.assets)
+    .validTo(validToMs)
+    .addSignerKey(pkh)
+    .complete();
+
+  const signed = await tx.sign.withWallet().complete();
+  const txHash = await signed.submit();
+  return {
+    action: 'RequestCooldown',
+    txHash,
+    unlockTimeMs,
+    network: bp.network,
+    explorerUrl: bp.explorer_tx_prefix + txHash,
+  };
+}
+
+async function withdrawBondOnChain({ walletKey }) {
+  const ctx = await initConnectedLucid(walletKey);
+  const { bp, lucid, Constr, Data, validator, details, walletAddr, operatorBondAddr } = ctx;
+  const pkh = details.paymentCredential.hash;
+
+  const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
+  const target = scriptUtxos.find((u) => u.datum);
+  if (!target || !target.datum) {
+    throw new Error('No live bond UTxO found at ' + operatorBondAddr + ' on ' + bp.network + '.');
+  }
+  const d = Data.from(target.datum);
+  const fields = [...d.fields];
+  const nextDatum = Data.to(
+    new Constr(0, [
+      fields[0],
+      fields[1],
+      fields[2],
+      0n,
+      fields[4],
+      fields[5],
+      fields[6],
+      fields[7],
+      new Constr(2, []), // Inactive
+    ])
+  );
+  const redeemer = Data.to(new Constr(6, [])); // Withdraw
+  const refAssets = { ...target.assets, lovelace: MIN_REF_UTXO_LOVELACE };
+
+  const tx = await lucid
+    .newTx()
+    .collectFrom([target], redeemer)
+    .attach.SpendingValidator(validator)
+    .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, refAssets)
+    .validFrom(Date.now() - 60 * 1000)
+    .addSignerKey(pkh)
+    .complete();
+
+  const signed = await tx.sign.withWallet().complete();
+  const txHash = await signed.submit();
+  return {
+    action: 'Withdraw',
+    txHash,
+    walletAddress: walletAddr,
+    network: bp.network,
+    explorerUrl: bp.explorer_tx_prefix + txHash,
+  };
+}
+
+async function depositBountyPoolOnChain({ walletKey, amountAda }) {
+  const ctx = await initConnectedLucid(walletKey);
+  const { bp, lucid, Constr, Data, walletAddr } = ctx;
+  const amt = Math.max(5, Math.round(Number(amountAda || 100)));
+  const lovelace = BigInt(amt) * 1_000_000n;
+  const poolDatum = Data.to(new Constr(0, [0n, 0n, 0n]));
+
+  const tx = await lucid
+    .newTx()
+    .pay.ToContract(
+      bp.bounty_pool_address,
+      { kind: 'inline', value: poolDatum },
+      { lovelace }
+    )
+    .complete();
+
+  const signed = await tx.sign.withWallet().complete();
+  const txHash = await signed.submit();
+  return {
+    action: 'FundPool',
+    txHash,
+    amountAda: amt,
+    walletAddress: walletAddr,
+    poolAddress: bp.bounty_pool_address,
+    network: bp.network,
+    explorerUrl: bp.explorer_tx_prefix + txHash,
+  };
+}
+
+window.AdosiaCardanoTx = {
+  fetchCardanoBlueprint,
+  lockBondOnChain,
+  requestCooldownOnChain,
+  withdrawBondOnChain,
+  depositBountyPoolOnChain,
+};

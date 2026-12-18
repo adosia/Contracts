@@ -1,0 +1,23 @@
+{
+  "name": "@adosia/printer-bond-offchain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lucid-Evolution off-chain CLI for Adosia ADA Printer Bond + CIP-68 Reputation (Preprod & Mainnet)",
+  "license": "MIT",
+  "scripts": {
+    "register": "tsx index.ts register",
+    "topup": "tsx index.ts topup",
+    "ship": "tsx index.ts ship",
+    "slash": "tsx index.ts slash",
+    "cooldown": "tsx index.ts cooldown",
+    "withdraw": "tsx index.ts withdraw"
+  },
+  "dependencies": {
+    "@lucid-evolution/lucid": "^0.4.29"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,15 @@
+# Replace with your public staging/production domain (e.g. fab.adosia.io) for automatic Let's Encrypt HTTPS
+{$SPACEFAB_DOMAIN:localhost} {
+    encode gzip zstd
+    request_body {
+        max_size 30MB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+    reverse_proxy spacefab:8787
+}

@@ -1,0 +1,3808 @@
+"""HTTP server & REST API for Adosia Space Fab (riverArk USD + Cardano ADA Bond)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import html
+import io
+import ipaddress
+import json
+import mimetypes
+import os
+import re
+import socket
+import threading
+import time
+import uuid
+import zipfile
+from collections import defaultdict, deque
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from .auth import AuthManager, OAUTH_STATE_COOKIE_NAME
+from .cardano_bond import (
+    DEFAULT_ADA_USD,
+    LOVELACE_PER_ADA,
+    Ed25519ShippingOracle,
+    decode_bond_utxos,
+    fetch_bond_utxos,
+    hash32,
+)
+from .db import SpaceFabDB, compute_slash_multiplier, estimate_transit_hours
+from .printer_bridge import dispatch_print_job, test_printer_connection
+from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
+from .shipping import carrier_tracking_url, get_shipping_price, quote_combined_cart_shipping
+from .slicer import BASE_HANDLING_USD, FILAMENT_COLORS, LAYER_HEIGHTS, MATERIALS, detect_installed_slicer, slice_stl_to_gcode
+from .stl_catalog import (
+    DEFAULT_RA_DESIGNER_ADDR,
+    DEFAULT_RA_DESIGNER_HANDLE,
+    DEFAULT_RA_DESIGNER_PKH,
+    ModelCatalog,
+    derive_pkh_from_address,
+    validate_stl_preflight,
+)
+from .stripe_client import (
+    DEFAULT_PLATFORM_FEE_PCT,
+    StripeConnectError,
+    compute_dual_rail_pricing,
+    get_stripe_client,
+)
+
+DEFAULT_ORACLE_FEE_ADA = 0.50
+DEFAULT_ORACLE_FEE_PKH = DEFAULT_RA_DESIGNER_PKH
+MIN_ROYALTY_UTXO_ADA = 1.20
+MAX_ROYALTY_OUTPUTS_PER_TX = 20
+
+STATIC_DIR = Path(__file__).parent / "static"
+SHIP_DEADLINE_SECONDS = 72 * 3600  # 72 hours to hand off to carrier
+MAX_JSON_BYTES = 16 * 1024 * 1024   # 16 MB max JSON payload (supports multi-part kit uploads)
+MAX_STL_BYTES = 25 * 1024 * 1024    # 25 MB max raw STL upload
+MAX_ICON_BYTES = 1 * 1024 * 1024    # 1 MB max corner badge icon upload
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when an HTTP request body exceeds the endpoint byte limit."""
+
+
+class RateLimiter:
+    """Thread-safe in-memory per-IP sliding-window rate limiter."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._hits: Dict[Tuple[str, str], deque] = defaultdict(deque)
+
+    def check(self, bucket: str, client_ip: str, max_requests: int, window_seconds: int = 60) -> Tuple[bool, int]:
+        if max_requests <= 0:
+            return True, 0
+        now = time.monotonic()
+        cutoff = now - float(window_seconds)
+        key = (bucket, client_ip or "unknown")
+        with self._lock:
+            q = self._hits[key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= max_requests:
+                retry_after = max(1, int(window_seconds - (now - q[0])))
+                return False, retry_after
+            q.append(now)
+            return True, 0
+
+
+def validate_outbound_url(raw_url: str, *, allow_private_lan: bool = True, allow_bare_ip: bool = False) -> str:
+    """SSRF guard for operator-configured URLs (OctoPrint, Moonraker, Bambu LAN, Kupo, riverArk).
+
+    Always blocks non-HTTP(S) schemes and cloud metadata / link-local ranges (169.254.0.0/16, fe80::/10).
+    When ADOSIA_BLOCK_PRIVATE_NET=1 or allow_private_lan=False, also blocks loopback & RFC1918 LAN IPs.
+    """
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if allow_bare_ip and "://" not in url:
+        host = url.split(":", 1)[0].strip("[]")
+    else:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("Outbound endpoint must use http:// or https://.")
+        host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("Outbound endpoint hostname is required.")
+
+    block_private = (
+        os.environ.get("ADOSIA_BLOCK_PRIVATE_NET", "").strip().lower() in ("1", "true", "yes")
+    ) or (not allow_private_lan)
+
+    ips = []
+    try:
+        ips.append(ipaddress.ip_address(host))
+    except ValueError:
+        try:
+            for info in socket.getaddrinfo(host, None):
+                addr_str = info[4][0].split("%", 1)[0]
+                ips.append(ipaddress.ip_address(addr_str))
+        except Exception as exc:
+            raise ValueError(f"Could not resolve endpoint host '{host}': {exc}") from exc
+
+    for ip in ips:
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise ValueError(f"Blocked unsafe outbound target IP ({ip}). Cloud metadata and link-local addresses are forbidden.")
+        if block_private and (ip.is_private or ip.is_loopback or ip.is_reserved):
+            raise ValueError(f"Blocked private/loopback outbound target ({ip}) in production network mode.")
+    return url
+
+
+def build_cardano_royalty_plan(line_royalties: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregate per-item designer royalties by designer_pkh and chunk into <=20-output Cardano txs.
+
+    Prevents Cardano 16 KB maxTxSize overflows on large multi-designer carts and enforces
+    the ledger min-UTxO floor (>= 1.2 ADA per on-chain designer payout output).
+    """
+    agg: Dict[str, Dict[str, Any]] = {}
+    for entry in line_royalties:
+        raw_ada = round(max(0.0, float(entry.get("royalty_ada") or 0.0)), 2)
+        if raw_ada <= 0.0:
+            continue
+        pkh = str(entry.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH).strip()
+        handle = str(entry.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE).strip()
+        addr = str(entry.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR).strip()
+        units = max(1, int(entry.get("units") or 1))
+        cur = agg.get(pkh)
+        if not cur:
+            agg[pkh] = {
+                "designer_pkh": pkh,
+                "designer_handle": handle,
+                "designer_address": addr,
+                "units": units,
+                "raw_royalty_ada": raw_ada,
+            }
+        else:
+            cur["units"] += units
+            cur["raw_royalty_ada"] = round(cur["raw_royalty_ada"] + raw_ada, 2)
+
+    splits: List[Dict[str, Any]] = []
+    for sp in sorted(agg.values(), key=lambda x: -float(x["raw_royalty_ada"])):
+        raw_ada = float(sp["raw_royalty_ada"])
+        payout_ada = round(max(MIN_ROYALTY_UTXO_ADA, raw_ada), 2)
+        splits.append(
+            {
+                "designer_pkh": sp["designer_pkh"],
+                "designer_handle": sp["designer_handle"],
+                "designer_address": sp["designer_address"],
+                "units": sp["units"],
+                "raw_royalty_ada": raw_ada,
+                "royalty_ada": payout_ada,
+                "min_utxo_floored": payout_ada > raw_ada,
+            }
+        )
+
+    chunks: List[Dict[str, Any]] = []
+    for idx in range(0, len(splits), MAX_ROYALTY_OUTPUTS_PER_TX):
+        batch = splits[idx : idx + MAX_ROYALTY_OUTPUTS_PER_TX]
+        chunk_num = len(chunks) + 1
+        # Conservative Cardano CBOR size estimate: ~2.8 KB base Plutus V3 bond tx + ~140 B per output
+        base_bytes = 2850 if chunk_num == 1 else 620
+        est_bytes = base_bytes + len(batch) * 145
+        chunks.append(
+            {
+                "chunk_index": chunk_num,
+                "includes_bond_cip68_update": chunk_num == 1,
+                "output_count": len(batch),
+                "total_ada": round(sum(float(x["royalty_ada"]) for x in batch), 2),
+                "estimated_tx_bytes": est_bytes,
+                "within_16kb_limit": est_bytes <= 16384,
+                "designers": [x["designer_handle"] for x in batch],
+            }
+        )
+
+    total_ada = round(sum(float(x["royalty_ada"]) for x in splits), 2)
+    return {
+        "splits": splits,
+        "chunks": chunks,
+        "unique_designers": len(splits),
+        "tx_chunk_count": max(1, len(chunks)),
+        "total_royalty_ada": total_ada,
+    }
+
+
+class SpaceFabApp:
+    """Application container tying together catalog, DB, riverArk clients, and Cardano oracle."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        models_dir: Optional[Path] = None,
+        ada_usd: float = DEFAULT_ADA_USD,
+    ):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.models_dir = Path(models_dir or (self.data_dir / "models"))
+        self.queue_dir = self.data_dir / "print-queue"
+        self.ada_usd = ada_usd
+
+        self.catalog = ModelCatalog(self.models_dir)
+        self.db = SpaceFabDB(self.data_dir / "spacefab.sqlite3", ada_usd=ada_usd)
+        self.auth = AuthManager(self.data_dir)
+        self.rate_limiter = RateLimiter()
+        self.oracle = Ed25519ShippingOracle.load_or_create(self.data_dir / "oracle.ed25519.hex")
+        self.sandbox_riverark = SandboxRiverArkClient(expiry_seconds=90)
+
+    def _riverark_for_printer(self, printer_with_secrets: Dict[str, Any]):
+        api_key = (printer_with_secrets.get("riverark_api_key") or "").strip()
+        if api_key:
+            base_url = printer_with_secrets.get("riverark_base_url") or "https://ark.riverark.io"
+            return RiverArkClient(api_key=api_key, base_url=base_url), False
+        return self.sandbox_riverark, True
+
+    def create_order_and_invoice(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
+        machine_id = str(payload.get("machine_id") or "").strip().upper()
+        buyer_name = str(payload.get("buyer_name") or "Community Buyer").strip()
+        shipping_address = str(payload.get("shipping_address") or "").strip()
+        shipping_zip = str(payload.get("shipping_zip") or "").strip()
+        buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
+        buyer_user_id = str(payload.get("buyer_user_id") or "").strip()
+        sort_strategy = str(payload.get("sort_strategy") or "best_value").strip().lower()
+
+        raw_cart = payload.get("cart_items")
+        if isinstance(raw_cart, list) and len(raw_cart) > 0:
+            return self._create_cart_order(
+                cart_items=raw_cart,
+                shipping_method=shipping_method,
+                machine_id=machine_id,
+                buyer_name=buyer_name,
+                shipping_address=shipping_address,
+                shipping_zip=shipping_zip,
+                buyer_region=buyer_region,
+                buyer_user_id=buyer_user_id,
+                sort_strategy=sort_strategy,
+            )
+
+        item_type = str(payload.get("item_type") or ("kit" if payload.get("kit_id") else "single")).strip().lower()
+        kit_id = str(payload.get("kit_id") or "").strip()
+        model_id = str(payload.get("model_id") or kit_id).strip()
+        material = str(payload.get("material") or "PLA").strip().upper()
+        color = str(payload.get("color") or "obsidian").strip().lower()
+        layer_height = str(payload.get("layer_height") or "0.20").strip()
+        infill_pct = max(10, min(100, int(payload.get("infill_pct") or 20)))
+        supports = bool(payload.get("supports", False))
+        quantity = max(1, int(payload.get("quantity") or 1))
+
+        parts_list = []
+        designer_handle = DEFAULT_RA_DESIGNER_HANDLE
+        designer_address = DEFAULT_RA_DESIGNER_ADDR
+        designer_pkh = DEFAULT_RA_DESIGNER_PKH
+        royalty_ada = 0.0
+        is_ra_official = False
+        req_mats: List[str] = []
+        if item_type == "kit":
+            kit = self.catalog.get_kit(
+                kit_id or model_id,
+                material=material,
+                layer_height=layer_height,
+                infill_pct=infill_pct,
+                supports=supports,
+                quantity=quantity,
+                shipping_method=shipping_method,
+            )
+            item_id = kit["kit_id"]
+            item_name = kit["name"]
+            quote = kit["quote"]
+            req_mats = list(kit.get("required_materials") or [])
+            designer_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+            designer_address = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+            designer_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(designer_address))
+            royalty_ada = round(float(kit.get("royalty_ada") or 0.0) * quantity, 2)
+            is_ra_official = bool(kit.get("is_ra_official", False))
+            parts_list = [
+                {
+                    "part_id": p["part_id"],
+                    "name": p["name"],
+                    "filename": p["filename"],
+                    "kit_id": kit["kit_id"],
+                    "quantity": int(p["quantity"]) * quantity,
+                    "role": p.get("role", ""),
+                }
+                for p in kit["parts"]
+            ]
+        else:
+            single = self.catalog.get_single_item(
+                model_id,
+                material=material,
+                layer_height=layer_height,
+                infill_pct=infill_pct,
+                supports=supports,
+                quantity=quantity,
+                shipping_method=shipping_method,
+            )
+            item_id = str(single["model_id"])
+            item_name = str(single["name"])
+            quote = single["quote"]
+            req_mats = list(single.get("required_materials") or [])
+            designer_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+            designer_address = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+            designer_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(designer_address))
+            royalty_ada = round(float(single.get("royalty_ada") or 0.0) * quantity, 2)
+            is_ra_official = bool(single.get("is_ra_official", False))
+            parts_list = [
+                {
+                    "part_id": item_id,
+                    "name": item_name,
+                    "filename": str(single["filename"]),
+                    "model_id": item_id,
+                    "quantity": quantity,
+                    "role": "Single printable part",
+                }
+            ]
+
+        # Enforce Quarantine & Material Safety Locks before taking payment
+        design_key = f"{item_type}:{item_id}"
+        ver_info = self.db.get_design_reviews(design_key)["verification"]
+        if ver_info.get("quarantined"):
+            raise ValueError(
+                f"Design '{item_name}' is currently quarantined for CAD revision "
+                f"({ver_info.get('quarantine_reason') or 'fit check pending v2'})."
+            )
+        if req_mats and material not in req_mats:
+            raise ValueError(
+                f"Material safety lock: '{item_name}' requires {' or '.join(req_mats)} "
+                f"({material} is disabled for heat/durability safety)."
+            )
+
+        # Re-quote shipping for the buyer's region (US / EU / UK / CA)
+        reg_ship = get_shipping_price(shipping_method, float(quote["filament_grams"]), region=buyer_region)
+        reg_total = round(float(quote["subtotal_usd"]) + float(reg_ship["price_usd"]), 2)
+        royalty_plan = build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": designer_pkh,
+                    "designer_handle": designer_handle,
+                    "designer_address": designer_address,
+                    "royalty_ada": royalty_ada,
+                    "units": quantity,
+                }
+            ]
+        )
+
+        return self._finalize_order(
+            item_type=item_type,
+            item_id=item_id,
+            item_name=item_name,
+            parts_list=parts_list,
+            material=material,
+            color=color,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            total_usd=reg_total,
+            shipping_method=str(reg_ship["id"]),
+            shipping_usd=float(reg_ship["price_usd"]),
+            filament_grams=float(quote["filament_grams"]),
+            print_hours=float(quote["print_hours"]),
+            invoice_items=[
+                {
+                    "description": f"Adosia {'Kit' if item_type == 'kit' else '3D Print'}: {item_name} ({material} {layer_height}mm x{quantity})",
+                    "amount": reg_total,
+                }
+            ],
+            machine_id=machine_id,
+            buyer_name=buyer_name,
+            shipping_address=shipping_address,
+            shipping_zip=shipping_zip,
+            buyer_region=buyer_region,
+            buyer_user_id=buyer_user_id,
+            sort_strategy=sort_strategy,
+            designer_handle=designer_handle,
+            designer_address=designer_address,
+            designer_pkh=designer_pkh,
+            royalty_ada=royalty_plan["total_royalty_ada"],
+            royalty_plan=royalty_plan,
+            ra_creator_fee_waiver_usd=round(float(quote.get("designer_fee_usd") or 0.0), 2) if is_ra_official else 0.0,
+        )
+
+    def _price_cart_lines(
+        self,
+        raw_cart: list,
+        shipping_method: str,
+        buyer_region: str = "US",
+    ) -> List[Dict[str, Any]]:
+        priced: List[Dict[str, Any]] = []
+        for line in raw_cart:
+            l_type = str(line.get("item_type") or ("kit" if line.get("kit_id") else "single")).lower()
+            l_mat = str(line.get("material") or "PETG").upper()
+            l_col = str(line.get("color") or "signal").lower()
+            l_lh = str(line.get("layer_height") or "0.20")
+            l_inf = max(10, min(100, int(line.get("infill_pct") or 20)))
+            l_sup = bool(line.get("supports", False))
+            l_qty = max(1, int(line.get("quantity") or 1))
+
+            if l_type == "kit":
+                kid = str(line.get("kit_id") or line.get("model_id") or "").strip()
+                kit = self.catalog.get_kit(
+                    kid,
+                    material=l_mat,
+                    layer_height=l_lh,
+                    infill_pct=l_inf,
+                    supports=l_sup,
+                    quantity=l_qty,
+                    shipping_method=shipping_method,
+                )
+                q = kit["quote"]
+                line_print = round(float(q.get("item_price_usd") or q["subtotal_usd"]), 2)
+                line_vol = round(float(kit["volume_cm3"]) * l_qty, 2)
+                line_roy = round(float(kit.get("royalty_ada") or 0.0) * l_qty, 2)
+                line_ra_waiver = round(float(q.get("designer_fee_usd") or 0.0), 2) if bool(kit.get("is_ra_official", False)) else 0.0
+                d_handle = str(kit.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+                d_addr = str(kit.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+                d_pkh = str(kit.get("designer_pkh") or derive_pkh_from_address(d_addr))
+                name = kit["name"]
+                thumb_url = kit.get("thumb_url", "")
+                part_count = kit["part_count"]
+                parts_expanded = [
+                    {
+                        "part_id": p["part_id"],
+                        "name": f"{p['name']} [{l_mat}/{l_col}]",
+                        "filename": p["filename"],
+                        "kit_id": kit["kit_id"],
+                        "quantity": int(p["quantity"]) * l_qty,
+                        "role": p.get("role", ""),
+                    }
+                    for p in kit["parts"]
+                ]
+            else:
+                mid = str(line.get("model_id") or "").strip()
+                single = self.catalog.get_single_item(
+                    mid,
+                    material=l_mat,
+                    layer_height=l_lh,
+                    infill_pct=l_inf,
+                    supports=l_sup,
+                    quantity=l_qty,
+                    shipping_method=shipping_method,
+                )
+                q = single["quote"]
+                line_print = round(float(q.get("item_price_usd") or q["subtotal_usd"]), 2)
+                line_vol = round(float(single["volume_cm3"]) * l_qty, 2)
+                line_roy = round(float(single.get("royalty_ada") or 0.0) * l_qty, 2)
+                line_ra_waiver = round(float(q.get("designer_fee_usd") or 0.0), 2) if bool(single.get("is_ra_official", False)) else 0.0
+                d_handle = str(single.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)
+                d_addr = str(single.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
+                d_pkh = str(single.get("designer_pkh") or derive_pkh_from_address(d_addr))
+                name = str(single["name"])
+                thumb_url = str(single.get("thumb_url") or "")
+                part_count = 1
+                parts_expanded = [
+                    {
+                        "part_id": str(single["model_id"]),
+                        "name": f"{name} [{l_mat}/{l_col}]",
+                        "filename": str(single["filename"]),
+                        "model_id": str(single["model_id"]),
+                        "quantity": l_qty,
+                        "role": "Single printable part",
+                    }
+                ]
+
+            priced.append(
+                {
+                    "item_type": l_type,
+                    "model_id": line.get("kit_id") if l_type == "kit" else line.get("model_id"),
+                    "name": name,
+                    "material": l_mat,
+                    "color": l_col,
+                    "layer_height": l_lh,
+                    "infill_pct": l_inf,
+                    "supports": l_sup,
+                    "quantity": l_qty,
+                    "part_count": part_count,
+                    "line_print_usd": line_print,
+                    "grams": round(float(q["filament_grams"]), 1),
+                    "hours": round(float(q["print_hours"]), 2),
+                    "volume_cm3": line_vol,
+                    "royalty_ada": line_roy,
+                    "ra_creator_fee_waiver_usd": line_ra_waiver,
+                    "designer_handle": d_handle,
+                    "designer_address": d_addr,
+                    "designer_pkh": d_pkh,
+                    "thumb_url": thumb_url,
+                    "parts_expanded": parts_expanded,
+                }
+            )
+        return priced
+
+    def _plan_cart_shipments(
+        self,
+        priced_lines: List[Dict[str, Any]],
+        shipping_method: str,
+        buyer_region: str = "US",
+        preferred_machine_id: str = "",
+        buyer_zip: str = "",
+        sort_strategy: str = "best_value",
+    ) -> List[Dict[str, Any]]:
+        """Partition cart items into the minimum number of bonded operator sub-orders.
+
+        Ranks eligible printers by Price/Cost + Delivery Time (cheaper/faster bids carry
+        higher ADA bond slash risk) and splits large/mixed carts only when necessary.
+        """
+        if not priced_lines:
+            return []
+
+        all_mats = sorted({str(x["material"]).upper() for x in priced_lines})
+        total_print = round(sum(float(x["line_print_usd"]) for x in priced_lines), 2)
+        total_hours = round(sum(float(x["hours"]) for x in priced_lines), 2)
+        ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in priced_lines]
+        combined = quote_combined_cart_shipping(ship_lines, shipping_method=shipping_method, print_subtotal_usd=total_print, region=buyer_region)
+        ship_usd = float(combined["selected"]["price_usd"])
+        grand_total = round(total_print + BASE_HANDLING_USD + ship_usd, 2)
+
+        pref = (preferred_machine_id or "").strip().upper()
+        if pref == "POOL":
+            return [{"printer": {"machine_id": "POOL", "display_name": "Open Maker Pool (Uber Dispatch)", "region_code": buyer_region}, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+        if pref and pref != "AUTO":
+            p = self.db.get_printer(pref)
+            if p:
+                return [{"printer": p, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+
+        all_royalty_ada = round(sum(float(x.get("royalty_ada") or 0.0) for x in priced_lines), 2)
+        single_eligible = self.db.filter_eligible_printers(
+            all_mats,
+            min_cap_usd=grand_total,
+            buyer_region=buyer_region,
+            buyer_zip=buyer_zip,
+            base_print_usd=total_print,
+            shipping_usd=ship_usd,
+            print_hours=total_hours,
+            sort_strategy=sort_strategy,
+            required_royalty_ada=all_royalty_ada,
+        )
+        if single_eligible:
+            return [{"printer": single_eligible[0], "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+
+        # Greedy multi-operator split: assign each line to the best-priced/fastest compatible printer
+        pool = self.db.filter_eligible_printers(
+            [],
+            min_cap_usd=0.0,
+            buyer_region=buyer_region,
+            buyer_zip=buyer_zip,
+            sort_strategy=sort_strategy,
+        )
+        remaining_cap: Dict[str, float] = {p["machine_id"]: float(p["available_cap_usd"]) for p in pool}
+        buckets: Dict[str, Dict[str, Any]] = {}
+        bucket_order: List[str] = []
+
+        for line in sorted(priced_lines, key=lambda x: -float(x["line_print_usd"])):
+            mat = str(line["material"]).upper()
+            needed = float(line["line_print_usd"]) + BASE_HANDLING_USD + 6.0
+            chosen = None
+            # Prefer an operator already in this cart to maximize combined-box shipping
+            for mid in bucket_order:
+                p = buckets[mid]["printer"]
+                if mat in set(p.get("supported_materials") or []) and remaining_cap.get(mid, 0.0) >= float(line["line_print_usd"]):
+                    chosen = p
+                    break
+            if not chosen:
+                for p in pool:
+                    if mat in set(p.get("supported_materials") or []) and remaining_cap.get(p["machine_id"], 0.0) >= needed:
+                        chosen = p
+                        break
+            if not chosen:
+                for p in pool:
+                    if mat in set(p.get("supported_materials") or []) and remaining_cap.get(p["machine_id"], 0.0) >= float(line["line_print_usd"]):
+                        chosen = p
+                        break
+            if not chosen:
+                raise ValueError(
+                    f"Unable to place {line['name']} ({mat}, ${line['line_print_usd']:.2f}) - "
+                    "no active bonded printer has matching material & remaining bond capacity."
+                )
+            mid = chosen["machine_id"]
+            if mid not in buckets:
+                buckets[mid] = {"printer": chosen, "lines": []}
+                bucket_order.append(mid)
+            buckets[mid]["lines"].append(line)
+            remaining_cap[mid] = round(max(0.0, remaining_cap[mid] - float(line["line_print_usd"])), 2)
+
+        groups: List[Dict[str, Any]] = []
+        for mid in bucket_order:
+            glines = buckets[mid]["lines"]
+            g_print = round(sum(float(x["line_print_usd"]) for x in glines), 2)
+            g_ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in glines]
+            g_comb = quote_combined_cart_shipping(g_ship_lines, shipping_method=shipping_method, print_subtotal_usd=g_print, region=buyer_region)
+            g_total = round(g_print + BASE_HANDLING_USD + float(g_comb["selected"]["price_usd"]), 2)
+            groups.append({"printer": buckets[mid]["printer"], "lines": glines, "combined_shipping": g_comb, "total_usd": g_total})
+        return groups
+
+    def quote_cart(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Compute exact backend combined-box shipping, price+delivery routing, multi-operator split & Cardano royalty chunks."""
+        raw_cart = payload.get("cart_items") or []
+        shipping_method = str(payload.get("shipping_method") or "usps_ground").strip().lower()
+        buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
+        buyer_zip = str(payload.get("shipping_zip") or "").strip()
+        sort_strategy = str(payload.get("sort_strategy") or "best_value").strip().lower()
+        if not isinstance(raw_cart, list) or not raw_cart:
+            return {
+                "items": [],
+                "print_subtotal_usd": 0.0,
+                "handling_usd": 0.0,
+                "shipping_usd": 0.0,
+                "total_usd": 0.0,
+                "royalty_ada": 0.0,
+                "combined_shipping": None,
+                "dual_rail": compute_dual_rail_pricing(0.50),
+                "eligible_printers": self.db.filter_eligible_printers([], min_cap_usd=0.0, buyer_region=buyer_region, buyer_zip=buyer_zip, sort_strategy=sort_strategy),
+                "shipment_count": 0,
+                "royalty_plan": build_cardano_royalty_plan([]),
+            }
+
+        priced_lines = self._price_cart_lines(raw_cart, shipping_method=shipping_method, buyer_region=buyer_region)
+        ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in priced_lines]
+        total_print_usd = round(sum(float(x["line_print_usd"]) for x in priced_lines), 2)
+        total_grams = round(sum(float(x["grams"]) for x in priced_lines), 1)
+        total_hours = round(sum(float(x["hours"]) for x in priced_lines), 2)
+        total_vol = round(sum(float(x["volume_cm3"]) for x in priced_lines), 1)
+
+        royalty_plan = build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": x["designer_pkh"],
+                    "designer_handle": x["designer_handle"],
+                    "designer_address": x["designer_address"],
+                    "royalty_ada": x["royalty_ada"],
+                    "units": x["quantity"],
+                }
+                for x in priced_lines
+            ]
+        )
+
+        combined = quote_combined_cart_shipping(
+            line_items=ship_lines,
+            shipping_method=shipping_method,
+            print_subtotal_usd=total_print_usd,
+            region=buyer_region,
+        )
+        ship_usd = float(combined["selected"]["price_usd"])
+        grand_total = round(total_print_usd + BASE_HANDLING_USD + ship_usd, 2)
+        cart_materials = sorted({str(line["material"]).upper() for line in priced_lines})
+        eligible = self.db.filter_eligible_printers(
+            cart_materials,
+            min_cap_usd=grand_total,
+            buyer_region=buyer_region,
+            buyer_zip=buyer_zip,
+            base_print_usd=total_print_usd,
+            shipping_usd=ship_usd,
+            print_hours=total_hours,
+            sort_strategy=sort_strategy,
+            required_royalty_ada=royalty_plan["total_royalty_ada"],
+        )
+
+        shipment_plan: List[Dict[str, Any]] = []
+        try:
+            groups = self._plan_cart_shipments(
+                priced_lines,
+                shipping_method=shipping_method,
+                buyer_region=buyer_region,
+                buyer_zip=buyer_zip,
+                sort_strategy=sort_strategy,
+            )
+            if len(groups) > 1:
+                ship_usd = round(sum(float(g["combined_shipping"]["selected"]["price_usd"]) for g in groups), 2)
+                handling_total = round(BASE_HANDLING_USD * len(groups), 2)
+                grand_total = round(total_print_usd + handling_total + ship_usd, 2)
+            else:
+                handling_total = BASE_HANDLING_USD
+                if eligible and eligible[0].get("bid_quote"):
+                    grand_total = float(eligible[0]["bid_quote"]["operator_total_usd"])
+            for g in groups:
+                bq = g["printer"].get("bid_quote") or {}
+                shipment_plan.append(
+                    {
+                        "machine_id": g["printer"]["machine_id"],
+                        "display_name": g["printer"]["display_name"],
+                        "region_code": g["printer"]["region_code"],
+                        "item_count": len(g["lines"]),
+                        "total_usd": float(bq.get("operator_total_usd") or g["total_usd"]),
+                        "est_delivery_days": int(bq.get("est_delivery_days") or 4),
+                        "price_multiplier": float(bq.get("price_multiplier") or g["printer"].get("price_multiplier") or 1.0),
+                        "slash_multiplier": float(bq.get("slash_multiplier") or g["printer"].get("slash_multiplier") or 2.0),
+                    }
+                )
+        except ValueError:
+            handling_total = BASE_HANDLING_USD
+
+        total_ra_waiver = round(sum(float(x.get("ra_creator_fee_waiver_usd") or 0.0) for x in priced_lines), 2)
+        public_items = [{k: v for k, v in x.items() if k != "parts_expanded"} for x in priced_lines]
+        return {
+            "items": public_items,
+            "print_subtotal_usd": total_print_usd,
+            "handling_usd": handling_total,
+            "shipping_usd": ship_usd,
+            "total_usd": grand_total,
+            "total_grams": total_grams,
+            "total_hours": total_hours,
+            "total_volume_cm3": total_vol,
+            "royalty_ada": royalty_plan["total_royalty_ada"],
+            "royalty_plan": royalty_plan,
+            "required_materials": cart_materials,
+            "buyer_region": buyer_region,
+            "combined_shipping": combined,
+            "dual_rail": compute_dual_rail_pricing(grand_total, ra_creator_fee_waiver_usd=total_ra_waiver),
+            "eligible_printers": eligible,
+            "shipment_count": max(1, len(shipment_plan)),
+            "shipment_plan": shipment_plan,
+        }
+
+    def _create_cart_order(
+        self,
+        cart_items: list,
+        shipping_method: str,
+        machine_id: str,
+        buyer_name: str,
+        shipping_address: str,
+        shipping_zip: str,
+        buyer_region: str = "US",
+        buyer_user_id: str = "",
+        sort_strategy: str = "best_value",
+    ) -> Dict[str, Any]:
+        """Create unified or auto-split multi-operator cart orders with aggregated chunked designer royalties."""
+        priced_lines = self._price_cart_lines(cart_items, shipping_method=shipping_method, buyer_region=buyer_region)
+        groups = self._plan_cart_shipments(
+            priced_lines,
+            shipping_method=shipping_method,
+            buyer_region=buyer_region,
+            preferred_machine_id=machine_id,
+            buyer_zip=shipping_zip,
+            sort_strategy=sort_strategy,
+        )
+
+        created_responses: List[Dict[str, Any]] = []
+        for g in groups:
+            glines = g["lines"]
+            g_parts = []
+            for ln in glines:
+                g_parts.extend(ln["parts_expanded"])
+            g_grams = round(sum(float(x["grams"]) for x in glines), 1)
+            g_hours = round(sum(float(x["hours"]) for x in glines), 2)
+            g_qty = sum(int(x["quantity"]) for x in glines)
+            g_mats = sorted({str(x["material"]).upper() for x in glines})
+            g_names = [f"{x['quantity']}x {x['name']}" for x in glines]
+            summary_name = (
+                g_names[0]
+                if len(g_names) == 1
+                else f"Order ({len(glines)} items: {', '.join(g_names[:2])}" + ("..." if len(g_names) > 2 else "") + ")"
+            )
+            g_royalty_plan = build_cardano_royalty_plan(
+                [
+                    {
+                        "designer_pkh": x["designer_pkh"],
+                        "designer_handle": x["designer_handle"],
+                        "designer_address": x["designer_address"],
+                        "royalty_ada": x["royalty_ada"],
+                        "units": x["quantity"],
+                    }
+                    for x in glines
+                ]
+            )
+            top_designer = g_royalty_plan["splits"][0] if g_royalty_plan["splits"] else {
+                "designer_handle": DEFAULT_RA_DESIGNER_HANDLE,
+                "designer_address": DEFAULT_RA_DESIGNER_ADDR,
+                "designer_pkh": DEFAULT_RA_DESIGNER_PKH,
+            }
+            ship = g["combined_shipping"]["selected"]
+            target_mid = str(g["printer"]["machine_id"]) if (not machine_id or machine_id.upper() == "AUTO") else machine_id
+            resp = self._finalize_order(
+                item_type="bundle",
+                item_id=f"CART-{len(glines)}ITEMS",
+                item_name=summary_name[:120],
+                parts_list=g_parts,
+                material=str(glines[0]["material"]),
+                color=str(glines[0]["color"]),
+                layer_height=str(glines[0]["layer_height"]),
+                infill_pct=int(glines[0]["infill_pct"]),
+                supports=any(bool(x["supports"]) for x in glines),
+                quantity=g_qty,
+                total_usd=float(g["total_usd"]),
+                shipping_method=str(ship["id"]),
+                shipping_usd=float(ship["price_usd"]),
+                filament_grams=g_grams,
+                print_hours=g_hours,
+                invoice_items=[{"description": f"Adosia {summary_name}"[:180], "amount": float(g["total_usd"])}],
+                machine_id=target_mid,
+                buyer_name=buyer_name,
+                shipping_address=shipping_address,
+                shipping_zip=shipping_zip,
+                buyer_region=buyer_region,
+                buyer_user_id=buyer_user_id,
+                sort_strategy=sort_strategy,
+                designer_handle=str(top_designer["designer_handle"]),
+                designer_address=str(top_designer["designer_address"]),
+                designer_pkh=str(top_designer["designer_pkh"]),
+                royalty_ada=g_royalty_plan["total_royalty_ada"],
+                required_materials=g_mats,
+                royalty_plan=g_royalty_plan,
+                ra_creator_fee_waiver_usd=round(sum(float(x.get("ra_creator_fee_waiver_usd") or 0.0) for x in glines), 2),
+            )
+            created_responses.append(resp)
+
+        primary = created_responses[0]
+        if len(created_responses) > 1:
+            primary["split_orders"] = created_responses
+            primary["shipment_count"] = len(created_responses)
+        return primary
+
+    def _finalize_order(
+        self,
+        item_type: str,
+        item_id: str,
+        item_name: str,
+        parts_list: list,
+        material: str,
+        color: str,
+        layer_height: str,
+        infill_pct: int,
+        supports: bool,
+        quantity: int,
+        total_usd: float,
+        shipping_method: str,
+        shipping_usd: float,
+        filament_grams: float,
+        print_hours: float,
+        invoice_items: list,
+        machine_id: str,
+        buyer_name: str,
+        shipping_address: str,
+        shipping_zip: str,
+        buyer_region: str = "US",
+        buyer_user_id: str = "",
+        sort_strategy: str = "best_value",
+        designer_handle: str = DEFAULT_RA_DESIGNER_HANDLE,
+        designer_address: str = DEFAULT_RA_DESIGNER_ADDR,
+        designer_pkh: str = DEFAULT_RA_DESIGNER_PKH,
+        royalty_ada: float = 0.0,
+        required_materials: Optional[List[str]] = None,
+        royalty_plan: Optional[Dict[str, Any]] = None,
+        ra_creator_fee_waiver_usd: float = 0.0,
+    ) -> Dict[str, Any]:
+        req_mats = sorted({str(m).strip().upper() for m in (required_materials or [material]) if str(m).strip()})
+        requested_mid = (machine_id or "").strip()
+        base_print_usd = round(max(1.0, float(total_usd) - float(shipping_usd) - BASE_HANDLING_USD), 2)
+        now = int(time.time())
+        order_id = f"ADO-{uuid.uuid4().hex[:8].upper()}"
+        trade_no = f"FAB-{order_id}"
+        rplan = royalty_plan or build_cardano_royalty_plan(
+            [
+                {
+                    "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+                    "designer_handle": designer_handle,
+                    "designer_address": designer_address,
+                    "royalty_ada": royalty_ada,
+                    "units": quantity,
+                }
+            ]
+        )
+
+        # Uber-style Open Maker Pool Broadcast: no fiat collected until a qualified bonded operator claims the job!
+        if requested_mid.upper() == "POOL":
+            order_record = {
+                "order_id": order_id,
+                "model_id": item_id,
+                "model_name": item_name,
+                "item_type": item_type,
+                "parts_json": json.dumps(parts_list),
+                "material": material,
+                "color": color,
+                "layer_height": layer_height,
+                "infill_pct": infill_pct,
+                "supports": 1 if supports else 0,
+                "quantity": quantity,
+                "total_usd": round(float(total_usd), 2),
+                "shipping_method": shipping_method,
+                "shipping_usd": shipping_usd,
+                "filament_grams": filament_grams,
+                "print_hours": print_hours,
+                "machine_id": "POOL",
+                "buyer_name": buyer_name,
+                "shipping_address": shipping_address,
+                "shipping_zip": shipping_zip,
+                "buyer_region": buyer_region,
+                "buyer_user_id": buyer_user_id,
+                "trade_no": trade_no,
+                "invoice_ref": "",
+                "bolt11": "",
+                "provider_invoice_id": "",
+                "quote_expiration": "",
+                "quote_expires_at": now + 1800,
+                "sandbox": 1,
+                "payment_status": "awaiting_operator",
+                "fulfillment_status": "open_for_claim",
+                "ship_deadline_at": now + 48 * 3600,
+                "created_at": now,
+                "payment_rail": "riverark",
+                "stripe_payment_intent_id": "",
+                "designer_handle": designer_handle,
+                "designer_address": designer_address,
+                "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+                "royalty_ada": round(max(0.0, float(rplan["total_royalty_ada"])), 2),
+                "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
+                "royalty_splits_json": json.dumps(rplan["splits"]),
+                "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
+                "price_multiplier": 1.0,
+                "turnaround_hours": 48,
+                "slash_multiplier": compute_slash_multiplier(1.0, 48),
+                "est_delivery_days": 4,
+                "released_from": "",
+                "ra_creator_fee_waiver_usd": round(max(0.0, float(ra_creator_fee_waiver_usd or 0.0)), 2),
+            }
+            created = self.db.create_order(order_record)
+            out = self._format_order_response(created)
+            out["royalty_plan"] = rplan
+            out["awaiting_operator_claim"] = True
+            return out
+
+        if not requested_mid or requested_mid.lower() == "auto":
+            eligible = self.db.filter_eligible_printers(
+                req_mats,
+                min_cap_usd=total_usd,
+                buyer_region=buyer_region,
+                buyer_zip=shipping_zip,
+                base_print_usd=base_print_usd,
+                shipping_usd=shipping_usd,
+                print_hours=print_hours,
+                sort_strategy=sort_strategy,
+                required_royalty_ada=float(rplan["total_royalty_ada"]),
+            )
+            if not eligible:
+                raise ValueError(
+                    f"No active ADA-bonded printer currently supports {', '.join(req_mats)} "
+                    f"with ${total_usd:.2f} available bond capacity and sufficient Wallet B royalty ADA."
+                )
+            machine_id = str(eligible[0]["machine_id"])
+            printer = self.db.get_printer(machine_id, include_secrets=True)
+        else:
+            machine_id = requested_mid.upper()
+            printer = self.db.get_printer(machine_id, include_secrets=True)
+
+        if not printer:
+            raise ValueError(f"Unknown printer machine_id: {machine_id}")
+        if printer["status"] != "Active":
+            raise ValueError(f"Printer {machine_id} is currently {printer['status']} and not accepting orders.")
+        if (
+            os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes")
+            and not printer.get("onchain_verified")
+        ):
+            raise ValueError(
+                f"Printer {machine_id} does not have a verified on-chain Cardano ADA bond UTxO synced via Koios/Kupo."
+            )
+        supported = set(printer.get("supported_materials") or [])
+        missing_mats = [m for m in req_mats if m not in supported]
+        if missing_mats:
+            raise ValueError(
+                f"Printer {machine_id} only supports {', '.join(printer.get('supported_materials') or [])} "
+                f"and cannot print {', '.join(missing_mats)}. Choose a compatible printer or use Auto-Match."
+            )
+
+        # Validate operator's unlocked Wallet B ADA covers designer royalties + oracle fee + tx gas
+        req_roy_ada = round(max(0.0, float(rplan["total_royalty_ada"])) + DEFAULT_ORACLE_FEE_ADA + 0.30, 2)
+        avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
+        if float(rplan["total_royalty_ada"]) > 0 and avail_roy_ada < req_roy_ada:
+            raise ValueError(
+                f"Printer {machine_id} only has {avail_roy_ada:.2f} available ADA in Wallet B, "
+                f"but this job requires {req_roy_ada:.2f} ADA for designer royalties, oracle fee, and Cardano tx gas. "
+                "Top up Wallet B or choose another bonded printer."
+            )
+
+        pm = float(printer.get("price_multiplier") or 1.0)
+        ta_hours = int(printer.get("turnaround_hours") or 48)
+        slash_mult = float(printer.get("slash_multiplier") or compute_slash_multiplier(pm, ta_hours))
+        designer_fee_usd = round(max(0.0, float(rplan["total_royalty_ada"])) * float(self.ada_usd), 2)
+        operator_work_usd = max(0.50, round(base_print_usd - designer_fee_usd, 2))
+        adjusted_total = round(max(0.50, operator_work_usd * pm) + designer_fee_usd + BASE_HANDLING_USD + float(shipping_usd), 2)
+
+        if adjusted_total > printer["available_cap_usd"]:
+            raise ValueError(
+                f"Order total (${adjusted_total:.2f}) exceeds {machine_id}'s available ADA-bonded cap "
+                f"(${printer['available_cap_usd']:.2f}). Choose a higher-bonded printer or top up bond."
+            )
+        bond_usd = float(printer.get("bond_ada") or 0.0) * float(self.ada_usd)
+        required_bond_usd = round(adjusted_total * slash_mult, 2)
+        if bond_usd < required_bond_usd:
+            raise ValueError(
+                f"{machine_id}'s bid rate ({pm:.2f}x / {ta_hours}h SLA -> {slash_mult:.2f}x slash risk) "
+                f"requires ${required_bond_usd:.2f} in ADA bond, but only ${bond_usd:.2f} is bonded."
+            )
+
+        transit_hrs = estimate_transit_hours(
+            printer.get("region_code", "US-EAST"),
+            printer.get("postal_code", ""),
+            buyer_region or "US",
+            shipping_zip or "",
+        )
+        est_deliv_hrs = float(printer.get("active_queue_hours") or 0.0) + float(print_hours or 2.0) + ta_hours + transit_hrs
+        est_delivery_days = max(1, int(round(est_deliv_hrs / 24.0)))
+
+        # Bill the discounted (-2% + waived RA Official creator fee) Bitcoin / riverArk USD amount
+        ra_waiver = round(max(0.0, float(ra_creator_fee_waiver_usd or 0.0)), 2)
+        ra_invoice_usd = float(
+            compute_dual_rail_pricing(adjusted_total, ra_creator_fee_waiver_usd=ra_waiver)["riverark_total_usd"]
+        )
+        final_invoice_items = list(invoice_items)
+        if final_invoice_items:
+            final_invoice_items = [dict(final_invoice_items[0], amount=ra_invoice_usd)]
+
+        client, is_sandbox = self._riverark_for_printer(printer)
+
+        inv_resp = client.create_invoice(
+            machine_id=machine_id,
+            trade_no=trade_no,
+            items=final_invoice_items,
+            currency="USD",
+        )
+        inv_data = inv_resp.get("data", inv_resp)
+        meta = inv_data.get("metadata") or {}
+        exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
+
+        order_record = {
+            "order_id": order_id,
+            "model_id": item_id,
+            "model_name": item_name,
+            "item_type": item_type,
+            "parts_json": json.dumps(parts_list),
+            "material": material,
+            "color": color,
+            "layer_height": layer_height,
+            "infill_pct": infill_pct,
+            "supports": 1 if supports else 0,
+            "quantity": quantity,
+            "total_usd": adjusted_total,
+            "shipping_method": shipping_method,
+            "shipping_usd": shipping_usd,
+            "filament_grams": filament_grams,
+            "print_hours": print_hours,
+            "machine_id": machine_id,
+            "buyer_name": buyer_name,
+            "shipping_address": shipping_address,
+            "shipping_zip": shipping_zip,
+            "buyer_region": buyer_region,
+            "buyer_user_id": buyer_user_id,
+            "trade_no": trade_no,
+            "invoice_ref": str(inv_data.get("reference") or ""),
+            "bolt11": str(meta.get("bolt11_invoice") or ""),
+            "provider_invoice_id": str(inv_data.get("provider_invoice_id") or ""),
+            "quote_expiration": str(meta.get("quote_expiration") or ""),
+            "quote_expires_at": now + exp_sec,
+            "sandbox": 1 if is_sandbox else 0,
+            "payment_status": "pending",
+            "fulfillment_status": "awaiting_payment",
+            "ship_deadline_at": now + ta_hours * 3600,
+            "created_at": now,
+            "payment_rail": "riverark",
+            "stripe_payment_intent_id": "",
+            "designer_handle": designer_handle,
+            "designer_address": designer_address,
+            "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
+            "royalty_ada": round(max(0.0, float(rplan["total_royalty_ada"])), 2),
+            "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
+            "royalty_splits_json": json.dumps(rplan["splits"]),
+            "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
+            "price_multiplier": pm,
+            "turnaround_hours": ta_hours,
+            "slash_multiplier": slash_mult,
+            "est_delivery_days": est_delivery_days,
+            "released_from": "",
+            "ra_creator_fee_waiver_usd": ra_waiver,
+        }
+        created = self.db.create_order(order_record)
+        out = self._format_order_response(created)
+        out["royalty_plan"] = rplan
+        return out
+
+    def pay_order_with_card(self, order_id: str, card_method: str = "visa") -> Dict[str, Any]:
+        """Settle an order via Visa / Mastercard / Apple Pay using Stripe Connect Direct Charge."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] == "paid":
+            return self._format_order_response(order)
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError(f"Printer not found: {order['machine_id']}")
+        if not printer.get("accepts_card", True):
+            raise ValueError(f"Printer {order['machine_id']} does not accept Visa/Card payments; use riverArk USD.")
+
+        dual = compute_dual_rail_pricing(float(order["total_usd"]))
+        card_total = float(dual["card_total_usd"])
+        app_fee = round(float(order["total_usd"]) * DEFAULT_PLATFORM_FEE_PCT, 2)
+        stripe = get_stripe_client(stripe_account_id=str(printer.get("stripe_account_id") or ""))
+        intent = stripe.create_payment_intent(
+            amount_usd=card_total,
+            order_id=order_id,
+            description=f"Adosia Space Fab ({card_method.upper()}): {order['model_name']}",
+            application_fee_usd=app_fee,
+        )
+
+        now = int(time.time())
+        if intent.get("status") == "succeeded":
+            order = self.db.update_order(
+                order_id,
+                {
+                    "payment_rail": "stripe_card",
+                    "stripe_payment_intent_id": intent["payment_intent_id"],
+                    "payment_status": "paid",
+                    "fulfillment_status": "queued",
+                    "paid_at": now,
+                    "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
+                },
+            )
+            if printer.get("printer_driver") in ("sim", "manual"):
+                order = self.dispatch_order(order_id)["order"]
+        else:
+            order = self.db.update_order(
+                order_id,
+                {
+                    "payment_rail": "stripe_card",
+                    "stripe_payment_intent_id": intent["payment_intent_id"],
+                },
+            )
+        resp = self._format_order_response(order)
+        resp["stripe"] = intent
+        return resp
+
+    def poll_order_status(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] == "paid":
+            return self._format_order_response(order)
+        if order["payment_status"] == "awaiting_operator" or order["fulfillment_status"] == "open_for_claim":
+            resp = self._format_order_response(order)
+            resp["awaiting_operator_claim"] = True
+            return resp
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError(f"Printer missing for order {order_id}")
+        client, _ = self._riverark_for_printer(printer)
+
+        resp = client.get_invoice_status(order["invoice_ref"])
+        data = resp.get("data", resp)
+        status = str(data.get("status") or "pending")
+
+        # Authoritative check: both reference and trade_no must match our order
+        if (
+            status == "paid"
+            and data.get("reference") == order["invoice_ref"]
+            and data.get("trade_no") == order["trade_no"]
+        ):
+            now = int(time.time())
+            order = self.db.update_order(
+                order_id,
+                {
+                    "payment_status": "paid",
+                    "fulfillment_status": "queued",
+                    "paid_at": now,
+                    "ship_deadline_at": now + SHIP_DEADLINE_SECONDS,
+                },
+            )
+            # Auto-dispatch immediately for local simulator printers
+            if printer.get("printer_driver") in ("sim", "manual"):
+                order = self.dispatch_order(order_id)["order"]
+        elif status in ("timed_out", "cancelled", "error"):
+            order = self.db.update_order(order_id, {"payment_status": status})
+
+        return self._format_order_response(order)
+
+    def renew_order_invoice(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] == "paid":
+            return self._format_order_response(order)
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError("Printer not found.")
+        client, is_sandbox = self._riverark_for_printer(printer)
+
+        # Try to cancel previous invoice; 409 means it was paid at the last second!
+        if order["invoice_ref"]:
+            try:
+                client.cancel_invoice(order["invoice_ref"])
+            except RiverArkAPIError as exc:
+                if exc.status == 409:
+                    return self.poll_order_status(order_id)
+
+        # Bump attempt suffix on trade_no (-R1, -R2, ...)
+        m = re.search(r"-R(\d+)$", order["trade_no"])
+        next_n = int(m.group(1)) + 1 if m else 1
+        base_trade = re.sub(r"-R\d+$", "", order["trade_no"])
+        new_trade_no = f"{base_trade}-R{next_n}"
+
+        ra_renew_usd = float(
+            compute_dual_rail_pricing(
+                float(order["total_usd"]),
+                ra_creator_fee_waiver_usd=float(order.get("ra_creator_fee_waiver_usd") or 0.0),
+            )["riverark_total_usd"]
+        )
+        inv_resp = client.create_invoice(
+            machine_id=order["machine_id"],
+            trade_no=new_trade_no,
+            items=[
+                {
+                    "description": f"Adosia 3D Print: {order['model_name']} ({order['material']} x{order['quantity']})",
+                    "amount": ra_renew_usd,
+                }
+            ],
+            currency="USD",
+        )
+        inv_data = inv_resp.get("data", inv_resp)
+        meta = inv_data.get("metadata") or {}
+        exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
+        now = int(time.time())
+
+        updated = self.db.update_order(
+            order_id,
+            {
+                "trade_no": new_trade_no,
+                "invoice_ref": str(inv_data.get("reference") or ""),
+                "bolt11": str(meta.get("bolt11_invoice") or ""),
+                "provider_invoice_id": str(inv_data.get("provider_invoice_id") or ""),
+                "quote_expiration": str(meta.get("quote_expiration") or ""),
+                "quote_expires_at": now + exp_sec,
+                "sandbox": 1 if is_sandbox else 0,
+                "payment_status": "pending",
+            },
+        )
+        return self._format_order_response(updated)
+
+    def simulate_sandbox_payment(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if not order["sandbox"]:
+            raise ValueError("Cannot simulate payment on a live riverArk order.")
+        self.sandbox_riverark.simulate_payment(order["invoice_ref"])
+        return self.poll_order_status(order_id)
+
+    def build_order_stl_bundle_zip(self, order_id: str) -> bytes:
+        """Package every STL file for an order (single, kit, or cart bundle) + print sheet into a ZIP archive."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+
+        buf = io.BytesIO()
+        parts = []
+        try:
+            parts = json.loads(order.get("parts_json") or "[]")
+        except Exception:
+            parts = []
+
+        added_files: List[str] = []
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, part in enumerate(parts, start=1):
+                qty = max(1, int(part.get("quantity") or 1))
+                fname = str(part.get("filename") or "").strip()
+                kit_id = str(part.get("kit_id") or "").strip()
+                mid = str(part.get("model_id") or "").strip()
+                stl_path: Optional[Path] = None
+                try:
+                    if kit_id and fname:
+                        stl_path = self.catalog.get_kit_part_path(kit_id, fname)
+                    elif mid:
+                        stl_path = self.catalog.get_model_path(mid)
+                    elif order.get("item_type") == "kit" and fname:
+                        stl_path = self.catalog.get_kit_part_path(str(order["model_id"]), fname)
+                    elif order.get("model_id"):
+                        stl_path = self.catalog.get_model_path(str(order["model_id"]))
+                except Exception:
+                    stl_path = None
+
+                if stl_path and stl_path.is_file():
+                    arcname = f"stl/{idx:02d}_x{qty}_{stl_path.name}"
+                    zf.writestr(arcname, stl_path.read_bytes())
+                    added_files.append(f"  - {arcname} ({part.get('name') or stl_path.stem}, qty {qty})")
+
+            if not added_files:
+                # Fallback to primary model or kit parts
+                if order.get("item_type") == "kit":
+                    kit = self.catalog.get_kit(str(order["model_id"]))
+                    for idx, kp in enumerate(kit["parts"], start=1):
+                        p = self.catalog.get_kit_part_path(kit["kit_id"], kp["filename"])
+                        arcname = f"stl/{idx:02d}_x{kp['quantity']}_{p.name}"
+                        zf.writestr(arcname, p.read_bytes())
+                        added_files.append(f"  - {arcname} ({kp['name']}, qty {kp['quantity']})")
+                else:
+                    p = self.catalog.get_model_path(str(order["model_id"]))
+                    arcname = f"stl/01_x{order['quantity']}_{p.name}"
+                    zf.writestr(arcname, p.read_bytes())
+                    added_files.append(f"  - {arcname} ({order['model_name']}, qty {order['quantity']})")
+
+            readme = "\n".join(
+                [
+                    "ADOSIA SPACE FAB - OPERATOR PRINT JOB BUNDLE",
+                    "============================================",
+                    f"Order ID:      {order['order_id']}",
+                    f"Item:          {order['model_name']} ({order['item_type']})",
+                    f"Assigned Node: {order['machine_id']}",
+                    f"Material:      {order['material']} | Color: {order.get('color', 'obsidian')}",
+                    f"Slicer Target: {order.get('layer_height', '0.20')}mm | {order.get('infill_pct', 20)}% infill | Supports: {'ON' if order.get('supports') else 'OFF'}",
+                    f"Est. Mass/Hrs: {order.get('filament_grams', 0)}g / {order.get('print_hours', 0)} hrs",
+                    "",
+                    "Ship To:",
+                    f"  {order.get('buyer_name') or 'Community Buyer'}",
+                    f"  {order.get('shipping_address') or '(see Operator Portal label)'}",
+                    f"  Postal/ZIP: {order.get('shipping_zip') or ''} | Region: {order.get('buyer_region') or 'US'}",
+                    "",
+                    "Included STL Files (compatible with Anycubic Slicer Next, OrcaSlicer, Bambu Studio, PrusaSlicer):",
+                    *added_files,
+                    "",
+                    "After printing & packing, enter your carrier tracking number in the Operator Portal",
+                    "to publish the shipment proof and settle the on-chain Cardano designer royalty.",
+                ]
+            )
+            zf.writestr("PRINT_JOB_README.txt", readme.encode("utf-8"))
+
+        return buf.getvalue()
+
+    def dispatch_order(self, order_id: str, external_job_id: str = "") -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Cannot dispatch an unpaid order.")
+
+        if external_job_id:
+            updated = self.db.update_order(
+                order_id,
+                {"fulfillment_status": "printing", "print_job_id": external_job_id},
+            )
+            return {"order": updated, "dispatch": {"print_job_id": external_job_id}}
+
+        printer = self.db.get_printer(order["machine_id"], include_secrets=True)
+        if not printer:
+            raise KeyError("Printer not found.")
+
+        # Support multi-part Kit AND multi-item Cart Bundle dispatch
+        if order.get("item_type") in ("kit", "bundle"):
+            parts = json.loads(order.get("parts_json") or "[]")
+            stl_paths = []
+            for p in parts:
+                if p.get("kit_id"):
+                    stl_paths.append(self.catalog.get_kit_part_path(p["kit_id"], p["filename"]))
+                elif order.get("item_type") == "kit":
+                    stl_paths.append(self.catalog.get_kit_part_path(order["model_id"], p["filename"]))
+                else:
+                    stl_paths.append(self.catalog.get_model_path(p.get("model_id") or p["filename"]))
+        else:
+            stl_paths = [self.catalog.get_model_path(order["model_id"])]
+
+        dispatched_jobs = []
+        for idx, stl_path in enumerate(stl_paths):
+            sliced = slice_stl_to_gcode(
+                stl_path=stl_path,
+                output_dir=self.data_dir / "sliced",
+                layer_height=str(order.get("layer_height") or "0.20"),
+                infill_pct=int(order.get("infill_pct") or 20),
+                supports=bool(order.get("supports")),
+            )
+            artifact_path = Path(sliced["artifact_path"])
+            part_order = dict(order)
+            if len(stl_paths) > 1:
+                part_order["order_id"] = f"{order['order_id']}-P{idx + 1}"
+            d_res = dispatch_print_job(
+                order=part_order,
+                artifact_path=artifact_path,
+                driver=printer.get("printer_driver", "sim"),
+                endpoint=printer.get("printer_endpoint", ""),
+                api_key=printer.get("printer_api_key", ""),
+                bambu_serial=printer.get("bambu_serial", ""),
+                bambu_access_code=printer.get("bambu_access_code", ""),
+                queue_dir=self.queue_dir,
+            )
+            d_res["slicer"] = sliced
+            dispatched_jobs.append(d_res)
+
+        primary_job_id = (
+            dispatched_jobs[0]["print_job_id"]
+            if len(dispatched_jobs) == 1
+            else f"{dispatched_jobs[0]['driver']}:{order['order_id']} ({len(dispatched_jobs)} parts)"
+        )
+        updated = self.db.update_order(
+            order_id,
+            {
+                "fulfillment_status": "printing",
+                "print_job_id": primary_job_id,
+            },
+        )
+        return {
+            "order": updated,
+            "dispatch": {
+                "print_job_id": primary_job_id,
+                "parts_dispatched": len(dispatched_jobs),
+                "jobs": dispatched_jobs,
+            },
+        }
+
+    def ship_order_and_attest(
+        self, order_id: str, carrier: str, tracking_number: str
+    ) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Order is not paid.")
+        if order["fulfillment_status"] == "shipped":
+            raise ValueError("Order is already marked shipped.")
+        if not tracking_number.strip():
+            raise ValueError("Carrier tracking_number is required.")
+
+        printer = self.db.get_printer(order["machine_id"])
+        if not printer:
+            raise KeyError("Printer not found.")
+
+        next_nonce = int(printer["attestation_nonce"]) + 1
+        batch_hash = hash32(f"{order_id}|{carrier.upper()}|{tracking_number.strip()}")
+        royalty_ada = float(order.get("royalty_ada") or 0.0)
+        oracle_fee_ada = float(order.get("oracle_fee_ada") or DEFAULT_ORACLE_FEE_ADA)
+        designer_pkh = str(order.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH)
+        if len(designer_pkh) != 56:
+            designer_pkh = DEFAULT_RA_DESIGNER_PKH
+        tx_meta_6810 = {
+            "v": 1,
+            "app": "adosia-space-fab",
+            "order": order_id,
+            "model": str(order.get("model_id", ""))[:48],
+            "carrier": carrier.upper(),
+            "proof": batch_hash.hex(),
+            "rail": str(order.get("payment_rail") or "riverark"),
+            "designer": str(order.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)[:48],
+            "royalty_ada": str(round(royalty_ada, 2)),
+        }
+        if royalty_ada > 0 or oracle_fee_ada > 0:
+            attestation = self.oracle.sign_shipment_with_royalty(
+                machine_id=order["machine_id"],
+                nonce=next_nonce,
+                count=1,
+                batch_hash=batch_hash,
+                designer_pkh_hex=designer_pkh,
+                royalty_lovelace=int(round(royalty_ada * LOVELACE_PER_ADA)),
+                oracle_fee_pkh_hex=DEFAULT_ORACLE_FEE_PKH,
+                oracle_fee_lovelace=int(round(oracle_fee_ada * LOVELACE_PER_ADA)),
+                tx_metadata_6810=tx_meta_6810,
+            )
+        else:
+            attestation = self.oracle.sign_shipment(
+                machine_id=order["machine_id"],
+                nonce=next_nonce,
+                count=1,
+                batch_hash=batch_hash,
+            )
+        return self.db.apply_shipment_attestation(
+            machine_id=order["machine_id"],
+            order_id=order_id,
+            carrier=carrier.upper(),
+            tracking_number=tracking_number.strip(),
+            attestation=attestation,
+        )
+
+    def slash_missed_order(self, order_id: str) -> Dict[str, Any]:
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Only paid orders can trigger a missed-shipment slash.")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline"):
+            raise ValueError(f"Order is already {order['fulfillment_status']}.")
+
+        printer = self.db.get_printer(order["machine_id"])
+        if not printer:
+            raise KeyError("Printer not found.")
+
+        # Dynamic bond-risk slash: cheaper/faster bids carry higher slash_multiplier (2.0x to 3.45x)
+        slash_mult = max(2.0, float(order.get("slash_multiplier") or 2.0))
+        slash_ada = max(25.0, round((order["total_usd"] * slash_mult) / self.ada_usd, 2))
+        slash_lovelace = int(round(slash_ada * LOVELACE_PER_ADA))
+        next_nonce = int(printer["attestation_nonce"]) + 1
+        order_hash = hash32(f"{order_id}|MISSED_DEADLINE|{order['invoice_ref']}")
+        attestation = self.oracle.sign_slash(
+            machine_id=order["machine_id"],
+            nonce=next_nonce,
+            slash_lovelace=slash_lovelace,
+            order_hash=order_hash,
+        )
+        res = self.db.apply_slash_attestation(
+            machine_id=order["machine_id"],
+            order_id=order_id,
+            attestation=attestation,
+        )
+        res["slash_multiplier"] = slash_mult
+        return res
+
+    def claim_pool_order(self, order_id: str, machine_id: str) -> Dict[str, Any]:
+        """Uber-style dispatch claim: first qualified bonded operator claims an open_for_claim order."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["fulfillment_status"] != "open_for_claim":
+            raise ValueError(f"Order {order_id} is not open for claim (status: {order['fulfillment_status']}).")
+
+        mid = str(machine_id or "").strip().upper()
+        printer = self.db.get_printer(mid, include_secrets=True)
+        if not printer:
+            raise KeyError(f"Printer not found: {mid}")
+        if printer["status"] != "Active":
+            raise ValueError(f"Printer {mid} is {printer['status']} and cannot claim open jobs.")
+        if (
+            os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes")
+            and not printer.get("onchain_verified")
+        ):
+            raise ValueError(
+                f"Printer {mid} does not have a verified on-chain Cardano ADA bond UTxO synced via Koios/Kupo."
+            )
+
+        order_mat = str(order.get("material") or "PETG").upper()
+        if order_mat not in set(printer.get("supported_materials") or []):
+            raise ValueError(f"Printer {mid} does not support {order_mat}.")
+
+        order_roy_ada = round(max(0.0, float(order.get("royalty_ada") or 0.0)), 2)
+        needed_roy_ada = round(order_roy_ada + DEFAULT_ORACLE_FEE_ADA + 0.30, 2)
+        avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
+        if order_roy_ada > 0 and avail_roy_ada < needed_roy_ada:
+            raise ValueError(
+                f"Printer {mid} only has {avail_roy_ada:.2f} available ADA in Wallet B, "
+                f"but claiming this job requires {needed_roy_ada:.2f} ADA for designer royalties, oracle fee, and gas."
+            )
+
+        pm = float(printer.get("price_multiplier") or 1.0)
+        ta_hours = int(printer.get("turnaround_hours") or 48)
+        slash_mult = float(printer.get("slash_multiplier") or compute_slash_multiplier(pm, ta_hours))
+        already_paid = order["payment_status"] == "paid"
+
+        if already_paid:
+            final_total = round(float(order["total_usd"]), 2)
+        else:
+            base_print = round(
+                max(1.0, float(order["total_usd"]) - float(order.get("shipping_usd") or 0.0) - BASE_HANDLING_USD),
+                2,
+            )
+            final_total = round(
+                max(1.0, base_print * pm) + BASE_HANDLING_USD + float(order.get("shipping_usd") or 0.0),
+                2,
+            )
+
+        if final_total > float(printer["available_cap_usd"]):
+            raise ValueError(
+                f"Order total (${final_total:.2f}) exceeds {mid}'s available ADA-bonded cap "
+                f"(${printer['available_cap_usd']:.2f})."
+            )
+        bond_usd = float(printer.get("bond_ada") or 0.0) * float(self.ada_usd)
+        required_bond_usd = round(final_total * slash_mult, 2)
+        if bond_usd < required_bond_usd:
+            raise ValueError(
+                f"{mid}'s rate ({pm:.2f}x / {ta_hours}h SLA -> {slash_mult:.2f}x slash risk) "
+                f"requires ${required_bond_usd:.2f} in ADA bond, but only ${bond_usd:.2f} is bonded."
+            )
+
+        transit_hrs = estimate_transit_hours(
+            printer.get("region_code", "US-EAST"),
+            printer.get("postal_code", ""),
+            order.get("buyer_region", "US"),
+            order.get("shipping_zip", ""),
+        )
+        est_deliv_hrs = float(printer.get("active_queue_hours") or 0.0) + float(order.get("print_hours") or 2.0) + ta_hours + transit_hrs
+        est_delivery_days = max(1, int(round(est_deliv_hrs / 24.0)))
+        now = int(time.time())
+
+        if already_paid:
+            updates = {
+                "fulfillment_status": "queued",
+                "ship_deadline_at": now + ta_hours * 3600,
+                "price_multiplier": pm,
+                "turnaround_hours": ta_hours,
+                "slash_multiplier": slash_mult,
+                "est_delivery_days": est_delivery_days,
+            }
+            claimed = self.db.claim_pool_order_atomic(order_id, mid, updates)
+            if printer.get("printer_driver") in ("sim", "manual"):
+                claimed = self.dispatch_order(order_id)["order"]
+            resp = self._format_order_response(claimed)
+            resp["claimed_by"] = mid
+            return resp
+
+        # Unpaid broadcast order: generate direct riverArk invoice for the claiming operator (zero MTL!)
+        client, is_sandbox = self._riverark_for_printer(printer)
+        trade_no = f"FAB-{order_id}-C1"
+        ra_claim_usd = float(
+            compute_dual_rail_pricing(
+                final_total,
+                ra_creator_fee_waiver_usd=float(order.get("ra_creator_fee_waiver_usd") or 0.0),
+            )["riverark_total_usd"]
+        )
+        inv_resp = client.create_invoice(
+            machine_id=mid,
+            trade_no=trade_no,
+            items=[
+                {
+                    "description": f"Adosia 3D Print: {order['model_name']} ({order['material']} x{order['quantity']})",
+                    "amount": ra_claim_usd,
+                }
+            ],
+            currency="USD",
+        )
+        inv_data = inv_resp.get("data", inv_resp)
+        meta = inv_data.get("metadata") or {}
+        exp_sec = int(meta.get("quote_expiration_in_sec") or 60)
+
+        updates = {
+            "total_usd": final_total,
+            "trade_no": trade_no,
+            "invoice_ref": str(inv_data.get("reference") or ""),
+            "bolt11": str(meta.get("bolt11_invoice") or ""),
+            "provider_invoice_id": str(inv_data.get("provider_invoice_id") or ""),
+            "quote_expiration": str(meta.get("quote_expiration") or ""),
+            "quote_expires_at": now + exp_sec,
+            "sandbox": 1 if is_sandbox else 0,
+            "payment_status": "pending",
+            "fulfillment_status": "awaiting_payment",
+            "ship_deadline_at": now + ta_hours * 3600,
+            "price_multiplier": pm,
+            "turnaround_hours": ta_hours,
+            "slash_multiplier": slash_mult,
+            "est_delivery_days": est_delivery_days,
+        }
+        claimed = self.db.claim_pool_order_atomic(order_id, mid, updates)
+        resp = self._format_order_response(claimed)
+        resp["claimed_by"] = mid
+        return resp
+
+    def release_order_to_pool(self, order_id: str) -> Dict[str, Any]:
+        """Release an unshipped queued order back to the Uber Open Maker Pool."""
+        order = self.db.release_order_to_pool(order_id)
+        return {"order": order, "pool_status": "open_for_claim"}
+
+    def rescue_order_to_backup(
+        self, order_id: str, backup_machine_id: str = ""
+    ) -> Dict[str, Any]:
+        """Self-healing buyer protection: slash Operator A (1.2x ADA bounty to Backup
+        Operator B + 0.8x ADA to Cardano Protocol Treasury via Conway tx.treasury_donation)
+        and automatically reassign + dispatch the buyer's kit to Backup Operator B."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Only paid orders can be rescued.")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline", "refunded_by_operator"):
+            raise ValueError(f"Order is already {order['fulfillment_status']}.")
+
+        orig = self.db.get_printer(order["machine_id"])
+        if not orig:
+            raise KeyError("Original printer not found.")
+
+        order_mat = str(order.get("material") or "PETG").upper()
+        candidates = [
+            p
+            for p in self.db.list_printers()
+            if p["status"] == "Active"
+            and p["machine_id"] != orig["machine_id"]
+            and p["operator_pkh"] != orig["operator_pkh"]
+            and order_mat in set(p.get("supported_materials") or [])
+        ]
+        if backup_machine_id:
+            backup = next((p for p in candidates if p["machine_id"] == backup_machine_id.upper()), None)
+        else:
+            backup = candidates[0] if candidates else None
+
+        if not backup:
+            raise ValueError("No distinct Active backup ADA-bonded printer available for rescue.")
+
+        slash_mult = max(2.0, float(order.get("slash_multiplier") or 2.0))
+        bounty_ada = max(15.0, round((order["total_usd"] * slash_mult * 0.60) / self.ada_usd, 2))
+        treasury_ada = max(10.0, round((order["total_usd"] * slash_mult * 0.40) / self.ada_usd, 2))
+        bounty_lovelace = int(round(bounty_ada * LOVELACE_PER_ADA))
+        treasury_lovelace = int(round(treasury_ada * LOVELACE_PER_ADA))
+
+        next_nonce = int(orig["attestation_nonce"]) + 1
+        order_hash = hash32(f"{order_id}|REPRINT_BOUNTY|{orig['machine_id']}|{backup['machine_id']}")
+        attestation = self.oracle.sign_reprint_bounty(
+            machine_id=orig["machine_id"],
+            nonce=next_nonce,
+            bounty_lovelace=bounty_lovelace,
+            treasury_lovelace=treasury_lovelace,
+            backup_operator_pkh_hex=backup["operator_pkh"],
+            order_hash=order_hash,
+        )
+        res = self.db.apply_reprint_bounty_rescue(
+            original_machine_id=orig["machine_id"],
+            backup_machine_id=backup["machine_id"],
+            order_id=order_id,
+            attestation=attestation,
+        )
+        # Immediately dispatch rescued kit/model to the backup printer if simulator
+        if backup.get("printer_driver") == "sim":
+            dispatched = self.dispatch_order(order_id)
+            res["order"] = dispatched["order"]
+            res["dispatch"] = dispatched["dispatch"]
+        return res
+
+    def slash_unpaid_royalty(self, order_id: str) -> Dict[str, Any]:
+        """Enforce designer royalty payout from the operator's locked Plutus V3 ADA Bond UTxO.
+
+        If an operator prints/ships an order but refuses to broadcast RecordShipmentWithRoyalty
+        (or drains Wallet B), the oracle signs SlashToReprintBounty targeting designer_pkh:
+        pays 1.5x the unpaid royalty directly to the designer from the locked bond + 0.5x to Cardano Treasury.
+        """
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Only paid orders can trigger a royalty bond slash.")
+        royalty_ada = round(float(order.get("royalty_ada") or 0.0), 2)
+        if royalty_ada <= 0.0:
+            raise ValueError("This order has 0 ADA designer royalty due.")
+        printer = self.db.get_printer(order["machine_id"])
+        if not printer:
+            raise KeyError("Printer not found.")
+        designer_pkh = str(order.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH).strip()
+        if len(designer_pkh) != 56:
+            designer_pkh = DEFAULT_RA_DESIGNER_PKH
+        if designer_pkh == str(printer.get("operator_pkh") or "").strip():
+            raise ValueError("Operator and designer share the same PKH; self-slash is not applicable.")
+
+        designer_payout_ada = max(2.0, round(royalty_ada * 1.5, 2))
+        treasury_ada = max(1.0, round(royalty_ada * 0.5, 2))
+        next_nonce = int(printer["attestation_nonce"]) + 1
+        order_hash = hash32(f"{order_id}|UNPAID_ROYALTY|{designer_pkh}|{royalty_ada:.2f}")
+        attestation = self.oracle.sign_reprint_bounty(
+            machine_id=printer["machine_id"],
+            nonce=next_nonce,
+            bounty_lovelace=int(round(designer_payout_ada * LOVELACE_PER_ADA)),
+            treasury_lovelace=int(round(treasury_ada * LOVELACE_PER_ADA)),
+            backup_operator_pkh_hex=designer_pkh,
+            order_hash=order_hash,
+        )
+        return self.db.apply_royalty_slash_attestation(
+            machine_id=printer["machine_id"],
+            order_id=order_id,
+            attestation=attestation,
+        )
+
+    def self_refund_order(self, order_id: str, refund_reference: str) -> Dict[str, Any]:
+        """Honest escape hatch: operator refunds buyer directly from their own Strike account
+        before the deadline to avoid a 2x ADA bond slash."""
+        order = self.db.get_order(order_id)
+        if not order:
+            raise KeyError(f"Order not found: {order_id}")
+        if order["payment_status"] != "paid":
+            raise ValueError("Order is not paid.")
+        if order["fulfillment_status"] in ("shipped", "slashed_missed_deadline", "refunded_by_operator"):
+            raise ValueError(f"Order is already {order['fulfillment_status']}.")
+        if not (refund_reference or "").strip():
+            raise ValueError("Strike / Lightning refund receipt reference is required.")
+        return self.db.apply_operator_self_refund(order_id, refund_reference)
+
+    def _format_order_response(self, order: Dict[str, Any]) -> Dict[str, Any]:
+        now = int(time.time())
+        remaining = max(0, int(order.get("quote_expires_at", 0)) - now)
+        bolt11 = order.get("bolt11") or ""
+        provider_id = order.get("provider_invoice_id") or ""
+        printer = self.db.get_printer(order["machine_id"]) or {}
+        dual = compute_dual_rail_pricing(
+            float(order.get("total_usd") or 0.0),
+            ra_creator_fee_waiver_usd=float(order.get("ra_creator_fee_waiver_usd") or 0.0),
+        )
+        return {
+            "order": order,
+            "payment": {
+                "bolt11": bolt11,
+                "bolt11_qr": bolt11.upper(),
+                "remaining_seconds": remaining,
+                "sandbox": bool(order.get("sandbox")),
+                "cash_app_url": f"https://cash.app/launch/lightning/{bolt11}" if bolt11 else "",
+                "strike_url": f"https://strike.me/pay/{provider_id}" if provider_id else "",
+                "lightning_url": f"lightning:{bolt11}" if bolt11 else "",
+                "card_enabled": bool(printer.get("accepts_card", True)),
+                "stripe_live": bool(os.environ.get("STRIPE_SECRET_KEY", "").strip() and printer.get("stripe_account_id")),
+                "dual_rail": dual,
+            },
+        }
+
+
+def make_handler(app: SpaceFabApp):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _is_secure_request(self) -> bool:
+            proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+            return proto == "https"
+
+        def _request_origin(self) -> str:
+            scheme = "https" if self._is_secure_request() else "http"
+            host_hdr = (self.headers.get("Host") or "127.0.0.1:8787").strip()
+            return f"{scheme}://{host_hdr}"
+
+        def _current_user(self) -> Optional[Dict[str, Any]]:
+            cookie_hdr = self.headers.get("Cookie") or ""
+            uid = app.auth.extract_session_user_id(cookie_hdr)
+            if not uid:
+                return None
+            return app.db.get_user(uid)
+
+        def _require_signed_in(self) -> Optional[Dict[str, Any]]:
+            user = self._current_user()
+            if user:
+                return user
+            self._send_json(
+                401,
+                {
+                    "error": "Please sign in with Google or Email to continue.",
+                    "auth_required": True,
+                },
+            )
+            return None
+
+        def _has_admin_token(self) -> bool:
+            required = os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()
+            if not required:
+                return False
+            hdr = (self.headers.get("X-Operator-Token") or "").strip()
+            if not hdr:
+                auth = (self.headers.get("Authorization") or "").strip()
+                if auth.lower().startswith("bearer "):
+                    hdr = auth[7:].strip()
+            return bool(hdr) and hdr == required
+
+        def _require_operator(
+            self,
+            target_machine_id: Optional[str] = None,
+            order_id: Optional[str] = None,
+        ) -> bool:
+            # 1. Explicit Admin / CLI daemon token always passes
+            if self._has_admin_token():
+                return True
+
+            # Resolve target printer for multi-tenant ownership enforcement
+            resolved_mid = (target_machine_id or "").strip().upper()
+            if not resolved_mid and order_id:
+                ord_row = app.db.get_order(order_id)
+                if ord_row:
+                    resolved_mid = str(ord_row.get("machine_id") or "").strip().upper()
+
+            # 2. Signed-in user session check + strict multi-tenant printer ownership
+            user = self._current_user()
+            if user is not None:
+                if "operator" not in user.get("roles", []):
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Operator role required. Enable Operator access in your account menu.",
+                            "role_required": "operator",
+                        },
+                    )
+                    return False
+                if resolved_mid and not app.db.printer_owned_by(resolved_mid, user["user_id"]):
+                    self._send_json(
+                        403,
+                        {
+                            "error": f"Forbidden: printer {resolved_mid} belongs to another operator account.",
+                        },
+                    )
+                    return False
+                return True
+
+            # 3. Anonymous caller: block access to any printer owned by a registered operator
+            if resolved_mid:
+                target_printer = app.db.get_printer(resolved_mid)
+                if target_printer and str(target_printer.get("owner_user_id") or "").strip():
+                    self._send_json(
+                        401,
+                        {
+                            "error": f"Sign in as the owner of {resolved_mid} to manage this printer.",
+                            "auth_required": True,
+                        },
+                    )
+                    return False
+
+            # 4. In strict production auth mode, require login or admin token
+            strict = bool(os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()) or (
+                os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes")
+            )
+            if strict:
+                self._send_json(
+                    401,
+                    {
+                        "error": "Operator authentication required. Sign in with Google/Email or pass X-Operator-Token.",
+                        "auth_required": True,
+                    },
+                )
+                return False
+            return True
+
+        def _send_security_headers(self, extra_csp: Optional[str] = None) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+            if extra_csp:
+                self.send_header("Content-Security-Policy", extra_csp)
+
+        def _client_ip(self) -> str:
+            xff = (self.headers.get("X-Forwarded-For") or "").strip()
+            if xff:
+                return xff.split(",", 1)[0].strip()
+            return str(self.client_address[0] if self.client_address else "unknown")
+
+        def _check_rate_limit(self, bucket: str, default_limit: int) -> bool:
+            env_name = f"ADOSIA_RATE_LIMIT_{bucket.upper()}"
+            raw_lim = os.environ.get(env_name, "").strip()
+            limit = int(raw_lim) if raw_lim.isdigit() else default_limit
+            ok, retry = app.rate_limiter.check(bucket, self._client_ip(), max_requests=limit, window_seconds=60)
+            if not ok:
+                self._send_json(
+                    429,
+                    {"error": f"Too many requests. Please retry in {retry} seconds."},
+                    extra_headers=[("Retry-After", str(retry))],
+                )
+                return False
+            return True
+
+        def _check_csrf_origin(self) -> bool:
+            # Defense-in-depth alongside SameSite=Lax: verify Origin matches Host on cookie-auth POSTs
+            cookie_hdr = self.headers.get("Cookie") or ""
+            origin_hdr = (self.headers.get("Origin") or "").strip()
+            if not origin_hdr or "adosia_session=" not in cookie_hdr:
+                return True
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            origin_host = (urlparse(origin_hdr).netloc or "").strip().lower()
+            if host_hdr and origin_host and origin_host != host_hdr:
+                self._send_json(403, {"error": "Cross-origin POST blocked by CSRF protection."})
+                return False
+            return True
+
+        def _send_html(self, code: int, body: str) -> None:
+            raw = body.encode("utf-8")
+            self.send_response(code)
+            self._send_security_headers()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_json(
+            self,
+            code: int,
+            data: Dict[str, Any],
+            extra_headers: Optional[List[tuple]] = None,
+        ) -> None:
+            raw = json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self._send_security_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_redirect(
+            self,
+            location: str,
+            extra_headers: Optional[List[tuple]] = None,
+        ) -> None:
+            self.send_response(302)
+            self._send_security_headers()
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
+            self.end_headers()
+
+        def _read_body(self, max_bytes: int) -> bytes:
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+            if length < 0:
+                raise ValueError("Invalid negative Content-Length.")
+            if length > max_bytes:
+                raise PayloadTooLargeError(
+                    f"Request body ({length} bytes) exceeds maximum allowed size ({max_bytes} bytes)."
+                )
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _read_json(self, max_bytes: int = MAX_JSON_BYTES) -> Dict[str, Any]:
+            raw = self._read_body(max_bytes)
+            return json.loads(raw.decode("utf-8")) if raw else {}
+
+        def _serve_static(self, rel_path: str) -> None:
+            clean = rel_path.lstrip("/") or "index.html"
+            target = (STATIC_DIR / clean).resolve()
+            if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            data = target.read_bytes()
+            if clean == "index.html":
+                origin = self._request_origin().rstrip("/")
+                data = data.replace(b"__PUBLIC_ORIGIN__", origin.encode("utf-8"))
+            suf = target.suffix.lower()
+            if suf == ".ico":
+                ctype = "image/x-icon"
+            elif suf == ".html":
+                ctype = "text/html; charset=utf-8"
+            elif suf in (".jpg", ".jpeg"):
+                ctype = "image/jpeg"
+            elif suf == ".txt":
+                ctype = "text/plain; charset=utf-8"
+            else:
+                ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            self.send_response(HTTPStatus.OK)
+            if suf in (".png", ".jpg", ".jpeg", ".webp", ".ico"):
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+                self.send_header("Access-Control-Allow-Origin", "*")
+            else:
+                self._send_security_headers()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if not getattr(self, "_is_head_request", False):
+                self.wfile.write(data)
+
+        def do_HEAD(self) -> None:
+            self._is_head_request = True
+            try:
+                self.do_GET()
+            finally:
+                self._is_head_request = False
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if path == "/api/auth/me":
+                    user = self._current_user()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    dev_auth_ok = (cur_env not in ("staging", "production")) and (
+                        (not app.auth.google_live)
+                        or (os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes"))
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "authenticated": user is not None,
+                            "user": user,
+                            "env": cur_env,
+                            "providers": {
+                                "google_live": app.auth.google_live,
+                                "smtp_live": app.auth.smtp_live,
+                                "dev_auth_enabled": dev_auth_ok,
+                            },
+                            "require_auth": (
+                                os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower()
+                                in ("1", "true", "yes")
+                            ),
+                        },
+                    )
+                    return
+
+                if path == "/api/auth/google":
+                    if not app.auth.google_live:
+                        self._send_json(
+                            400,
+                            {
+                                "error": "Google OAuth credentials are not configured yet (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Use Dev Google Sign-In or Email Magic Link in local mode.",
+                                "google_live": False,
+                            },
+                        )
+                        return
+                    role = (qs.get("role") or ["buyer"])[0].strip().lower()
+                    if role not in ("buyer", "designer", "operator"):
+                        role = "buyer"
+                    redirect_uri = f"{self._request_origin()}/api/auth/google/callback"
+                    auth_url, state_cookie = app.auth.build_google_auth_url(
+                        redirect_uri=redirect_uri,
+                        intended_role=role,
+                    )
+                    self._send_redirect(auth_url, extra_headers=[("Set-Cookie", state_cookie)])
+                    return
+
+                if path == "/api/auth/google/callback":
+                    code = (qs.get("code") or [""])[0].strip()
+                    state_param = (qs.get("state") or [""])[0].strip()
+                    err_param = (qs.get("error") or [""])[0].strip()
+                    if err_param:
+                        self._send_redirect(f"/?auth_error={err_param}")
+                        return
+                    redirect_uri = f"{self._request_origin()}/api/auth/google/callback"
+                    profile, role = app.auth.verify_google_callback(
+                        code=code,
+                        state_param=state_param,
+                        cookie_header=self.headers.get("Cookie") or "",
+                        redirect_uri=redirect_uri,
+                    )
+                    grant = [role] if role in ("designer", "operator") else []
+                    user = app.db.upsert_user_by_email(
+                        email=str(profile.get("email") or ""),
+                        display_name=str(profile.get("name") or ""),
+                        avatar_url=str(profile.get("picture") or ""),
+                        auth_provider="google",
+                        grant_roles=grant,
+                    )
+                    sess_cookie = app.auth.make_session_cookie(
+                        user["user_id"], secure=self._is_secure_request()
+                    )
+                    clear_state = f"{OAUTH_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+                    dest = "/?tab=designer" if role == "designer" else ("/?tab=orders" if role == "operator" else "/")
+                    self._send_redirect(
+                        dest,
+                        extra_headers=[("Set-Cookie", sess_cookie), ("Set-Cookie", clear_state)],
+                    )
+                    return
+
+                if path == "/api/auth/magic-verify":
+                    raw_tok = (qs.get("token") or [""])[0].strip()
+                    if not raw_tok:
+                        self._send_json(400, {"error": "Missing sign-in token."})
+                        return
+                    try:
+                        res = app.db.consume_magic_link(app.auth.hash_magic_token(raw_tok))
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
+                    user = res["user"]
+                    role = res["intended_role"]
+                    sess_cookie = app.auth.make_session_cookie(
+                        user["user_id"], secure=self._is_secure_request()
+                    )
+                    wants_json = (
+                        (qs.get("json") or [""])[0] == "1"
+                        or "application/json" in (self.headers.get("Accept") or "").lower()
+                    )
+                    if wants_json:
+                        self._send_json(
+                            200,
+                            {"authenticated": True, "user": user, "intended_role": role},
+                            extra_headers=[("Set-Cookie", sess_cookie)],
+                        )
+                    else:
+                        dest = "/?tab=designer" if role == "designer" else ("/?tab=orders" if role == "operator" else "/")
+                        self._send_redirect(dest, extra_headers=[("Set-Cookie", sess_cookie)])
+                    return
+
+                if path == "/api/my-orders":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    orders = app.db.list_orders_for_buyer(user["user_id"])
+                    for o in orders:
+                        o["tracking_url"] = carrier_tracking_url(o.get("carrier", ""), o.get("tracking_number", ""))
+                    self._send_json(200, {"orders": orders, "user": user})
+                    return
+
+                if path == "/api/health" or path == "/api/config":
+                    detected = detect_installed_slicer()
+                    printers_now = app.db.list_printers()
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "env": (os.environ.get("ADOSIA_ENV") or "development").strip().lower(),
+                            "oracle_vkey": app.oracle.vkey_hex,
+                            "ada_usd": app.ada_usd,
+                            "models_dir": str(app.models_dir),
+                            "operator_auth_enabled": bool(os.environ.get("ADOSIA_ADMIN_TOKEN", "").strip()),
+                            "require_auth": os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes"),
+                            "require_onchain_bond": os.environ.get("ADOSIA_REQUIRE_ONCHAIN_BOND", "").strip().lower() in ("1", "true", "yes"),
+                            "block_private_net": os.environ.get("ADOSIA_BLOCK_PRIVATE_NET", "").strip().lower() in ("1", "true", "yes"),
+                            "google_oauth_live": app.auth.google_live,
+                            "smtp_live": app.auth.smtp_live,
+                            "stripe_live": bool(os.environ.get("STRIPE_SECRET_KEY", "").strip()),
+                            "cardano_provider": (os.environ.get("CARDANO_PROVIDER") or "koios").strip().lower(),
+                            "cardano_network": (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower(),
+                            "active_printers": sum(1 for p in printers_now if p.get("status") == "Active"),
+                            "onchain_verified_printers": sum(1 for p in printers_now if p.get("onchain_verified")),
+                            "slicer_engine": detected["engine"] if detected else "analytical",
+                            "materials": MATERIALS,
+                            "colors": FILAMENT_COLORS,
+                            "layer_heights": LAYER_HEIGHTS,
+                        },
+                    )
+                    return
+
+                if path == "/api/catalog":
+                    q_text = (qs.get("q") or [""])[0]
+                    category = (qs.get("category") or [""])[0]
+                    item_type = (qs.get("type") or ["all"])[0]
+                    material = (qs.get("material") or ["PLA"])[0]
+                    layer_height = (qs.get("layer_height") or ["0.20"])[0]
+                    infill_pct = int((qs.get("infill_pct") or ["20"])[0])
+                    supports = (qs.get("supports") or ["0"])[0].lower() in ("1", "true", "yes")
+                    quantity = int((qs.get("quantity") or ["1"])[0])
+                    shipping_method = (qs.get("shipping_method") or ["usps_ground"])[0]
+                    sort_by = (qs.get("sort") or ["featured"])[0]
+                    max_price_raw = (qs.get("max_price") or [""])[0].strip()
+                    max_hours_raw = (qs.get("max_hours") or [""])[0].strip()
+                    max_price = float(max_price_raw) if max_price_raw else None
+                    max_hours = float(max_hours_raw) if max_hours_raw else None
+                    page = int((qs.get("page") or ["1"])[0])
+                    page_size = int((qs.get("page_size") or ["0"])[0])
+                    verification_filter = (qs.get("verification") or ["all"])[0]
+                    cat_res = app.catalog.search_catalog(
+                        q=q_text,
+                        category=category,
+                        item_type=item_type,
+                        material=material,
+                        layer_height=layer_height,
+                        infill_pct=infill_pct,
+                        supports=supports,
+                        quantity=quantity,
+                        shipping_method=shipping_method,
+                        max_price=max_price,
+                        max_hours=max_hours,
+                        sort_by=sort_by,
+                        page=page,
+                        page_size=page_size,
+                        verifications=app.db.get_all_design_verifications(),
+                        verification_filter=verification_filter,
+                    )
+                    if q_text.strip() and int(cat_res.get("total_count", len(cat_res.get("items") or []))) == 0:
+                        try:
+                            app.db.record_zero_search(q_text)
+                        except Exception:
+                            pass
+                    self._send_json(200, cat_res)
+                    return
+
+                if path == "/api/admin/zero-searches":
+                    if not self._require_operator():
+                        return
+                    lim = int((qs.get("limit") or ["200"])[0])
+                    fmt = (qs.get("format") or ["json"])[0].strip().lower()
+                    rows = app.db.list_zero_searches(limit=lim)
+                    if fmt == "csv":
+                        lines = ["query,count"] + [
+                            f'"{str(r["query"]).replace(chr(34), chr(34)*2)}",{int(r["count"])}'
+                            for r in rows
+                        ]
+                        csv_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+                        self.send_response(200)
+                        self._send_security_headers()
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        self.send_header("Content-Disposition", 'attachment; filename="zero-searches.csv"')
+                        self.send_header("Content-Length", str(len(csv_bytes)))
+                        self.end_headers()
+                        self.wfile.write(csv_bytes)
+                        return
+                    self._send_json(200, {"zero_searches": rows, "count": len(rows)})
+                    return
+
+                if path == "/api/designs/reviews":
+                    dkey = (qs.get("design_key") or [""])[0].strip()
+                    if not dkey:
+                        raise ValueError("design_key query parameter is required.")
+                    self._send_json(200, app.db.get_design_reviews(dkey))
+                    return
+
+                m_thumb = re.match(r"^/api/thumbs/([^/]+)$", path)
+                if m_thumb:
+                    t_path = app.catalog.get_thumb_path(m_thumb.group(1))
+                    data = t_path.read_bytes()
+                    ctype = mimetypes.guess_type(t_path.name)[0] or "image/png"
+                    self.send_response(200)
+                    self._send_security_headers(extra_csp="default-src 'none'; sandbox")
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                m_icon = re.match(r"^/api/icons/([^/]+)$", path)
+                if m_icon:
+                    i_path = app.catalog.get_icon_path(m_icon.group(1))
+                    data = i_path.read_bytes()
+                    ctype = mimetypes.guess_type(i_path.name)[0] or "image/png"
+                    self.send_response(200)
+                    self._send_security_headers(extra_csp="default-src 'none'; sandbox")
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                m_ev = re.match(r"^/api/evidence/([a-zA-Z0-9._-]+)$", path)
+                if m_ev:
+                    ev_dir = (app.data_dir / "evidence").resolve()
+                    ev_path = (ev_dir / m_ev.group(1)).resolve()
+                    if not str(ev_path).startswith(str(ev_dir)) or not ev_path.is_file():
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    data = ev_path.read_bytes()
+                    ctype = mimetypes.guess_type(ev_path.name)[0] or "image/jpeg"
+                    self.send_response(200)
+                    self._send_security_headers(extra_csp="default-src 'none'; sandbox")
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path == "/api/bounty-pool":
+                    user = self._current_user()
+                    uid = user["user_id"] if user else ""
+                    summary = app.db.get_bounty_pool_summary(uid)
+                    summary["pool_script_address"] = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or "").strip()
+                    summary["oracle_vkey"] = app.oracle.vkey_hex
+                    summary["is_admin"] = self._has_admin_token()
+                    self._send_json(200, summary)
+                    return
+
+                if path == "/api/cardano/blueprint":
+                    net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+                    if net not in ("preprod", "mainnet"):
+                        net = "preprod"
+                    koios_url = (os.environ.get("KOIOS_URL") or "").strip() or (
+                        "https://api.koios.rest/api/v1"
+                        if net == "mainnet"
+                        else "https://preprod.koios.rest/api/v1"
+                    )
+                    explorer_prefix = (
+                        "https://cardanoscan.io/transaction/"
+                        if net == "mainnet"
+                        else "https://preprod.cardanoscan.io/transaction/"
+                    )
+                    bp_dirs = [
+                        app.data_dir / "blueprints",
+                        Path(__file__).resolve().parents[2] / "printer-bond",
+                        Path(__file__).resolve().parent / "blueprints",
+                    ]
+                    manifest: Dict[str, Any] = {}
+                    bond_cbor = ""
+                    for d in bp_dirs:
+                        mf = d / "deployment.json"
+                        bp = d / "plutus.deployed.json"
+                        if mf.is_file() and bp.is_file():
+                            manifest = json.loads(mf.read_text(encoding="utf-8"))
+                            bp_json = json.loads(bp.read_text(encoding="utf-8"))
+                            for v in bp_json.get("validators", []):
+                                if str(v.get("title") or "").startswith("printer_bond.printer_bond."):
+                                    bond_cbor = str(v.get("compiledCode") or "")
+                                    break
+                            if bond_cbor:
+                                break
+                    is_test_seed = bool(manifest.get("is_test_seed", False))
+                    if net == "mainnet" and is_test_seed:
+                        self._send_json(
+                            503,
+                            {
+                                "ready": False,
+                                "error": "Refusing to serve test-seed blueprint on Mainnet. Run printer-bond/scripts/deploy_blueprint.py with your private server oracle_vkey and place deployment.json + plutus.deployed.json in data/blueprints/.",
+                            },
+                        )
+                        return
+                    default_bond_addr = (
+                        manifest.get("mainnet_address")
+                        if net == "mainnet"
+                        else manifest.get("preprod_address")
+                    ) or ""
+                    bond_addr = (os.environ.get("ADOSIA_BOND_SCRIPT_ADDRESS") or default_bond_addr).strip()
+                    bounty_addr = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or bond_addr).strip()
+                    self._send_json(
+                        200,
+                        {
+                            "network": "Mainnet" if net == "mainnet" else "Preprod",
+                            "network_lower": net,
+                            "provider": "koios",
+                            "koios_url": koios_url,
+                            "explorer_tx_prefix": explorer_prefix,
+                            "plutus_version": "PlutusV3",
+                            "policy_id": str(manifest.get("policy_id") or ""),
+                            "bond_script_address": bond_addr,
+                            "bounty_pool_address": bounty_addr,
+                            "bond_validator_cbor": bond_cbor,
+                            "min_bond_lovelace": int((manifest.get("params") or {}).get("min_bond_lovelace") or 200_000_000),
+                            "cooldown_ms": int((manifest.get("params") or {}).get("cooldown_ms") or 604_800_000),
+                            "oracle_vkey": str((manifest.get("params") or {}).get("oracle_vkey") or app.oracle.vkey_hex),
+                            "ready": bool(bond_cbor and bond_addr),
+                        },
+                    )
+                    return
+
+                if path == "/api/designer/earnings":
+                    earnings = app.db.list_designer_earnings()
+                    atts = app.db.list_attestations()
+                    self._send_json(
+                        200,
+                        {
+                            "earnings": earnings,
+                            "total_cardano_txs": len(atts),
+                            "total_royalties_ada": round(sum(e["total_royalty_ada"] for e in earnings), 2),
+                        },
+                    )
+                    return
+
+                m_kit_part = re.match(r"^/api/kits/([^/]+)/parts/([^/]+)$", path)
+                if m_kit_part:
+                    stl_path = app.catalog.get_kit_part_path(m_kit_part.group(1), m_kit_part.group(2))
+                    data = stl_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "model/stl")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path == "/api/models":
+                    material = (qs.get("material") or ["PLA"])[0]
+                    layer_height = (qs.get("layer_height") or ["0.20"])[0]
+                    infill_pct = int((qs.get("infill_pct") or ["20"])[0])
+                    supports = (qs.get("supports") or ["0"])[0].lower() in ("1", "true", "yes")
+                    quantity = int((qs.get("quantity") or ["1"])[0])
+                    shipping_method = (qs.get("shipping_method") or ["usps_ground"])[0]
+                    self._send_json(
+                        200,
+                        {
+                            "models": app.catalog.list_models(
+                                material=material,
+                                layer_height=layer_height,
+                                infill_pct=infill_pct,
+                                supports=supports,
+                                quantity=quantity,
+                                shipping_method=shipping_method,
+                            )
+                        },
+                    )
+                    return
+
+                m_stl = re.match(r"^/api/models/([^/]+)/stl$", path)
+                if m_stl:
+                    stl_path = app.catalog.get_model_path(m_stl.group(1))
+                    data = stl_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "model/stl")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path == "/api/operator/account":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to view your operator account."})
+                        return
+                    acct = app.db.get_operator_account(user["user_id"])
+                    self._send_json(
+                        200,
+                        {
+                            "account": acct,
+                            "ada_usd": app.ada_usd,
+                            "oracle_vkey": app.oracle.vkey_hex,
+                            "is_admin": self._has_admin_token(),
+                        },
+                    )
+                    return
+
+                if path == "/api/printers":
+                    scope = (qs.get("scope") or ["all"])[0].strip().lower()
+                    user = self._current_user()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    allow_demo = cur_env not in ("staging", "production")
+                    if scope == "mine" and user:
+                        printers_list = app.db.list_printers_for_operator(
+                            user["user_id"], include_shared_demo=allow_demo
+                        )
+                    else:
+                        printers_list = app.db.list_printers()
+                    self._send_json(
+                        200,
+                        {
+                            "printers": printers_list,
+                            "ada_usd": app.ada_usd,
+                            "oracle_vkey": app.oracle.vkey_hex,
+                        },
+                    )
+                    return
+
+                if path == "/api/orders/pool":
+                    pool_orders = app.db.list_open_pool_orders()
+                    self._send_json(200, {"orders": pool_orders, "count": len(pool_orders)})
+                    return
+
+                if path == "/api/orders":
+                    mid = (qs.get("machine_id") or [None])[0]
+                    if not self._require_operator(target_machine_id=mid):
+                        return
+                    scope = (qs.get("scope") or ["all"])[0].strip().lower()
+                    user = self._current_user()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    allow_demo = cur_env not in ("staging", "production")
+                    if scope == "mine" and user and not mid:
+                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=allow_demo)
+                    elif user and not self._has_admin_token() and not mid:
+                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=allow_demo)
+                    else:
+                        orders = app.db.list_orders(machine_id=mid)
+                    for o in orders:
+                        o["tracking_url"] = carrier_tracking_url(o.get("carrier", ""), o.get("tracking_number", ""))
+                    self._send_json(200, {"orders": orders})
+                    return
+
+                m_track = re.match(r"^/track/([^/]+)$", path)
+                if m_track:
+                    order = app.db.get_order(m_track.group(1))
+                    if not order:
+                        self._send_html(404, "<h1>Order not found</h1>")
+                        return
+                    printer = app.db.get_printer(order["machine_id"]) or {}
+                    self._send_html(200, render_buyer_tracking_html(order, printer))
+                    return
+
+                m_slip = re.match(r"^/api/orders/([^/]+)/packing-slip$", path)
+                if m_slip:
+                    if not self._require_operator(order_id=m_slip.group(1)):
+                        return
+                    order = app.db.get_order(m_slip.group(1))
+                    if not order:
+                        self._send_html(404, "<h1>Order not found</h1>")
+                        return
+                    host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
+                    scheme = "https" if self._is_secure_request() else "http"
+                    track_url = f"{scheme}://{host_hdr}/track/{order['order_id']}"
+                    self._send_html(200, render_packing_slip_html(order, track_url))
+                    return
+
+                m_label = re.match(r"^/api/orders/([^/]+)/shipping-label$", path)
+                if m_label:
+                    if not self._require_operator(order_id=m_label.group(1)):
+                        return
+                    order = app.db.get_order(m_label.group(1))
+                    if not order:
+                        self._send_html(404, "<h1>Order not found</h1>")
+                        return
+                    printer = app.db.get_printer(order["machine_id"]) or {}
+                    host_hdr = self.headers.get("Host") or "127.0.0.1:8787"
+                    scheme = "https" if self._is_secure_request() else "http"
+                    track_url = f"{scheme}://{host_hdr}/track/{order['order_id']}"
+                    self._send_html(200, render_shipping_label_html(order, printer, track_url))
+                    return
+
+                m_bundle = re.match(r"^/api/orders/([^/]+)/stl-bundle$", path)
+                if m_bundle:
+                    oid = m_bundle.group(1)
+                    if not self._require_operator(order_id=oid):
+                        return
+                    zip_bytes = app.build_order_stl_bundle_zip(oid)
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{oid}-stl-bundle.zip"')
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                    return
+
+                m_status = re.match(r"^/api/orders/([^/]+)/status$", path)
+                if m_status:
+                    self._send_json(200, app.poll_order_status(m_status.group(1)))
+                    return
+
+                if path == "/api/attestations":
+                    mid = (qs.get("machine_id") or [None])[0]
+                    self._send_json(
+                        200,
+                        {
+                            "oracle_vkey": app.oracle.vkey_hex,
+                            "attestations": app.db.list_attestations(machine_id=mid),
+                        },
+                    )
+                    return
+
+                self._serve_static(path)
+            except (FileNotFoundError, KeyError) as exc:
+                self._send_json(404, {"error": str(exc)})
+            except (RiverArkAPIError, StripeConnectError) as exc:
+                self._send_json(502, {"error": str(exc), "provider_status": exc.status})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if not self._check_csrf_origin():
+                    return
+                if path.startswith("/api/auth/"):
+                    if not self._check_rate_limit("auth", 30):
+                        return
+                elif not self._check_rate_limit("write", 180):
+                    return
+
+                # Unified Auth routes (Google OAuth / Dev Google / Magic Links / Role Upgrade / CIP-30 Wallet Binding)
+                if path == "/api/auth/magic-link":
+                    body = self._read_json()
+                    email = str(body.get("email") or "").strip().lower()
+                    display_name = str(body.get("display_name") or "").strip()
+                    intended_role = str(body.get("intended_role") or "buyer").strip().lower()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    if cur_env in ("staging", "production") and not app.auth.smtp_live:
+                        self._send_json(
+                            503,
+                            {
+                                "error": "Email sign-in requires SMTP configuration (ADOSIA_SMTP_HOST / USER / PASS) on staging and production.",
+                                "smtp_live": False,
+                            },
+                        )
+                        return
+                    raw_tok, tok_hash = app.auth.generate_magic_token()
+                    app.db.create_magic_link(
+                        token_hash=tok_hash,
+                        email=email,
+                        display_name=display_name,
+                        intended_role=intended_role,
+                    )
+                    verify_url = f"{self._request_origin()}/api/auth/magic-verify?token={raw_tok}"
+                    sent = False
+                    if app.auth.smtp_live:
+                        sent = app.auth.send_magic_email(email, verify_url)
+                    self._send_json(
+                        200,
+                        {
+                            "sent_via_email": sent,
+                            "email": email,
+                            "intended_role": intended_role,
+                            "expires_in_seconds": 900,
+                            "dev_verify_url": "" if (sent or cur_env in ("staging", "production")) else verify_url,
+                        },
+                    )
+                    return
+
+                if path == "/api/auth/dev-google":
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    allow_dev = (cur_env not in ("staging", "production")) and (
+                        (not app.auth.google_live)
+                        or (os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes"))
+                    )
+                    if not allow_dev:
+                        self._send_json(403, {"error": "Dev Google sign-in is disabled on staging/production. Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for real Google OAuth."})
+                        return
+                    body = self._read_json()
+                    email = str(body.get("email") or "").strip().lower()
+                    display_name = str(body.get("display_name") or "").strip()
+                    intended_role = str(body.get("intended_role") or "buyer").strip().lower()
+                    grant = [intended_role] if intended_role in ("designer", "operator") else []
+                    user = app.db.upsert_user_by_email(
+                        email=email,
+                        display_name=display_name,
+                        auth_provider="google_dev",
+                        grant_roles=grant,
+                    )
+                    sess_cookie = app.auth.make_session_cookie(
+                        user["user_id"], secure=self._is_secure_request()
+                    )
+                    self._send_json(
+                        200,
+                        {"authenticated": True, "user": user},
+                        extra_headers=[("Set-Cookie", sess_cookie)],
+                    )
+                    return
+
+                if path == "/api/auth/logout":
+                    self._send_json(
+                        200,
+                        {"ok": True, "authenticated": False},
+                        extra_headers=[("Set-Cookie", app.auth.clear_session_cookie())],
+                    )
+                    return
+
+                if path == "/api/auth/enable-role":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    role = str(body.get("role") or "").strip().lower()
+                    updated = app.db.grant_user_role(user["user_id"], role)
+                    self._send_json(200, {"user": updated})
+                    return
+
+                if path == "/api/auth/wallet-challenge":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    self._send_json(200, app.auth.create_wallet_challenge(user["user_id"]))
+                    return
+
+                if path == "/api/auth/wallet-link":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    ctok = str(body.get("challenge_token") or "").strip()
+                    if ctok:
+                        verified = app.auth.verify_token(ctok)
+                        if not verified or verified.get("uid") != user["user_id"]:
+                            self._send_json(400, {"error": "Invalid or expired wallet challenge token."})
+                            return
+                    updated = app.db.link_user_cardano_wallet(
+                        user_id=user["user_id"],
+                        cardano_address=str(body.get("cardano_address") or ""),
+                        operator_pkh=str(body.get("operator_pkh") or ""),
+                        default_designer_handle=body.get("default_designer_handle"),
+                        grant_operator=bool(body.get("grant_operator", True)),
+                    )
+                    self._send_json(200, {"user": updated})
+                    return
+
+                # Public buyer routes (cart quote, checkout, Visa/Stripe card pay, invoice renewal)
+                if path == "/api/cart/quote":
+                    body = self._read_json()
+                    self._send_json(200, app.quote_cart(body))
+                    return
+
+                if path == "/api/orders":
+                    body = self._read_json()
+                    user = self._current_user()
+                    if user:
+                        body["buyer_user_id"] = user["user_id"]
+                        if not str(body.get("buyer_name") or "").strip():
+                            body["buyer_name"] = user.get("display_name") or "Community Buyer"
+                    self._send_json(201, app.create_order_and_invoice(body))
+                    return
+
+                m_card = re.match(r"^/api/orders/([^/]+)/pay-card$", path)
+                if m_card:
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.pay_order_with_card(
+                            m_card.group(1),
+                            card_method=str(body.get("card_method") or "visa"),
+                        ),
+                    )
+                    return
+
+                m_renew = re.match(r"^/api/orders/([^/]+)/renew$", path)
+                if m_renew:
+                    self._send_json(200, app.renew_order_invoice(m_renew.group(1)))
+                    return
+
+                m_sim = re.match(r"^/api/orders/([^/]+)/simulate-pay$", path)
+                if m_sim:
+                    self._send_json(200, app.simulate_sandbox_payment(m_sim.group(1)))
+                    return
+
+                # Designer Studio routes (watertight pre-flight + single/kit publishing)
+                if path == "/api/designer/preflight":
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in ctype:
+                        body = self._read_json(max_bytes=MAX_STL_BYTES)
+                        raw = base64.b64decode(str(body.get("stl_base64") or ""))
+                        fname = str(body.get("filename") or "design.stl")
+                    else:
+                        fname = (qs.get("filename") or [self.headers.get("X-Filename") or "design.stl"])[0]
+                        raw = self._read_body(MAX_STL_BYTES)
+                    self._send_json(200, validate_stl_preflight(raw, fname))
+                    return
+
+                if path == "/api/icons/upload":
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in ctype:
+                        body = self._read_json(max_bytes=MAX_ICON_BYTES * 2)
+                        raw = base64.b64decode(str(body.get("icon_base64") or ""))
+                        fname = str(body.get("filename") or "badge.png")
+                    else:
+                        fname = (qs.get("filename") or [self.headers.get("X-Filename") or "badge.png"])[0]
+                        raw = self._read_body(MAX_ICON_BYTES)
+                    saved = app.catalog.save_badge_icon(fname, raw)
+                    user = self._current_user()
+                    if user:
+                        app.db.update_user_badge_icon(user["user_id"], saved["icon_url"])
+                    self._send_json(201, saved)
+                    return
+
+                if path == "/api/designer/publish":
+                    body = self._read_json()
+                    user = self._current_user()
+                    strict_auth = os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes")
+                    if strict_auth and not user:
+                        self._send_json(
+                            401,
+                            {"error": "Sign in with Google or Email to publish designs.", "auth_required": True},
+                        )
+                        return
+                    if user:
+                        if "designer" not in user.get("roles", []):
+                            user = app.db.grant_user_role(user["user_id"], "designer")
+                        if not str(body.get("designer_handle") or "").strip() and user.get("default_designer_handle"):
+                            body["designer_handle"] = user["default_designer_handle"]
+                        if not str(body.get("designer_address") or "").strip() and user.get("cardano_address"):
+                            body["designer_address"] = user["cardano_address"]
+                        if not str(body.get("designer_icon_url") or "").strip() and user.get("badge_icon_url"):
+                            body["designer_icon_url"] = user["badge_icon_url"]
+                    pub_type = str(body.get("publish_type") or "single").lower()
+                    # Only authenticated RiverArk admins may mint Official catalog items ($0 RA fee waiver)
+                    allow_ra_official = bool(body.get("is_ra_official", False)) and self._has_admin_token()
+                    tags = body.get("tags")
+                    if isinstance(tags, str):
+                        tags = [t.strip() for t in tags.split(",") if t.strip()]
+                    if pub_type == "kit":
+                        raw_parts = body.get("parts") or []
+                        decoded_parts = []
+                        for p in raw_parts:
+                            decoded_parts.append(
+                                {
+                                    "name": p.get("name") or "",
+                                    "filename": p.get("filename") or "part.stl",
+                                    "quantity": int(p.get("quantity") or 1),
+                                    "role": p.get("role") or "",
+                                    "stl_bytes": base64.b64decode(str(p.get("stl_base64") or "")),
+                                }
+                            )
+                        item = app.catalog.publish_kit(
+                            name=str(body.get("name") or ""),
+                            parts=decoded_parts,
+                            category=str(body.get("category") or "Doomsday & Off-Grid"),
+                            tagline=str(body.get("tagline") or ""),
+                            description=str(body.get("description") or ""),
+                            assembly_notes=str(body.get("assembly_notes") or ""),
+                            recommended_material=str(body.get("recommended_material") or "PETG"),
+                            difficulty=str(body.get("difficulty") or "Easy"),
+                            tags=tags or [],
+                            designer_handle=str(body.get("designer_handle") or "Community Designer"),
+                            designer_address=str(body.get("designer_address") or ""),
+                            royalty_ada=float(body.get("royalty_ada") or 0.0),
+                            is_ra_official=allow_ra_official,
+                            license_name=str(body.get("license") or "MIT Open Hardware"),
+                            designer_icon_url=str(body.get("designer_icon_url") or ""),
+                        )
+                    else:
+                        stl_bytes = base64.b64decode(str(body.get("stl_base64") or ""))
+                        item = app.catalog.publish_single_design(
+                            name=str(body.get("name") or ""),
+                            filename=str(body.get("filename") or "design.stl"),
+                            stl_bytes=stl_bytes,
+                            category=str(body.get("category") or "Field Tools"),
+                            tagline=str(body.get("tagline") or ""),
+                            description=str(body.get("description") or ""),
+                            recommended_material=str(body.get("recommended_material") or "PETG"),
+                            tags=tags or [],
+                            designer_handle=str(body.get("designer_handle") or "Community Designer"),
+                            designer_address=str(body.get("designer_address") or ""),
+                            royalty_ada=float(body.get("royalty_ada") or 0.0),
+                            is_ra_official=allow_ra_official,
+                            license_name=str(body.get("license") or "MIT Open Hardware"),
+                            designer_icon_url=str(body.get("designer_icon_url") or ""),
+                        )
+                    self._send_json(201, {"item": item})
+                    return
+
+                # Operator / Admin routes (protected when ADOSIA_ADMIN_TOKEN is configured)
+                if path == "/api/cardano/sync":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    script_addr = str(
+                        body.get("script_address")
+                        or os.environ.get("ADOSIA_BOND_SCRIPT_ADDRESS")
+                        or ""
+                    ).strip()
+                    policy_id = str(
+                        body.get("policy_id")
+                        or os.environ.get("ADOSIA_BOND_POLICY_ID")
+                        or ""
+                    ).strip()
+                    provider = str(body.get("provider") or os.environ.get("CARDANO_PROVIDER") or "koios").lower()
+                    network = str(body.get("network") or os.environ.get("CARDANO_NETWORK") or "preprod").lower()
+                    api_key = str(body.get("api_key") or "").strip() or None
+                    endpoint_url = str(body.get("endpoint_url") or "").strip() or None
+                    if endpoint_url:
+                        validate_outbound_url(endpoint_url, allow_private_lan=True)
+                    utxos = fetch_bond_utxos(
+                        script_addr,
+                        provider=provider,
+                        network=network,
+                        api_key=api_key,
+                        endpoint_url=endpoint_url,
+                    )
+                    decoded = decode_bond_utxos(utxos, policy_id=policy_id)
+                    synced = [app.db.sync_onchain_printer_datum(d) for d in decoded]
+                    self._send_json(200, {"provider": provider, "synced_count": len(synced), "printers": synced})
+                    return
+
+                if path == "/api/models/upload":
+                    if not self._require_operator():
+                        return
+                    filename = (qs.get("filename") or [self.headers.get("X-Filename") or "custom-model.stl"])[0]
+                    raw = self._read_body(MAX_STL_BYTES)
+                    stats = app.catalog.save_uploaded_stl(filename, raw)
+                    self._send_json(201, {"model": stats.to_dict()})
+                    return
+
+                if path == "/api/printers/test-connection":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    drv = str(body.get("printer_driver") or "sim").strip().lower()
+                    ep = str(body.get("printer_endpoint") or "").strip()
+                    if ep and drv not in ("sim", "manual"):
+                        validate_outbound_url(ep, allow_private_lan=True, allow_bare_ip=(drv == "bambu"))
+                    probe = test_printer_connection(
+                        driver=drv,
+                        endpoint=ep,
+                        api_key=str(body.get("printer_api_key") or ""),
+                        bambu_serial=str(body.get("bambu_serial") or ""),
+                        bambu_access_code=str(body.get("bambu_access_code") or ""),
+                    )
+                    self._send_json(200 if probe.get("ok") else 400, probe)
+                    return
+
+                m_test = re.match(r"^/api/printers/([^/]+)/test-connection$", path)
+                if m_test:
+                    if not self._require_operator(target_machine_id=m_test.group(1)):
+                        return
+                    printer = app.db.get_printer(m_test.group(1), include_secrets=True)
+                    if not printer:
+                        raise KeyError(f"Printer not found: {m_test.group(1)}")
+                    drv = str(printer.get("printer_driver") or "sim").strip().lower()
+                    ep = str(printer.get("printer_endpoint") or "").strip()
+                    if ep and drv not in ("sim", "manual"):
+                        validate_outbound_url(ep, allow_private_lan=True, allow_bare_ip=(drv == "bambu"))
+                    probe = test_printer_connection(
+                        driver=drv,
+                        endpoint=ep,
+                        api_key=str(printer.get("printer_api_key") or ""),
+                        bambu_serial=str(printer.get("bambu_serial") or ""),
+                        bambu_access_code=str(printer.get("bambu_access_code") or ""),
+                    )
+                    self._send_json(200 if probe.get("ok") else 400, probe)
+                    return
+
+                if path == "/api/bounty-pool/deposit":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    body = self._read_json()
+                    amt = float(body.get("amount_ada") or 0.0)
+                    tx_hash = str(body.get("tx_hash") or "").strip()
+                    notes = str(body.get("notes") or "").strip()
+                    addr = str(body.get("cardano_address") or (user.get("cardano_address") if user else "") or "").strip()
+                    summary = app.db.deposit_bounty_pool(
+                        amount_ada=amt,
+                        user_id=user["user_id"] if user else "admin",
+                        cardano_address=addr,
+                        tx_hash=tx_hash,
+                        notes=notes,
+                    )
+                    self._send_json(201, {"ok": True, "pool": summary})
+                    return
+
+                if path == "/api/bounty-pool/submit-evidence":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in as an operator to submit test-print evidence."})
+                        return
+                    body = self._read_json(max_bytes=10 * 1024 * 1024)
+                    design_key = str(body.get("design_key") or "").strip()
+                    raw_b64 = str(body.get("evidence_base64") or "").strip()
+                    if "," in raw_b64:
+                        raw_b64 = raw_b64.split(",", 1)[1]
+                    if not raw_b64:
+                        raise ValueError("Upload a photo of your completed test print (PNG, JPG, or WebP).")
+                    img_bytes = base64.b64decode(raw_b64)
+                    if len(img_bytes) > 6 * 1024 * 1024:
+                        raise ValueError("Evidence photo must be under 6 MB.")
+                    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                        ext = ".png"
+                    elif img_bytes.startswith(b"\xff\xd8\xff"):
+                        ext = ".jpg"
+                    elif img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+                        ext = ".webp"
+                    else:
+                        raise ValueError("Evidence photo must be a valid PNG, JPG, or WebP image.")
+                    ev_hash = hashlib.sha256(img_bytes).hexdigest()
+                    ev_dir = app.data_dir / "evidence"
+                    ev_dir.mkdir(parents=True, exist_ok=True)
+                    ev_name = f"ev-{ev_hash[:16]}{ext}"
+                    (ev_dir / ev_name).write_bytes(img_bytes)
+                    ev_url = f"/api/evidence/{ev_name}"
+                    material_used = str(body.get("material_used") or "PETG").upper()
+                    print_score = int(body.get("print_score") or 5)
+                    fit_score = int(body.get("fit_score") or 5)
+                    notes = str(body.get("notes") or "").strip()
+                    claim = app.db.record_test_print_claim(
+                        user_id=user["user_id"],
+                        design_key=design_key,
+                        material_used=material_used,
+                        print_score=print_score,
+                        fit_score=fit_score,
+                        notes=notes,
+                        evidence_url=ev_url,
+                        evidence_sha256=ev_hash,
+                        reward_ada=5.0,
+                    )
+                    try:
+                        app.db.add_design_review(
+                            design_key=design_key,
+                            reviewer_role="operator",
+                            reviewer_name=user.get("display_name") or user.get("email") or "Maker",
+                            print_score=print_score,
+                            fit_score=fit_score,
+                            worked=True,
+                            material_used=material_used,
+                            layer_height="0.20",
+                            notes=f"{notes} [Photo proof SHA-256: {ev_hash[:12]}]".strip(),
+                            is_first_print_test=True,
+                            bounty_ada=float(claim.get("reward_ada") or 0.0),
+                        )
+                    except Exception:
+                        pass
+                    self._send_json(201, {"ok": True, "claim": claim})
+                    return
+
+                if path == "/api/bounty-pool/claim":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to claim your earned ADA."})
+                        return
+                    body = self._read_json()
+                    acct = app.db.get_operator_account(user["user_id"])
+                    pool = app.db.get_bounty_pool_summary(user["user_id"])
+                    claimable_ada = float(pool.get("my_claimable_ada") or 0.0)
+                    if claimable_ada <= 0:
+                        raise ValueError("You have 0 claimable ADA right now. Submit a photo-verified test print first.")
+                    dest = str(body.get("destination") or "wallet").strip().lower()
+                    claim_addr = str(body.get("claim_address") or acct.get("cardano_address") or user.get("cardano_address") or "").strip()
+                    pkh = str(acct.get("operator_pkh") or user.get("operator_pkh") or "").strip()
+                    if claim_addr and not pkh:
+                        try:
+                            pkh = derive_pkh_from_address(claim_addr)
+                        except Exception:
+                            pkh = ""
+                    latest_ev = (pool.get("my_claims") or [{}])[0].get("evidence_sha256", "")
+                    voucher = app.oracle.sign_test_print_claim(
+                        operator_pkh_hex=pkh,
+                        claim_nonce=int(time.time()),
+                        reward_lovelace=int(round(claimable_ada * 1_000_000)),
+                        evidence_sha256_hex=latest_ev,
+                    )
+                    res = app.db.claim_earned_bounty_ada(
+                        user_id=user["user_id"],
+                        destination=dest,
+                        claim_address=claim_addr,
+                        oracle_signature_hex=voucher["signature_hex"],
+                        claim_tx_hash=str(body.get("claim_tx_hash") or ""),
+                    )
+                    res["voucher"] = voucher
+                    self._send_json(200, {"ok": True, **res})
+                    return
+
+                if path == "/api/operator/profile":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to update your shop profile."})
+                        return
+                    body = self._read_json()
+                    ping_result = None
+                    if body.get("riverark_api_key"):
+                        ra_base = str(body.get("riverark_base_url") or "https://ark.riverark.io").strip()
+                        validate_outbound_url(ra_base, allow_private_lan=False)
+                        client = RiverArkClient(api_key=str(body["riverark_api_key"]).strip(), base_url=ra_base)
+                        ping_result = client.verify_abilities()
+                        if not ping_result["ok"]:
+                            self._send_json(
+                                400,
+                                {
+                                    "error": "riverArk API key is missing required abilities.",
+                                    "missing_abilities": ping_result["missing_abilities"],
+                                },
+                            )
+                            return
+                    acct = app.db.upsert_operator_profile(user["user_id"], body)
+                    self._send_json(200, {"account": acct, "ping": ping_result})
+                    return
+
+                if path == "/api/operator/bond":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
+                        return
+                    body = self._read_json()
+                    c_addr = str(body.get("cardano_address") or "").strip()
+                    if c_addr and not str(body.get("operator_pkh") or "").strip():
+                        try:
+                            body["operator_pkh"] = derive_pkh_from_address(c_addr)
+                        except Exception:
+                            pass
+                    acct = app.db.upsert_operator_bond(user["user_id"], body)
+                    self._send_json(200, {"account": acct})
+                    return
+
+                if path == "/api/operator/bond/cooldown":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
+                        return
+                    acct = app.db.request_operator_cooldown(user["user_id"])
+                    self._send_json(200, {"account": acct})
+                    return
+
+                if path == "/api/operator/bond/cancel-cooldown":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
+                        return
+                    acct = app.db.cancel_operator_cooldown(user["user_id"])
+                    self._send_json(200, {"account": acct})
+                    return
+
+                if path == "/api/operator/bond/withdraw":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to withdraw your account ADA bond."})
+                        return
+                    body = self._read_json()
+                    res = app.db.withdraw_operator_bond(
+                        user["user_id"],
+                        force_staging=bool(body.get("force_staging", False)),
+                    )
+                    self._send_json(200, {"ok": True, **res})
+                    return
+
+                m_hw = re.match(r"^/api/printers/([^/]+)/hardware$", path)
+                if m_hw:
+                    if not self._require_operator(target_machine_id=m_hw.group(1)):
+                        return
+                    body = self._read_json()
+                    drv = str(body.get("printer_driver") or "manual").strip().lower()
+                    ep = str(body.get("printer_endpoint") or "").strip()
+                    if ep and drv not in ("sim", "manual"):
+                        validate_outbound_url(ep, allow_private_lan=True, allow_bare_ip=(drv in ("bambu", "anycubic_lan")))
+                    printer = app.db.update_printer_hardware(m_hw.group(1), body)
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_del_p = re.match(r"^/api/printers/([^/]+)/delete$", path)
+                if m_del_p:
+                    if not self._require_operator(target_machine_id=m_del_p.group(1)):
+                        return
+                    app.db.delete_printer(m_del_p.group(1))
+                    self._send_json(200, {"deleted": m_del_p.group(1)})
+                    return
+
+                if path == "/api/printers":
+                    body = self._read_json()
+                    if not self._require_operator(target_machine_id=str(body.get("machine_id") or "")):
+                        return
+                    user = self._current_user()
+                    if user:
+                        body["owner_user_id"] = user["user_id"]
+                        if not str(body.get("operator_pkh") or "").strip() and user.get("operator_pkh"):
+                            body["operator_pkh"] = user["operator_pkh"]
+                        if not str(body.get("royalty_wallet_address") or "").strip() and user.get("cardano_address"):
+                            body["royalty_wallet_address"] = user["cardano_address"]
+                    ping_result = None
+                    if body.get("riverark_api_key"):
+                        ra_base = str(body.get("riverark_base_url") or "https://ark.riverark.io").strip()
+                        validate_outbound_url(ra_base, allow_private_lan=False)
+                        client = RiverArkClient(
+                            api_key=body["riverark_api_key"],
+                            base_url=ra_base,
+                        )
+                        ping_result = client.verify_abilities()
+                        if not ping_result["ok"]:
+                            self._send_json(
+                                400,
+                                {
+                                    "error": "riverArk API key is missing required abilities.",
+                                    "missing_abilities": ping_result["missing_abilities"],
+                                },
+                            )
+                            return
+                    printer = app.db.upsert_printer(body)
+                    self._send_json(201, {"printer": printer, "ping": ping_result})
+                    return
+
+                m_topup = re.match(r"^/api/printers/([^/]+)/topup$", path)
+                if m_topup:
+                    if not self._require_operator(target_machine_id=m_topup.group(1)):
+                        return
+                    body = self._read_json()
+                    printer = app.db.topup_printer_bond(m_topup.group(1), float(body.get("added_ada") or 0))
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_rtopup = re.match(r"^/api/printers/([^/]+)/royalty-topup$", path)
+                if m_rtopup:
+                    if not self._require_operator(target_machine_id=m_rtopup.group(1)):
+                        return
+                    body = self._read_json()
+                    printer = app.db.topup_royalty_wallet(m_rtopup.group(1), float(body.get("added_ada") or 0))
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_mats = re.match(r"^/api/printers/([^/]+)/materials$", path)
+                if m_mats:
+                    if not self._require_operator(target_machine_id=m_mats.group(1)):
+                        return
+                    body = self._read_json()
+                    printer = app.db.update_printer_materials(
+                        m_mats.group(1),
+                        body.get("supported_materials"),
+                    )
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_price = re.match(r"^/api/printers/([^/]+)/pricing$", path)
+                if m_price:
+                    if not self._require_operator(target_machine_id=m_price.group(1)):
+                        return
+                    body = self._read_json()
+                    printer = app.db.update_printer_pricing(
+                        m_price.group(1),
+                        price_multiplier=body.get("price_multiplier"),
+                        turnaround_hours=body.get("turnaround_hours"),
+                        postal_code=body.get("postal_code"),
+                    )
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_claim = re.match(r"^/api/orders/([^/]+)/claim$", path)
+                if m_claim:
+                    body = self._read_json()
+                    target_mid = str(body.get("machine_id") or "").strip().upper()
+                    if not target_mid:
+                        raise ValueError("machine_id is required to claim a job.")
+                    if not self._require_operator(target_machine_id=target_mid):
+                        return
+                    res = app.claim_pool_order(m_claim.group(1), target_mid)
+                    self._send_json(200, res)
+                    return
+
+                m_rel = re.match(r"^/api/orders/([^/]+)/release$", path)
+                if m_rel:
+                    if not self._require_operator(order_id=m_rel.group(1)):
+                        return
+                    res = app.release_order_to_pool(m_rel.group(1))
+                    self._send_json(200, res)
+                    return
+
+                m_cd = re.match(r"^/api/printers/([^/]+)/cooldown$", path)
+                if m_cd:
+                    if not self._require_operator(target_machine_id=m_cd.group(1)):
+                        return
+                    printer = app.db.request_cooldown(m_cd.group(1))
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_disp = re.match(r"^/api/orders/([^/]+)/dispatch$", path)
+                if m_disp:
+                    if not self._require_operator(order_id=m_disp.group(1)):
+                        return
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.dispatch_order(m_disp.group(1), external_job_id=str(body.get("print_job_id") or "")),
+                    )
+                    return
+
+                m_ship = re.match(r"^/api/orders/([^/]+)/ship$", path)
+                if m_ship:
+                    if not self._require_operator(order_id=m_ship.group(1)):
+                        return
+                    body = self._read_json()
+                    res = app.ship_order_and_attest(
+                        m_ship.group(1),
+                        carrier=str(body.get("carrier") or "USPS"),
+                        tracking_number=str(body.get("tracking_number") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                m_slash = re.match(r"^/api/orders/([^/]+)/slash$", path)
+                if m_slash:
+                    if not self._require_operator(order_id=m_slash.group(1)):
+                        return
+                    res = app.slash_missed_order(m_slash.group(1))
+                    self._send_json(200, res)
+                    return
+
+                m_rslash = re.match(r"^/api/orders/([^/]+)/slash-royalty$", path)
+                if m_rslash:
+                    if not self._require_operator(order_id=m_rslash.group(1)):
+                        return
+                    res = app.slash_unpaid_royalty(m_rslash.group(1))
+                    self._send_json(200, res)
+                    return
+
+                m_rescue = re.match(r"^/api/orders/([^/]+)/rescue$", path)
+                if m_rescue:
+                    if not self._require_operator(order_id=m_rescue.group(1)):
+                        return
+                    body = self._read_json()
+                    res = app.rescue_order_to_backup(
+                        m_rescue.group(1),
+                        backup_machine_id=str(body.get("backup_machine_id") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                m_refund = re.match(r"^/api/orders/([^/]+)/self-refund$", path)
+                if m_refund:
+                    if not self._require_operator(order_id=m_refund.group(1)):
+                        return
+                    body = self._read_json()
+                    res = app.self_refund_order(
+                        m_refund.group(1),
+                        refund_reference=str(body.get("refund_reference") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                # Verification Tiers, Dual Reviews & Zero-Fee-Burn Defect Remedies
+                if path == "/api/designs/reviews":
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        raise ValueError("design_key is required.")
+                    role = str(body.get("reviewer_role") or "buyer").strip().lower()
+                    order_id = str(body.get("order_id") or "").strip()
+                    if role == "operator":
+                        if not self._require_operator():
+                            return
+                    elif order_id:
+                        ord_row = app.db.get_order(order_id)
+                        if not ord_row:
+                            raise KeyError(f"Order not found: {order_id}")
+                    res = app.db.add_design_review(
+                        design_key=dkey,
+                        reviewer_role=role,
+                        reviewer_name=str(body.get("reviewer_name") or ""),
+                        print_score=int(body.get("print_score") or 5),
+                        fit_score=int(body.get("fit_score") or 5),
+                        worked=bool(body.get("worked", True)),
+                        material_used=str(body.get("material_used") or "PETG"),
+                        layer_height=str(body.get("layer_height") or "0.20"),
+                        notes=str(body.get("notes") or ""),
+                        order_id=order_id,
+                    )
+                    self._send_json(201, res)
+                    return
+
+                if path == "/api/designs/quarantine":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        raise ValueError("design_key is required.")
+                    res = app.db.quarantine_design(
+                        design_key=dkey,
+                        reason=str(body.get("reason") or "CAD fit/tolerance failure reported on print bed"),
+                        flagged_by=str(body.get("flagged_by") or "Operator Bench QC"),
+                        order_id=str(body.get("order_id") or ""),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/designs/clear-quarantine":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        raise ValueError("design_key is required.")
+                    self._send_json(200, app.db.clear_design_quarantine(dkey))
+                    return
+
+                m_swap = re.match(r"^/api/orders/([^/]+)/kit-swap$", path)
+                if m_swap:
+                    if not self._require_operator(order_id=m_swap.group(1)):
+                        return
+                    self._send_json(200, app.db.issue_operator_kit_swap(m_swap.group(1)))
+                    return
+
+                m_v2 = re.match(r"^/api/orders/([^/]+)/v2-reprint$", path)
+                if m_v2:
+                    if not self._require_operator(order_id=m_v2.group(1)):
+                        return
+                    self._send_json(200, app.db.queue_v2_reprint(m_v2.group(1)))
+                    return
+
+                m_cstatus = re.match(r"^/api/orders/([^/]+)/carrier-status$", path)
+                if m_cstatus:
+                    if not self._require_operator(order_id=m_cstatus.group(1)):
+                        return
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.db.update_carrier_status(
+                            m_cstatus.group(1),
+                            str(body.get("carrier_status") or "delivered"),
+                        ),
+                    )
+                    return
+
+                m_dispute = re.match(r"^/api/orders/([^/]+)/dispute$", path)
+                if m_dispute:
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.db.open_order_dispute(
+                            m_dispute.group(1),
+                            kind=str(body.get("kind") or "print_defect"),
+                            reason=str(body.get("reason") or ""),
+                            evidence=str(body.get("evidence") or ""),
+                        ),
+                    )
+                    return
+
+                m_dres = re.match(r"^/api/orders/([^/]+)/dispute/resolve$", path)
+                if m_dres:
+                    if not self._require_operator(order_id=m_dres.group(1)):
+                        return
+                    body = self._read_json()
+                    self._send_json(
+                        200,
+                        app.db.resolve_order_dispute(
+                            m_dres.group(1),
+                            action=str(body.get("action") or "free_reprint"),
+                            note=str(body.get("note") or ""),
+                        ),
+                    )
+                    return
+
+                self._send_json(404, {"error": f"Unknown endpoint: {path}"})
+            except PayloadTooLargeError as exc:
+                self._send_json(413, {"error": str(exc)})
+            except (ValueError,) as exc:
+                self._send_json(400, {"error": str(exc)})
+            except (FileNotFoundError, KeyError) as exc:
+                self._send_json(404, {"error": str(exc)})
+            except (RiverArkAPIError, StripeConnectError) as exc:
+                self._send_json(502, {"error": str(exc), "provider_status": exc.status})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+    return Handler
+
+
+def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -> str:
+    e = html.escape
+    paid = order["payment_status"] == "paid"
+    printing = order["fulfillment_status"] in ("printing", "shipped")
+    shipped = order["fulfillment_status"] == "shipped"
+    t_url = carrier_tracking_url(order.get("carrier", ""), order.get("tracking_number", ""))
+    track_block = (
+        f'<a href="{e(t_url)}" target="_blank" rel="noopener" style="color:#34d399;font-weight:700">'
+        f'{e(order.get("carrier", ""))}: {e(order.get("tracking_number", ""))}</a>'
+        if shipped and t_url
+        else (e(order.get("tracking_number", "")) if shipped else "Pending carrier scan")
+    )
+    protection_banner = ""
+    if order.get("rescued_from"):
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);font-size:0.82rem;color:#6ee7b7">'
+            f'<strong>Protected by Adosia ADA Bond:</strong> Original node <code>{e(order["rescued_from"])}</code> missed its deadline and was slashed on Cardano. '
+            f'Your order was automatically reassigned to backup printer <strong>{e(printer.get("display_name", order["machine_id"]))}</strong> at zero cost to you.'
+            f'</div>'
+        )
+    elif order.get("fulfillment_status") == "refunded_by_operator":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);font-size:0.82rem;color:#93c5fd">'
+            f'<strong>Refunded Directly by Operator (Strike):</strong> Receipt <code>{e(order.get("refund_reference", ""))}</code>'
+            f'</div>'
+        )
+    elif order.get("defect_status") == "kit_swap_issued":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);font-size:0.82rem;color:#6ee7b7">'
+            f'<strong>Zero-Fee Same-Operator Kit Swap Issued:</strong> Code <code>{e(order.get("swap_credit_code", ""))}</code> '
+            f'(${order["total_usd"]:.2f} equal-value swap on {e(order["machine_id"])}, 0% payment refund fee lost).'
+            f'</div>'
+        )
+    elif order.get("defect_status") == "v2_reprint_queued":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);font-size:0.82rem;color:#93c5fd">'
+            f'<strong>Free v2 Replacement Reprint Queued:</strong> Funded via Cardano ADA QA Bounty (0% fiat refund fee loss).'
+            f'</div>'
+        )
+    elif order.get("defect_status") == "design_quarantined":
+        protection_banner = (
+            f'<div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(249,115,22,0.14);border:1px solid rgba(249,115,22,0.4);font-size:0.82rem;color:#fed7aa">'
+            f'<strong>CAD Design Defect Flagged (Operator Bond Protected):</strong> This design was quarantined for a v2 CAD fix. You qualify for a zero-fee v2 replacement reprint or equal-value kit swap.'
+            f'</div>'
+        )
+    dkey = f"{'kit' if order.get('item_type') == 'kit' else 'single'}:{order.get('model_id', '')}"
+    review_section = ""
+    if paid:
+        review_section = f"""
+    <div class="ship-box" style="margin-top:14px">
+      <div class="ship-box-title">Verified Delivery Printability &amp; Fit Review</div>
+      <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:10px">Rate how cleanly this part printed and whether it fit/worked as described. 3+ positive verified reviews promote this design to <strong>Verified Fit</strong>.</div>
+      <form id="trackReviewForm" style="display:grid;gap:8px">
+        <div class="field-grid">
+          <div><label class="f-lbl">Print Quality (1-5)</label><select id="trPrint"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Acceptable</option><option value="2">2 - Rough</option><option value="1">1 - Defective</option></select></div>
+          <div><label class="f-lbl">Design Fit &amp; Function (1-5)</label><select id="trFit"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor Fit</option><option value="1">1 - Does Not Work</option></select></div>
+        </div>
+        <select id="trWorked"><option value="1">Worked as Described: Yes</option><option value="0">Worked as Described: No (needs v2 CAD fix or reprint)</option></select>
+        <input id="trNotes" type="text" placeholder="Optional note (tolerances, thread fit, strength, material feedback...)" />
+        <button class="btn btn-cta btn-sm" type="submit">Submit Verified Delivery Review</button>
+        <div id="trMsg" style="font-size:0.78rem;color:#6ee7b7"></div>
+      </form>
+      <script>
+        document.getElementById('trackReviewForm').addEventListener('submit', async function(ev) {{
+          ev.preventDefault();
+          var msg = document.getElementById('trMsg');
+          try {{
+            var r = await fetch('/api/designs/reviews', {{
+              method: 'POST',
+              headers: {{'Content-Type': 'application/json'}},
+              body: JSON.stringify({{
+                design_key: {json.dumps(dkey)},
+                order_id: {json.dumps(order['order_id'])},
+                reviewer_role: 'buyer',
+                reviewer_name: {json.dumps(order.get('buyer_name') or 'Verified Buyer')},
+                print_score: parseInt(document.getElementById('trPrint').value, 10),
+                fit_score: parseInt(document.getElementById('trFit').value, 10),
+                worked: document.getElementById('trWorked').value === '1',
+                material_used: {json.dumps(order.get('material') or 'PETG')},
+                layer_height: {json.dumps(order.get('layer_height') or '0.20')},
+                notes: document.getElementById('trNotes').value
+              }})
+            }});
+            var j = await r.json();
+            if (!r.ok) throw new Error(j.error || 'Review failed');
+            msg.textContent = 'Verified review recorded! Current tier: ' + j.verification.tier_label + ' (Cardano hash: ' + j.cardano_review_hash.slice(0, 14) + '...)';
+          }} catch (err) {{
+            msg.style.color = '#fca5a5';
+            msg.textContent = err.message;
+          }}
+        }});
+      </script>
+    </div>
+    <details class="proof-drawer" style="margin-top:12px">
+      <summary>Need help? Report Item Not Received or Defective Part (Zero-Fee Replacement)</summary>
+      <form id="trackDisputeForm" style="display:grid;gap:8px;margin-top:10px">
+        <select id="tdKind">
+          <option value="print_defect">Defective Print Quality (layer shift, broken, wrong material)</option>
+          <option value="design_defect">CAD Design / Fit Problem (threads bind, wrong clearance)</option>
+          <option value="transit_damage">Damaged in Carrier Transit ($100 USPS insurance)</option>
+          <option value="not_received">Item Not Received (checked against carrier delivery scan)</option>
+        </select>
+        <input id="tdReason" type="text" placeholder="Describe the issue clearly..." required />
+        <input id="tdEvidence" type="text" placeholder="Optional photo URL or measurement note (e.g. thread OD 1.2mm tight)" />
+        <button class="btn btn-danger btn-sm" type="submit">Open 48h Operator Resolution Window</button>
+        <div id="tdMsg" style="font-size:0.78rem;color:#fed7aa"></div>
+      </form>
+      <script>
+        document.getElementById('trackDisputeForm').addEventListener('submit', async function(ev) {{
+          ev.preventDefault();
+          var msg = document.getElementById('tdMsg');
+          try {{
+            var r = await fetch('/api/orders/{e(order["order_id"])}/dispute', {{
+              method: 'POST',
+              headers: {{'Content-Type': 'application/json'}},
+              body: JSON.stringify({{
+                kind: document.getElementById('tdKind').value,
+                reason: document.getElementById('tdReason').value,
+                evidence: document.getElementById('tdEvidence').value
+              }})
+            }});
+            var j = await r.json();
+            if (!r.ok) throw new Error(j.error || 'Could not submit issue');
+            msg.textContent = j.resolution;
+          }} catch (err) {{
+            msg.style.color = '#fca5a5';
+            msg.textContent = err.message;
+          }}
+        }});
+      </script>
+    </details>"""
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Order {e(order['order_id'])} - Adosia Space Fab</title>
+<link rel="icon" href="/favicon.ico" sizes="any"/>
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png"/>
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"/>
+<link rel="stylesheet" href="/styles.css"/></head>
+<body style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px">
+  <div class="panel" style="max-width:620px;width:100%">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px">
+      <div class="brand-wrap">
+        <img class="brand-emblem" src="/assets/adosia-icon.png" alt="Adosia"/>
+        <div>
+          <img src="/assets/adosia-wordmark-white.png" alt="Adosia" style="height:15px;display:block;margin-bottom:3px"/>
+          <div class="brand-sub">Order <strong class="mono" style="color:var(--text)">{e(order['order_id'])}</strong> &middot; Settled via {'Visa / Card' if order.get('payment_rail') == 'stripe_card' else 'riverArk USD'}</div>
+        </div>
+      </div>
+      <span class="badge green num">${order['total_usd']:.2f} USD</span>
+    </div>
+    {protection_banner}
+    <div class="stepper">
+      <div class="step {'done' if paid else 'active'}">1. USD Paid</div>
+      <div class="step {'done' if shipped else ('active' if printing else '')}">2. 3D Printing</div>
+      <div class="step {'done' if shipped else ''}">3. Shipped</div>
+      <div class="step {'done' if shipped else ''}">4. CIP-68 Proof</div>
+    </div>
+    <div class="order-body-grid">
+      <div class="ship-box">
+        <div class="ship-box-title">Part &amp; Print Specs</div>
+        <div><strong>{e(order['model_name'])}</strong> &times; {order['quantity']}</div>
+        <div style="color:var(--text-2)">{e(order['material'])} ({e(order.get('color','obsidian'))}) &middot; {e(order.get('layer_height','0.20'))}mm &middot; {order.get('infill_pct',20)}% infill</div>
+      </div>
+      <div class="ship-box">
+        <div class="ship-box-title">Carrier Tracking</div>
+        <div>{track_block}</div>
+        <div style="color:var(--text-2);margin-top:4px">Fulfilled by <strong>{e(printer.get('display_name', order['machine_id']))}</strong> ({printer.get('bond_ada', 0)} ADA bonded)</div>
+      </div>
+    </div>
+    {review_section}
+    <div style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <span style="display:inline-flex;align-items:center;gap:6px;font-size:0.74rem;color:var(--text-3)">
+        <img src="/assets/riverark-mark.png" alt="riverArk" style="width:15px;height:15px;border-radius:50%"/>
+        Powered by riverArk + Cardano ADA Bonds
+      </span>
+      <a href="/" class="btn btn-secondary btn-sm">Back to Marketplace</a>
+    </div>
+  </div>
+</body></html>"""
+
+
+def render_packing_slip_html(order: Dict[str, Any], track_url: str) -> str:
+    e = html.escape
+    parts = json.loads(order.get("parts_json") or "[]")
+    parts_html = ""
+    if parts:
+        rows = "".join(
+            f'<li style="margin:4px 0">&#9744; <strong>{int(p.get("quantity", 1))}&times; {e(p.get("name", ""))}</strong>'
+            f' <span class="muted">({e(p.get("filename", ""))})</span></li>'
+            for p in parts
+        )
+        parts_html = f'<div class="lbl" style="margin-top:14px">QC Parts Checklist</div><ul style="list-style:none;padding:0;margin:6px 0 0">{rows}</ul>'
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>ADOSIA SPACE FAB - Packing Slip {e(order['order_id'])}</title>
+<link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
+<style>
+  body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#111;max-width:560px;margin:24px auto;padding:24px;border:2px solid #111;border-radius:12px}}
+  h1{{margin:0 0 4px;font-size:1.35rem}} .muted{{color:#555;font-size:0.86rem}}
+  .grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0;padding:14px 0;border-top:1px solid #ddd;border-bottom:1px solid #ddd}}
+  .lbl{{font-size:0.72rem;text-transform:uppercase;letter-spacing:0.06em;color:#666;font-weight:700;margin-bottom:4px}}
+  @media print{{.no-print{{display:none}} body{{border:none;margin:0}}}}
+</style></head>
+<body>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
+        <img src="/assets/adosia-wordmark-dark.png" alt="ADOSIA SPACE FAB" style="height:22px;display:block"/>
+        <span style="font-size:0.72rem;font-weight:800;letter-spacing:0.1em;padding:2px 7px;border:1.5px solid #111;border-radius:5px">SPACE FAB</span>
+      </div>
+      <div class="muted">Packing Slip &middot; Non-Custodial riverArk USD Fulfillment</div>
+    </div>
+    <div style="text-align:right;font-family:monospace;font-weight:700;font-size:1.08rem">{e(order['order_id'])}</div>
+  </div>
+  <div class="grid">
+    <div><div class="lbl">Ship To</div><strong>{e(order['buyer_name'])}</strong><br/>{e(order.get('shipping_address') or 'Address on file')}<br/>ZIP: {e(order.get('shipping_zip') or '')}</div>
+    <div><div class="lbl">Fulfilled By</div><strong>{e(order['machine_id'])}</strong><br/>Shipping: {e((order.get('shipping_method') or 'usps_ground').replace('_',' ').upper())}<br/>Total Paid: <strong>${order['total_usd']:.2f} USD</strong></div>
+  </div>
+  <div class="lbl">{'Multi-Part 3D Kit' if order.get('item_type') == 'kit' else '3D Printed Part'}</div>
+  <div style="font-size:1rem;font-weight:700">{e(order['model_name'])} &times; {order['quantity']}</div>
+  <div class="muted">{e(order['material'])} ({e(order.get('color','obsidian'))}) &middot; {e(order.get('layer_height','0.20'))}mm layer &middot; {order.get('infill_pct',20)}% infill &middot; {order['filament_grams']}g</div>
+  {parts_html}
+  <div style="margin-top:20px;display:flex;align-items:center;gap:16px">
+    <canvas id="slipQr" width="110" height="110"></canvas>
+    <div class="muted"><strong>Scan for live shipping status &amp; Cardano CIP-68 operator proof</strong><br/><code>{e(track_url)}</code></div>
+  </div>
+  <div class="no-print" style="margin-top:20px"><button onclick="window.print()" style="padding:10px 18px;font-weight:700;cursor:pointer">Print Packing Slip</button></div>
+  <script src="/riverark-qr.js"></script>
+  <script>window.riverarkQR.draw(document.getElementById('slipQr'), {json.dumps(track_url)});</script>
+</body></html>"""
+
+
+def render_shipping_label_html(order: Dict[str, Any], printer: Dict[str, Any], track_url: str) -> str:
+    """Printable 4x6 eBay-style thermal/PDF shipping label with parcel weight, box tier, and tracking barcode."""
+    e = html.escape
+    carrier = (order.get("carrier") or ("UPS" if "ups" in (order.get("shipping_method") or "") else "USPS")).upper()
+    method_label = (order.get("shipping_method") or "usps_ground").replace("_", " ").upper()
+    tracking = order.get("tracking_number") or f"940011189922{order['order_id'][-6:]}"
+    parcel_oz = round((float(order.get("filament_grams") or 50.0) + 95.0) / 28.3495, 1)
+    from_name = printer.get("display_name") or order.get("machine_id") or "Adosia Bonded Node"
+    from_region = printer.get("region_code") or "US-EAST"
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>4x6 Shipping Label {e(order['order_id'])}</title>
+<link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
+<style>
+  @page {{ size: 4in 6in; margin: 0.12in; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; color: #000; background: #f3f4f6; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 14px; }}
+  .label {{ width: 4in; min-height: 6in; background: #fff; border: 2.5px solid #000; box-sizing: border-box; display: flex; flex-direction: column; }}
+  .top-band {{ display: grid; grid-template-columns: 0.9in 1fr; border-bottom: 3px solid #000; }}
+  .class-box {{ border-right: 3px solid #000; font-size: 2.6rem; font-weight: 900; display: grid; place-items: center; padding: 8px 0; }}
+  .postage {{ padding: 8px 10px; font-size: 0.68rem; line-height: 1.35; display: flex; justify-content: space-between; align-items: center; }}
+  .service-bar {{ border-bottom: 3px solid #000; text-align: center; font-weight: 900; font-size: 0.95rem; letter-spacing: 0.05em; padding: 6px; }}
+  .addr-from {{ padding: 8px 12px; font-size: 0.72rem; line-height: 1.35; border-bottom: 1.5px solid #000; }}
+  .addr-to {{ padding: 14px 16px; font-size: 1rem; font-weight: 700; line-height: 1.35; flex: 1; }}
+  .addr-to small {{ display: block; font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.08em; color: #444; margin-bottom: 4px; }}
+  .track-band {{ border-top: 3px solid #000; border-bottom: 3px solid #000; padding: 10px 12px; text-align: center; }}
+  .track-title {{ font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; margin-bottom: 6px; }}
+  .barcode {{ height: 48px; background: repeating-linear-gradient(90deg, #000 0 2px, #fff 2px 4px, #000 4px 7px, #fff 7px 8px, #000 8px 9px, #fff 9px 12px); margin: 4px 10px; }}
+  .track-num {{ font-family: ui-monospace, monospace; font-weight: 800; font-size: 0.88rem; letter-spacing: 0.06em; margin-top: 4px; }}
+  .foot-band {{ padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.66rem; }}
+  @media print {{ body {{ background: #fff; padding: 0; }} .no-print {{ display: none; }} }}
+</style></head>
+<body>
+  <div class="label">
+    <div class="top-band">
+      <div class="class-box">{'P' if 'PRIORITY' in method_label else 'G'}</div>
+      <div class="postage">
+        <div><strong>{e(carrier)} COMMERCIAL</strong><br/>WT: {parcel_oz} OZ ({round(float(order.get('filament_grams') or 50.0) + 95.0)}g)<br/>ORDER: {e(order['order_id'])}</div>
+        <img src="/assets/adosia-wordmark-dark.png" alt="Adosia" style="height:15px"/>
+      </div>
+    </div>
+    <div class="service-bar">{e(carrier)} {e(method_label)} &middot; $100 CARRIER INSURANCE</div>
+    <div class="addr-from">
+      <strong>FROM:</strong> {e(from_name)} ({e(order['machine_id'])})<br/>
+      ADOSIA BONDED HUB - REGION {e(from_region)}
+    </div>
+    <div class="addr-to">
+      <small>SHIP TO:</small>
+      {e(order['buyer_name']).upper()}<br/>
+      {e(order.get('shipping_address') or 'ADDRESS ON FILE').upper()}<br/>
+      ZIP {e(order.get('shipping_zip') or '')}
+    </div>
+    <div class="track-band">
+      <div class="track-title">{e(carrier)} TRACKING # (EBAY-GRADE PROOF OF DELIVERY)</div>
+      <div class="barcode"></div>
+      <div class="track-num">{e(tracking)}</div>
+    </div>
+    <div class="foot-band">
+      <div>
+        <strong>CONTENTS:</strong> {e(order['model_name'])} (x{order['quantity']})<br/>
+        <strong>MAT:</strong> {e(order['material'])} &middot; <strong>CIP-68:</strong> {e(order['machine_id'])}<br/>
+        Scan QR for live carrier proof &amp; delivery review
+      </div>
+      <canvas id="lblQr" width="64" height="64"></canvas>
+    </div>
+  </div>
+  <div class="no-print" style="display:flex;gap:10px">
+    <button onclick="window.print()" style="padding:10px 18px;font-weight:700;cursor:pointer;border-radius:8px;border:1px solid #111;background:#111;color:#fff">Print 4x6 Thermal Label</button>
+    <a href="/api/orders/{e(order['order_id'])}/packing-slip" style="padding:10px 16px;font-weight:700;text-decoration:none;border-radius:8px;border:1px solid #111;color:#111;background:#fff">Open Packing Slip</a>
+  </div>
+  <script src="/riverark-qr.js"></script>
+  <script>window.riverarkQR.draw(document.getElementById('lblQr'), {json.dumps(track_url)});</script>
+</body></html>"""
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8787,
+    data_dir: Path = Path("data"),
+    models_dir: Optional[Path] = None,
+    ada_usd: float = DEFAULT_ADA_USD,
+) -> ThreadingHTTPServer:
+    app = SpaceFabApp(data_dir=data_dir, models_dir=models_dir, ada_usd=ada_usd)
+    server = ThreadingHTTPServer((host, port), make_handler(app))
+    server.app = app  # type: ignore[attr-defined]
+    return server
