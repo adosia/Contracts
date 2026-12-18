@@ -785,7 +785,6 @@
           '<div class="product-specs num">' +
             matSpec +
             '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
-            '<span class="spec-pill">' + q.print_hours + ' hrs</span>' +
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
@@ -1035,7 +1034,7 @@
       renderCartPrinterSelect(eligible);
 
       sumBox.innerHTML =
-        '<div class="p-row"><span>Parts &amp; Kits (' + q.total_grams + 'g &middot; ' + q.total_hours + 'h)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
+        '<div class="p-row"><span>Parts &amp; Kits (' + q.total_grams + 'g)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Prep &amp; Packing' + (q.shipment_count > 1 ? ' (' + q.shipment_count + ' boxes)' : ' (1 box)') + '</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Shipping (' + escapeHtml(buyerRegion) + ')</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
         '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>' +
@@ -1523,7 +1522,7 @@
           '<div class="rel-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="rel-foot">' +
             '<span class="rel-price num">$' + Number(item.quote.item_price_usd != null ? item.quote.item_price_usd : item.quote.subtotal_usd).toFixed(2) + '</span>' +
-            '<span class="rel-meta num">' + item.quote.filament_grams + 'g &middot; ' + item.quote.print_hours + 'h</span>' +
+            '<span class="rel-meta num">' + item.quote.filament_grams + 'g</span>' +
           '</div>' +
         '</div>';
       card.addEventListener('click', function () {
@@ -1562,7 +1561,7 @@
     }
     var priceSubEl = document.getElementById('pdpPriceSub');
     if (priceSubEl) {
-      priceSubEl.textContent = q.material + ' · ' + q.filament_grams + 'g · ~' + q.print_hours + 'h print · + shipping at checkout';
+      priceSubEl.textContent = q.material + ' (' + q.filament_grams + 'g)';
     }
     updateSlicerSummary();
 
