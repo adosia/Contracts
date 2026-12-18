@@ -674,7 +674,9 @@ class SpaceFabDB:
         riverark_base_url = str(
             data.get("riverark_base_url") or (acct.get("riverark_base_url") if acct else "") or "https://ark.riverark.io"
         ).strip()
-        printer_driver = str(data.get("printer_driver") or "manual").strip().lower()
+        printer_driver = str(
+            data.get("printer_driver") or ("manual" if owner_user_id else "sim")
+        ).strip().lower()
         printer_endpoint = str(data.get("printer_endpoint") or "").strip()
         printer_api_key = str(data.get("printer_api_key") or "").strip()
         bambu_serial = str(data.get("bambu_serial") or "").strip()
