@@ -1087,10 +1087,6 @@
 
         <form id="opBondForm" style="margin-top:14px">
           <div class="op-form-grid">
-            <div class="field-full" style="grid-column:span 2">
-              <label class="f-lbl">Cardano Wallet Address (Bond &amp; Staking Rewards)</label>
-              <input id="opBondAddr" name="cardano_address" type="text" placeholder="addr1... or addr_test1..." required />
-            </div>
             <div>
               <label class="f-lbl">Account Bond Amount (min 200 ADA)</label>
               <input id="opBondAda" name="bond_ada" type="number" min="200" step="50" value="500" required />
@@ -1100,8 +1096,8 @@
               <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="5" value="25" />
             </div>
             <div class="field-full" style="grid-column:span 2">
-              <label class="f-lbl">Cardano Bond Deposit Tx Hash (optional on staging)</label>
-              <input id="opBondTx" name="bond_tx_hash" type="text" placeholder="Paste on-chain deposit tx hash when locking on Preprod/Mainnet" />
+              <label class="f-lbl">Connected Cardano Wallet Address (auto-filled by Lace / Eternl / Nami)</label>
+              <input id="opBondAddr" name="cardano_address" type="text" placeholder="Click 'Sign &amp; Lock On-Chain (Wallet)' below to connect &amp; sign automatically" />
             </div>
           </div>
 
@@ -1116,12 +1112,27 @@
               <button id="btnWithdrawOnChain" class="btn btn-green btn-sm" type="button" style="display:none">Sign Withdraw On-Chain (Wallet)</button>
               <button id="btnAcctWithdrawStaging" class="btn btn-danger btn-sm" type="button" style="display:none">Test Instant Withdraw (Staging)</button>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:10px 18px" type="button">Sign &amp; Lock On-Chain (Wallet)</button>
-              <button type="submit" class="btn btn-secondary" style="width:auto;padding:10px 18px">Save Bond</button>
-            </div>
+            <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:10px 22px" type="button">Sign &amp; Lock On-Chain (Wallet)</button>
           </div>
           <div id="opWithdrawReceipt" class="hw-status" style="margin-top:12px"></div>
+
+          <details class="pdp-drawer" style="margin-top:14px">
+            <summary class="pdp-drawer-sum">
+              <span class="pdp-drawer-title">Advanced: Already locked via Cardano CLI? Record Tx Hash</span>
+              <span class="pdp-drawer-val">Optional for CLI / Hardware Wallet operators</span>
+            </summary>
+            <div class="pdp-drawer-body">
+              <div class="field-grid">
+                <div class="field-full">
+                  <label class="f-lbl">Submitted On-Chain Deposit Tx Hash</label>
+                  <input id="opBondTx" name="bond_tx_hash" type="text" placeholder="64-character Cardano tx hash" />
+                </div>
+              </div>
+              <div style="margin-top:10px;display:flex;justify-content:flex-end">
+                <button type="submit" class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px">Record Manual / CLI Bond</button>
+              </div>
+            </div>
+          </details>
         </form>
       </div>
 
