@@ -5804,6 +5804,94 @@ details.co-adv-drawer {
   color: var(--text-3);
 }
 
+/* Clean Inline Verified Rosette Checkmarks (Zero Floating Thumbnail Stickers) */
+.product-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ver-rosette {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  padding: 2px;
+  line-height: 1;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.ver-rosette:hover {
+  transform: scale(1.1);
+  filter: brightness(1.12);
+}
+.ver-rosette svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+.ver-rosette.silver { color: #cbd5e1; }
+.ver-rosette.green { color: #10b981; }
+.ver-rosette.gold { color: #fbbf24; }
+.ver-rosette.danger { color: #ef4444; }
+.ver-rosette.with-label {
+  padding: 4px 10px 4px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.ver-rosette.with-label span { color: #e2e8f0; }
+.ver-rosette.lg {
+  cursor: default;
+  padding: 0;
+  margin-bottom: 14px;
+}
+.ver-rosette.lg:hover { transform: none; filter: none; }
+.ver-rosette.lg svg {
+  width: 44px;
+  height: 44px;
+}
+
+/* Clean Price + 0% Royalty riverArk Tag in Card Footer */
+.product-price-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.royalty-free-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #34d399;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.royalty-free-tag i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #34d399;
+  display: inline-block;
+}
+.creator-by-tag {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 130px;
+}
+
+
 
 
 

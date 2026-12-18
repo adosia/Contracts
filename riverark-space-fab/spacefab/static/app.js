@@ -642,26 +642,35 @@
     bar.appendChild(next);
   }
 
-  function verificationBadgeHtml(v) {
+  function verificationBadgeHtml(v, withLabel) {
     var ver = v || { tier: 'CAD_CHECKED' };
-    var chkSvg = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg>';
     var tone = 'silver';
-    var tip = 'Adosia Silver Check - CAD-Verified geometry. Click to learn about verification levels.';
-    var mark = chkSvg;
+    var shortLbl = 'Silver Verified';
+    var chkStroke = '#0b0f18';
+    var tip = 'Silver Check - CAD-Verified geometry. Click to view verification levels.';
+    var inner = '<path d="M8.5 12.4l2.3 2.3 4.8-5.1" stroke="' + chkStroke + '" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>';
     if (ver.tier === 'QUARANTINED') {
       tone = 'danger';
-      tip = 'Paused for v2 CAD revision. Click to learn about verification levels.';
-      mark = '!';
+      shortLbl = 'Paused (v2)';
+      tip = 'Paused for v2 CAD revision. Click to view verification levels.';
+      inner = '<path d="M12 7.5v5.5M12 16.2h.01" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>';
     } else if (ver.tier === 'VERIFIED') {
       tone = 'gold';
-      tip = 'Adosia Gold Check - Delivery-Proven (bench-tested + 3+ verified buyer deliveries). Click to learn more.';
+      shortLbl = 'Gold Verified';
+      tip = 'Gold Check - Delivery-Proven (bench-tested + 3+ verified deliveries). Click to learn more.';
+      inner = '<path d="M8.5 12.4l2.3 2.3 4.8-5.1" stroke="#1c1002" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>';
     } else if (ver.tier === 'PRINT_TESTED') {
       tone = 'green';
-      tip = 'Adosia Green Check - Print-Tested with photo proof by a bonded maker. Click to learn more.';
+      shortLbl = 'Green Verified';
+      tip = 'Green Check - Print-Tested with photo proof by a bonded maker. Click to learn more.';
+      inner = '<path d="M8.5 12.4l2.3 2.3 4.8-5.1" stroke="#04130d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>';
     }
-    return '<button type="button" class="adosia-seal adosia-seal-btn ' + tone + '" data-open-verify="1" title="' + escapeHtml(tip) + '" aria-label="' + escapeHtml(tip) + '">' +
-      '<img src="/assets/adosia-icon.png" alt="" />' +
-      '<span class="seal-chk">' + mark + '</span>' +
+    var svg = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<path d="M12 2l2.39 1.67 2.9-.12 1.02 2.72 2.42 1.62-.57 2.85L22 12l-1.84 2.26.57 2.85-2.42 1.62-1.02 2.72-2.9-.12L12 22l-2.39-1.67-2.9.12-1.02-2.72-2.42-1.62.57-2.85L2 12l1.84-2.26-.57-2.85 2.42-1.62 1.02-2.72 2.9.12L12 2z" fill="currentColor"/>' +
+      inner +
+    '</svg>';
+    return '<button type="button" class="ver-rosette ' + tone + (withLabel ? ' with-label' : '') + '" data-open-verify="1" title="' + escapeHtml(tip) + '" aria-label="' + escapeHtml(tip) + '">' +
+      svg + (withLabel ? ('<span>' + escapeHtml(shortLbl) + '</span>') : '') +
     '</button>';
   }
 
@@ -709,8 +718,8 @@
 
       var topLeftBadge = isKit
         ? '<span class="badge orange">' + item.total_pieces + '-PC KIT &middot; 10% OFF</span>'
-        : '<span class="badge">SINGLE PART</span>';
-      var topRightBadge = verificationBadgeHtml(item.verification);
+        : '';
+      var verCheckInline = verificationBadgeHtml(item.verification, false);
 
       var descLine = item.tagline || item.description
         ? escapeHtml(item.tagline || item.description)
@@ -753,19 +762,23 @@
           escapeHtml(names.join(', ')) + (rem > 0 ? ' +' + rem + ' more' : '') + '</div>';
       }
 
-      var creatorIconHtml = item.designer_icon_url
-        ? '<span class="thumb-creator-icon" title="Designed by ' + escapeHtml(item.designer_handle || 'Creator') + '"><img src="' + escapeHtml(item.designer_icon_url) + '" alt="" loading="lazy" /></span>'
-        : '';
+      var dHandle = String(item.designer_handle || 'RiverArk Official').trim();
+      var isRaRoyaltyFree = !dHandle || dHandle.toLowerCase().indexOf('riverark') !== -1;
+      var priceSubTag = isRaRoyaltyFree
+        ? '<span class="royalty-free-tag" title="0% creator royalty fee when paying with riverArk"><i></i>0% royalty &middot; riverArk</span>'
+        : '<span class="creator-by-tag">by ' + escapeHtml(dHandle) + '</span>';
 
       card.innerHTML =
         '<div class="thumb-stage' + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
           mediaHtml +
-          '<div class="thumb-badges">' + topLeftBadge + topRightBadge + '</div>' +
-          creatorIconHtml +
+          (topLeftBadge ? '<div class="thumb-badges">' + topLeftBadge + '</div>' : '') +
           '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>' +
         '</div>' +
         '<div class="product-body">' +
-          '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
+          '<div class="product-meta-row">' +
+            '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
+            verCheckInline +
+          '</div>' +
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           kitIncludesHtml +
@@ -776,7 +789,10 @@
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
-            '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
+            '<div class="product-price-col">' +
+              '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
+              priceSubTag +
+            '</div>' +
             '<div class="product-actions">' +
               '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">View Details</button>' +
               '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
@@ -1553,7 +1569,7 @@
     var verBadgeEl = document.getElementById('stageVerBadge');
     if (verBadgeEl) {
       verBadgeEl.className = '';
-      verBadgeEl.innerHTML = verificationBadgeHtml(ver);
+      verBadgeEl.innerHTML = verificationBadgeHtml(ver, true);
       var innerSeal = verBadgeEl.querySelector('[data-open-verify]');
       if (innerSeal) {
         innerSeal.addEventListener('click', function (e) {
