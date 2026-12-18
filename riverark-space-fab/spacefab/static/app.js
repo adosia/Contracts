@@ -1919,6 +1919,10 @@
         claimBtn.disabled = myC <= 0;
         claimBtn.textContent = myC > 0 ? ('Claim ' + myC + ' ADA Now') : 'Claim Earned ADA';
       }
+      var fundDrawer = document.getElementById('bpAdminFundDrawer');
+      if (fundDrawer) {
+        fundDrawer.style.display = pool.is_admin ? 'block' : 'none';
+      }
       renderBountyClaims(pool.my_claims || []);
     } catch (_) {}
   }
@@ -2454,6 +2458,9 @@
     try {
       var res = await api('/api/operator/account');
       state.operatorAccount = res.account || null;
+      state.isAdmin = Boolean(res.is_admin);
+      var adminBtn = document.getElementById('btnShowAdminTools');
+      if (adminBtn) adminBtn.style.display = state.isAdmin ? 'inline-block' : 'none';
       if (res.account && Array.isArray(res.account.printers)) {
         state.operatorPrinters = res.account.printers;
       }

@@ -394,22 +394,28 @@ class Ed25519ShippingOracle:
     def sign_test_print_claim(
         self,
         operator_pkh_hex: str,
-        claim_nonce: int,
+        utxo_tx_hash_hex: str,
+        utxo_output_index: int,
         reward_lovelace: int,
         evidence_sha256_hex: str,
     ) -> Dict[str, Any]:
-        """Sign an Ed25519 Test-Print Bounty Claim voucher matching test_print_pool.ak."""
+        """Sign an Ed25519 Test-Print Bounty Claim voucher bound to a specific pool UTxO (`own_ref`)."""
         pkh_clean = (operator_pkh_hex or ("0" * 56)).strip().lower()
         if len(pkh_clean) != 56:
             pkh_clean = hashlib.blake2b(pkh_clean.encode("utf-8"), digest_size=28).hexdigest()
+        txh_clean = (utxo_tx_hash_hex or ("0" * 64)).strip().lower()
+        if len(txh_clean) != 64:
+            txh_clean = hashlib.sha256(txh_clean.encode("utf-8")).hexdigest()
         ev_clean = (evidence_sha256_hex or ("0" * 64)).strip().lower()
         if len(ev_clean) != 64:
             ev_clean = hashlib.sha256(ev_clean.encode("utf-8")).hexdigest()
         msg = (
             b"TEST_PRINT_CLAIM|"
-            + bytes.fromhex(pkh_clean)
+            + bytes.fromhex(txh_clean)
             + b"|"
-            + int(claim_nonce).to_bytes(8, "big")
+            + int(utxo_output_index).to_bytes(4, "big")
+            + b"|"
+            + bytes.fromhex(pkh_clean)
             + b"|"
             + int(reward_lovelace).to_bytes(8, "big")
             + b"|"
@@ -419,8 +425,9 @@ class Ed25519ShippingOracle:
         return {
             "kind": "ClaimTestPrintBounty",
             "oracle_vkey": self.vkey_hex,
+            "utxo_tx_hash": txh_clean,
+            "utxo_output_index": int(utxo_output_index),
             "operator_pkh": pkh_clean,
-            "claim_nonce": claim_nonce,
             "reward_lovelace": reward_lovelace,
             "evidence_hash": ev_clean,
             "message_hex": msg.hex(),

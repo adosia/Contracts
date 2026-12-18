@@ -1853,6 +1853,17 @@ def make_handler(app: SpaceFabApp):
                     hdr = auth[7:].strip()
             return bool(hdr) and hdr == required
 
+        def _is_admin(self) -> bool:
+            if self._has_admin_token():
+                return True
+            user = self._current_user()
+            if not user:
+                return False
+            email = str(user.get("email") or "").strip().lower()
+            raw_admins = os.environ.get("ADOSIA_ADMIN_EMAILS", "kyle@riverark.io")
+            allowed = {e.strip().lower() for e in raw_admins.split(",") if e.strip()}
+            return bool(email) and email in allowed
+
         def _require_operator(
             self,
             target_machine_id: Optional[str] = None,
@@ -2077,6 +2088,7 @@ def make_handler(app: SpaceFabApp):
                         {
                             "authenticated": user is not None,
                             "user": user,
+                            "is_admin": self._is_admin(),
                             "env": cur_env,
                             "providers": {
                                 "google_live": app.auth.google_live,
@@ -2341,7 +2353,7 @@ def make_handler(app: SpaceFabApp):
                     summary = app.db.get_bounty_pool_summary(uid)
                     summary["pool_script_address"] = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or "").strip()
                     summary["oracle_vkey"] = app.oracle.vkey_hex
-                    summary["is_admin"] = self._has_admin_token()
+                    summary["is_admin"] = self._is_admin()
                     self._send_json(200, summary)
                     return
 
@@ -2487,7 +2499,7 @@ def make_handler(app: SpaceFabApp):
                             "account": acct,
                             "ada_usd": app.ada_usd,
                             "oracle_vkey": app.oracle.vkey_hex,
-                            "is_admin": self._has_admin_token(),
+                            "is_admin": self._is_admin(),
                         },
                     )
                     return
@@ -2969,7 +2981,11 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/bounty-pool/deposit":
-                    if not self._require_operator():
+                    if not self._is_admin():
+                        self._send_json(
+                            403,
+                            {"error": "Only authorized Adosia admins (kyle@riverark.io) can fund the test-print bounty pool."},
+                        )
                         return
                     user = self._current_user()
                     body = self._read_json()
@@ -3076,7 +3092,8 @@ def make_handler(app: SpaceFabApp):
                     latest_ev = (pool.get("my_claims") or [{}])[0].get("evidence_sha256", "")
                     voucher = app.oracle.sign_test_print_claim(
                         operator_pkh_hex=pkh,
-                        claim_nonce=int(time.time()),
+                        utxo_tx_hash_hex=str(body.get("utxo_tx_hash") or ""),
+                        utxo_output_index=int(body.get("utxo_output_index") or 0),
                         reward_lovelace=int(round(claimable_ada * 1_000_000)),
                         evidence_sha256_hex=latest_ev,
                     )

@@ -204,13 +204,14 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
         # Cross-language parity with `printer-bond/validators/test_print_pool.ak`
         tp_claim = oracle.sign_test_print_claim(
             operator_pkh_hex="22" * 28,
-            claim_nonce=0,
+            utxo_tx_hash_hex="88" * 32,
+            utxo_output_index=0,
             reward_lovelace=5_000_000,
             evidence_sha256_hex="dd" * 32,
         )
         self.assertEqual(
             tp_claim["signature_hex"],
-            "18985edb6a9d298795f488d062f22d66fb84f34fd0888a1a04e1c3f8b1c5d6ebd526184ff9e423b2b740901a887d880f13db624ca143b1a32231512ec579750a",
+            "96fb7ffbc6d554d97c2436ae6b859f780f922909c997d21377f8f50de7becc928e0740a70000bed5195b43298243a6ea69b72895209b50a1aac494c99a9b7d08",
         )
         self.assertTrue(
             Ed25519ShippingOracle.verify(
