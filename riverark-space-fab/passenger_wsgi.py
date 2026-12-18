@@ -12,10 +12,11 @@ from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent
 
-# DreamHost Passenger Python virtualenv re-exec pattern
-for venv_cand in (APP_ROOT / "venv" / "bin" / "python3", APP_ROOT.parent / "venv" / "bin" / "python3"):
-    if venv_cand.is_file() and Path(sys.executable).resolve() != venv_cand.resolve():
-        os.execl(str(venv_cand), str(venv_cand), *sys.argv)
+# DreamHost Passenger Python virtualenv re-exec pattern (skipped when launched directly via Gunicorn)
+if "gunicorn" not in os.path.basename(sys.argv[0]).lower():
+    for venv_cand in (APP_ROOT / "venv" / "bin" / "python3", APP_ROOT.parent / "venv" / "bin" / "python3"):
+        if venv_cand.is_file() and Path(sys.executable).resolve() != venv_cand.resolve():
+            os.execl(str(venv_cand), str(venv_cand), *sys.argv)
 
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))

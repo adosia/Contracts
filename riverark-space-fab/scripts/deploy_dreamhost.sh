@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# Deploy Adosia Space Fab + STL/Kit Catalog to DreamHost Shared/Managed VPS (Passenger WSGI)
+# Deploy Adosia Space Fab + STL/Kit Catalog to DreamHost Managed VPS (Proxy Server + Gunicorn + systemd --user)
 # Usage:
-#   ./scripts/deploy_dreamhost.sh <ssh_user@ssh_host> [remote_site_dir]
+#   ./scripts/deploy_dreamhost.sh <ssh_user@ssh_host> [domain] [port]
 # Example:
-#   ./scripts/deploy_dreamhost.sh dh_abc123@staging.adosia.io staging.adosia.io
+#   ./scripts/deploy_dreamhost.sh dh_abc123@vps12345.dreamhostps.com staging.adosia.io 8787
 
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  echo "Usage: $0 <ssh_user@ssh_host> [remote_site_dir]"
+  echo "Usage: $0 <ssh_user@ssh_host> [domain] [port]"
   exit 1
 fi
 
 REMOTE="$1"
 SITE_DIR="${2:-staging.adosia.io}"
+PORT="${3:-8787}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 echo "==> 1/5 Ensuring remote directories on $REMOTE:~/$SITE_DIR ..."
-ssh "$REMOTE" "mkdir -p ~/$SITE_DIR/tmp ~/$SITE_DIR/public ~/$SITE_DIR/data ~/$SITE_DIR/models"
+ssh "$REMOTE" "mkdir -p ~/$SITE_DIR/data ~/$SITE_DIR/models ~/.config/systemd/user"
 
 echo "==> 2/5 Syncing Space Fab application code ..."
 rsync -az --delete \
@@ -38,17 +39,19 @@ else
   echo "==> 3/5 No local models/ directory found; skipping model sync."
 fi
 
-echo "==> 4/5 Setting up Python virtualenv & staging .env on remote ..."
-ssh "$REMOTE" bash -s -- "$SITE_DIR" <<'REMOTE_EOF'
+echo "==> 4/5 Installing virtualenv + Gunicorn + systemd --user service on $REMOTE ..."
+ssh "$REMOTE" bash -s -- "$SITE_DIR" "$PORT" <<'REMOTE_EOF'
 set -euo pipefail
 SITE_DIR="$1"
-cd ~/"$SITE_DIR"
+PORT="$2"
+APP_ROOT="$HOME/$SITE_DIR"
+cd "$APP_ROOT"
 
 if [ ! -d venv ]; then
   python3 -m venv venv
 fi
 ./venv/bin/pip install --upgrade pip >/dev/null
-./venv/bin/pip install -r requirements.txt
+./venv/bin/pip install -r requirements.txt gunicorn
 
 if [ ! -f .env ]; then
   ADMIN_TOK="$(./venv/bin/python3 -c 'import secrets; print(secrets.token_hex(24))')"
@@ -68,10 +71,36 @@ EOF
   echo "Created fresh staging .env (ADOSIA_ADMIN_TOKEN=$ADMIN_TOK)"
 fi
 
-mkdir -p tmp public
-touch tmp/restart.txt
-echo "Passenger restart triggered (tmp/restart.txt)."
+# Enable systemd user lingering so the service stays alive after SSH logout & reboot
+loginctl enable-linger "$USER" 2>/dev/null || loginctl enable-linger 2>/dev/null || true
+
+SVC_FILE="$HOME/.config/systemd/user/spacefab-staging.service"
+cat > "$SVC_FILE" <<EOF
+[Unit]
+Description=Adosia Space Fab Staging ($SITE_DIR)
+After=network.target
+
+[Service]
+WorkingDirectory=$APP_ROOT
+Environment="PATH=$APP_ROOT/venv/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=$APP_ROOT/venv/bin/gunicorn --workers 2 --threads 4 --timeout 120 --bind 127.0.0.1:$PORT passenger_wsgi:application
+ExecReload=/bin/kill -s HUP \$MAINPID
+KillMode=mixed
+TimeoutStopSec=5
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable spacefab-staging.service
+systemctl --user restart spacefab-staging.service
+sleep 2
+systemctl --user --no-pager status spacefab-staging.service || true
+curl -fsS "http://127.0.0.1:$PORT/api/health" && echo ""
 REMOTE_EOF
 
-echo "==> 5/5 Verifying https://$SITE_DIR/api/health ..."
-curl -fsSL "https://$SITE_DIR/api/health" || echo "(Health check pending DNS/SSL propagation - retry in 1-2 minutes)"
+echo "==> 5/5 Checking public HTTPS health at https://$SITE_DIR/api/health ..."
+curl -fsSL "https://$SITE_DIR/api/health" || echo "(Public HTTPS pending DreamHost Proxy Server / SSL setup - local 127.0.0.1:$PORT is live)"
