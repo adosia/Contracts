@@ -1958,6 +1958,16 @@ class TestSecurityAndRoyaltySolvency(unittest.TestCase):
             ml_json = json.loads(raw_ml.decode("utf-8"))
             self.assertTrue(ml_json["dev_verify_url"].startswith("https://staging.adosia.io/api/auth/magic-verify?token="))
 
+            # Zero-result search telemetry logs query + count for catalog gap analysis
+            st_z1, _, _ = call_wsgi("GET", "/api/catalog", qs="q=espresso+dosing+funnel")
+            st_z2, _, _ = call_wsgi("GET", "/api/catalog", qs="q=Espresso%20Dosing%20Funnel")
+            self.assertTrue(st_z1.startswith("200 ") and st_z2.startswith("200 "))
+            st_exp, _, raw_exp = call_wsgi("GET", "/api/admin/zero-searches")
+            self.assertTrue(st_exp.startswith("200 "))
+            z_rows = json.loads(raw_exp.decode("utf-8"))["zero_searches"]
+            self.assertEqual(z_rows[0]["query"], "espresso dosing funnel")
+            self.assertEqual(z_rows[0]["count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

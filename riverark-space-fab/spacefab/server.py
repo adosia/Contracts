@@ -2199,27 +2199,53 @@ def make_handler(app: SpaceFabApp):
                     page = int((qs.get("page") or ["1"])[0])
                     page_size = int((qs.get("page_size") or ["0"])[0])
                     verification_filter = (qs.get("verification") or ["all"])[0]
-                    self._send_json(
-                        200,
-                        app.catalog.search_catalog(
-                            q=q_text,
-                            category=category,
-                            item_type=item_type,
-                            material=material,
-                            layer_height=layer_height,
-                            infill_pct=infill_pct,
-                            supports=supports,
-                            quantity=quantity,
-                            shipping_method=shipping_method,
-                            max_price=max_price,
-                            max_hours=max_hours,
-                            sort_by=sort_by,
-                            page=page,
-                            page_size=page_size,
-                            verifications=app.db.get_all_design_verifications(),
-                            verification_filter=verification_filter,
-                        ),
+                    cat_res = app.catalog.search_catalog(
+                        q=q_text,
+                        category=category,
+                        item_type=item_type,
+                        material=material,
+                        layer_height=layer_height,
+                        infill_pct=infill_pct,
+                        supports=supports,
+                        quantity=quantity,
+                        shipping_method=shipping_method,
+                        max_price=max_price,
+                        max_hours=max_hours,
+                        sort_by=sort_by,
+                        page=page,
+                        page_size=page_size,
+                        verifications=app.db.get_all_design_verifications(),
+                        verification_filter=verification_filter,
                     )
+                    if q_text.strip() and int(cat_res.get("total_count", len(cat_res.get("items") or []))) == 0:
+                        try:
+                            app.db.record_zero_search(q_text)
+                        except Exception:
+                            pass
+                    self._send_json(200, cat_res)
+                    return
+
+                if path == "/api/admin/zero-searches":
+                    if not self._require_operator():
+                        return
+                    lim = int((qs.get("limit") or ["200"])[0])
+                    fmt = (qs.get("format") or ["json"])[0].strip().lower()
+                    rows = app.db.list_zero_searches(limit=lim)
+                    if fmt == "csv":
+                        lines = ["query,count"] + [
+                            f'"{str(r["query"]).replace(chr(34), chr(34)*2)}",{int(r["count"])}'
+                            for r in rows
+                        ]
+                        csv_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+                        self.send_response(200)
+                        self._send_security_headers()
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        self.send_header("Content-Disposition", 'attachment; filename="zero-searches.csv"')
+                        self.send_header("Content-Length", str(len(csv_bytes)))
+                        self.end_headers()
+                        self.wfile.write(csv_bytes)
+                        return
+                    self._send_json(200, {"zero_searches": rows, "count": len(rows)})
                     return
 
                 if path == "/api/designs/reviews":

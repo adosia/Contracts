@@ -15,14 +15,19 @@ fi
 REMOTE="$1"
 SITE_DIR="${2:-staging.adosia.io}"
 PORT="${3:-8787}"
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/spacefab_staging_ed25519}"
+SSH_OPTS="-o StrictHostKeyChecking=accept-new"
+if [ -f "$SSH_KEY" ]; then
+  SSH_OPTS="$SSH_OPTS -i $SSH_KEY"
+fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 echo "==> 1/5 Ensuring remote directories on $REMOTE:~/$SITE_DIR ..."
-ssh "$REMOTE" "mkdir -p ~/$SITE_DIR/data ~/$SITE_DIR/models ~/.config/systemd/user"
+ssh $SSH_OPTS "$REMOTE" "mkdir -p ~/$SITE_DIR/data ~/$SITE_DIR/models ~/.config/systemd/user"
 
 echo "==> 2/5 Syncing Space Fab application code ..."
-rsync -az --delete \
+rsync -az -e "ssh $SSH_OPTS" --delete \
   --exclude 'data/' \
   --exclude 'models/' \
   --exclude '.env' \
@@ -34,13 +39,13 @@ rsync -az --delete \
 
 if [ -d "$APP_DIR/models" ]; then
   echo "==> 3/5 Syncing STL & multi-part kit catalog (models/) ..."
-  rsync -az --info=progress2 "$APP_DIR/models/" "$REMOTE:~/$SITE_DIR/models/"
+  rsync -az -e "ssh $SSH_OPTS" --info=progress2 "$APP_DIR/models/" "$REMOTE:~/$SITE_DIR/models/"
 else
   echo "==> 3/5 No local models/ directory found; skipping model sync."
 fi
 
 echo "==> 4/5 Installing virtualenv + Gunicorn + systemd --user service on $REMOTE ..."
-ssh "$REMOTE" bash -s -- "$SITE_DIR" "$PORT" <<'REMOTE_EOF'
+ssh $SSH_OPTS "$REMOTE" bash -s -- "$SITE_DIR" "$PORT" <<'REMOTE_EOF'
 set -euo pipefail
 SITE_DIR="$1"
 PORT="$2"

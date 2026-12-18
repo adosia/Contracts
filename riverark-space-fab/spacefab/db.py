@@ -247,6 +247,13 @@ CREATE TABLE IF NOT EXISTS magic_links (
     used_at INTEGER,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS search_misses (
+    query_norm TEXT PRIMARY KEY,
+    sample_query TEXT NOT NULL,
+    miss_count INTEGER NOT NULL DEFAULT 1,
+    last_seen_at INTEGER NOT NULL
+);
 """
 
 
@@ -2205,3 +2212,42 @@ class SpaceFabDB:
             if cur.rowcount != 1:
                 raise ValueError(f"Order {order_id} was already claimed by another operator.")
         return self.get_order(order_id)  # type: ignore[return-value]
+
+    # ------------------------------------------------------------------
+    # Zero-Result Search Telemetry (Guides Future Catalog Design Batches)
+    # ------------------------------------------------------------------
+
+    def record_zero_search(self, raw_query: str) -> None:
+        """Increment counter for a shopper search query that returned 0 catalog matches."""
+        clean = " ".join((raw_query or "").strip().split())[:120]
+        if len(clean) < 2:
+            return
+        norm = clean.lower()
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO search_misses (query_norm, sample_query, miss_count, last_seen_at)
+                VALUES (?, ?, 1, ?)
+                ON CONFLICT(query_norm) DO UPDATE SET
+                    miss_count = miss_count + 1,
+                    sample_query = excluded.sample_query,
+                    last_seen_at = excluded.last_seen_at
+                """,
+                (norm, clean, now),
+            )
+
+    def list_zero_searches(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """Return top zero-result shopper queries ordered by miss count descending."""
+        lim = max(1, min(1000, int(limit or 200)))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT query_norm AS query, sample_query, miss_count AS count, last_seen_at
+                FROM search_misses
+                ORDER BY miss_count DESC, last_seen_at DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ).fetchall()
+            return [dict(r) for r in rows]
