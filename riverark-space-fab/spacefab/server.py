@@ -2040,14 +2040,21 @@ def make_handler(app: SpaceFabApp):
             try:
                 if path == "/api/auth/me":
                     user = self._current_user()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    dev_auth_ok = (cur_env not in ("staging", "production")) and (
+                        (not app.auth.google_live)
+                        or (os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes"))
+                    )
                     self._send_json(
                         200,
                         {
                             "authenticated": user is not None,
                             "user": user,
+                            "env": cur_env,
                             "providers": {
                                 "google_live": app.auth.google_live,
                                 "smtp_live": app.auth.smtp_live,
+                                "dev_auth_enabled": dev_auth_ok,
                             },
                             "require_auth": (
                                 os.environ.get("ADOSIA_REQUIRE_AUTH", "").strip().lower()
@@ -2501,13 +2508,13 @@ def make_handler(app: SpaceFabApp):
                     return
 
                 if path == "/api/auth/dev-google":
-                    is_prod = (os.environ.get("ADOSIA_ENV") or "").strip().lower() == "production"
-                    allow_dev = (not is_prod) and (
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    allow_dev = (cur_env not in ("staging", "production")) and (
                         (not app.auth.google_live)
                         or (os.environ.get("ADOSIA_ALLOW_DEV_AUTH", "").strip().lower() in ("1", "true", "yes"))
                     )
                     if not allow_dev:
-                        self._send_json(403, {"error": "Dev Google sign-in is disabled in production or when live Google OAuth is active."})
+                        self._send_json(403, {"error": "Dev Google sign-in is disabled on staging/production. Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for real Google OAuth."})
                         return
                     body = self._read_json()
                     email = str(body.get("email") or "").strip().lower()

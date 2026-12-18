@@ -3403,6 +3403,11 @@
     state.authIntendedRole = intendedRole || 'buyer';
     document.getElementById('magicResultBox').style.display = 'none';
     document.getElementById('devGoogleBox').style.display = 'none';
+    var showGoogle = Boolean(state.authProviders && (state.authProviders.google_live || state.authProviders.dev_auth_enabled));
+    var gBtn = document.getElementById('btnGoogleSignIn');
+    var orDiv = document.querySelector('#authModal .auth-or');
+    if (gBtn) gBtn.style.display = showGoogle ? 'flex' : 'none';
+    if (orDiv) orDiv.style.display = showGoogle ? 'flex' : 'none';
     document.getElementById('authModal').classList.add('open');
   }
 
