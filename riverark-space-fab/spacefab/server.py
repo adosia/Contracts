@@ -1345,6 +1345,162 @@ class SpaceFabApp:
 
         return buf.getvalue()
 
+    def build_batch_orders_stl_zip(self, order_ids: List[str]) -> bytes:
+        """Package STLs from multiple queued orders into ONE combined build-plate ZIP with a sorting sheet."""
+        clean_ids: List[str] = []
+        for oid in order_ids:
+            s = str(oid or "").strip()
+            if s and s not in clean_ids:
+                clean_ids.append(s)
+        if not clean_ids:
+            raise ValueError("Select at least one order to build a combined bed plate.")
+        if len(clean_ids) > 40:
+            raise ValueError("Maximum 40 orders per combined bed plate.")
+
+        buf = io.BytesIO()
+        mat_combos: set = set()
+        total_grams = 0.0
+        total_hours = 0.0
+        total_files = 0
+        sections: List[str] = []
+
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for o_idx, oid in enumerate(clean_ids, start=1):
+                order = self.db.get_order(oid)
+                if not order:
+                    raise KeyError(f"Order not found: {oid}")
+                mat = str(order.get("material") or "PETG").upper()
+                col = str(order.get("color") or "obsidian")
+                mat_combos.add(f"{mat} ({col})")
+                total_grams += float(order.get("filament_grams") or 0)
+                total_hours += float(order.get("print_hours") or 0)
+
+                parts = []
+                try:
+                    parts = json.loads(order.get("parts_json") or "[]")
+                except Exception:
+                    parts = []
+
+                order_lines: List[str] = [
+                    f"ORDER {o_idx}: {oid} - {order['model_name']} [{mat} / {col}]",
+                    f"  Ship To: {order.get('buyer_name') or 'Buyer'} | ZIP: {order.get('shipping_zip') or ''} ({order.get('buyer_region') or 'US'})",
+                ]
+                added_for_order = 0
+                for p_idx, part in enumerate(parts, start=1):
+                    qty = max(1, int(part.get("quantity") or 1))
+                    fname = str(part.get("filename") or "").strip()
+                    kid = str(part.get("kit_id") or "").strip()
+                    mid = str(part.get("model_id") or "").strip()
+                    stl_path: Optional[Path] = None
+                    try:
+                        if kid and fname:
+                            stl_path = self.catalog.get_kit_part_path(kid, fname)
+                        elif mid:
+                            stl_path = self.catalog.get_model_path(mid)
+                        elif order.get("item_type") == "kit" and fname:
+                            stl_path = self.catalog.get_kit_part_path(str(order["model_id"]), fname)
+                        elif order.get("model_id"):
+                            stl_path = self.catalog.get_model_path(str(order["model_id"]))
+                    except Exception:
+                        stl_path = None
+                    if stl_path and stl_path.is_file():
+                        arcname = f"plate/{oid}_{p_idx:02d}_x{qty}_{stl_path.name}"
+                        zf.writestr(arcname, stl_path.read_bytes())
+                        order_lines.append(f"  [ ] {arcname}  ({part.get('name') or stl_path.stem}, qty {qty})")
+                        added_for_order += 1
+                        total_files += 1
+
+                if added_for_order == 0:
+                    if order.get("item_type") == "kit":
+                        kit = self.catalog.get_kit(str(order["model_id"]))
+                        for p_idx, kp in enumerate(kit["parts"], start=1):
+                            p = self.catalog.get_kit_part_path(kit["kit_id"], kp["filename"])
+                            arcname = f"plate/{oid}_{p_idx:02d}_x{kp['quantity']}_{p.name}"
+                            zf.writestr(arcname, p.read_bytes())
+                            order_lines.append(f"  [ ] {arcname}  ({kp['name']}, qty {kp['quantity']})")
+                            total_files += 1
+                    else:
+                        p = self.catalog.get_model_path(str(order["model_id"]))
+                        qty = max(1, int(order.get("quantity") or 1))
+                        arcname = f"plate/{oid}_01_x{qty}_{p.name}"
+                        zf.writestr(arcname, p.read_bytes())
+                        order_lines.append(f"  [ ] {arcname}  ({order['model_name']}, qty {qty})")
+                        total_files += 1
+                sections.append("\n".join(order_lines))
+
+            warn = (
+                "NOTE: Multiple materials/colors selected (" + ", ".join(sorted(mat_combos)) + ") - split across separate plates or AMS slots."
+                if len(mat_combos) > 1
+                else "Single filament batch: " + next(iter(mat_combos), "PETG") + " (drop all STLs in plate/ onto one bed and hit Auto-Arrange!)"
+            )
+            sheet = "\n".join(
+                [
+                    "ADOSIA SPACE FAB - COMBINED BED PLATE SORTING SHEET",
+                    "===================================================",
+                    f"Orders Batched:  {len(clean_ids)}",
+                    f"Total STL Files: {total_files}",
+                    f"Est. Filament:   {round(total_grams, 1)}g | Est. Print Time: {round(total_hours, 1)} hrs",
+                    warn,
+                    "",
+                    "How to Print:",
+                    "  1. Extract plate/ and drag all .STL files into Bambu Studio, OrcaSlicer, PrusaSlicer, or Anycubic Slicer Next.",
+                    "  2. Multiply any part whose filename shows _x2, _x4, etc. using Clone in your slicer.",
+                    "  3. Click Auto-Arrange to pack the bed, slice, and print together.",
+                    "  4. Use the checklist below to sort finished parts into each buyer's box.",
+                    "",
+                    "\n\n".join(sections),
+                ]
+            )
+            zf.writestr("BED_PLATE_SORTING_SHEET.txt", sheet.encode("utf-8"))
+        return buf.getvalue()
+
+    def build_test_plate_stl_zip(self, design_keys: List[str]) -> bytes:
+        """Package multiple catalog single designs/kits into ONE combined test-print bed plate ZIP."""
+        clean_keys: List[str] = []
+        for dk in design_keys:
+            s = str(dk or "").strip()
+            if s and s not in clean_keys:
+                clean_keys.append(s)
+        if not clean_keys:
+            raise ValueError("Add at least one catalog design or kit to your test bed plate.")
+        if len(clean_keys) > 25:
+            raise ValueError("Maximum 25 catalog items per combined test bed plate.")
+
+        buf = io.BytesIO()
+        lines: List[str] = [
+            "ADOSIA SPACE FAB - TEST-PRINT BED PLATE BUNDLE",
+            "==============================================",
+            f"Catalog Items on Plate: {len(clean_keys)}",
+            "Drop all .STL files from test_plate/ into your slicer, click Auto-Arrange, print together,",
+            "and upload ONE clear photo of the finished bed in Fulfillment -> Test-Print & Earn ADA!",
+            "",
+        ]
+        idx_file = 0
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for dk in clean_keys:
+                if dk.startswith("kit:"):
+                    kid = dk.split(":", 1)[1]
+                    kit = self.catalog.get_kit(kid)
+                    lines.append(f"KIT: {kit['name']} ({dk}) | Rec Material: {kit.get('recommended_material', 'PETG')}")
+                    if kit.get("print_notes"):
+                        lines.append(f"  Print Notes: {kit['print_notes']}")
+                    for kp in kit.get("parts", []):
+                        idx_file += 1
+                        p = self.catalog.get_kit_part_path(kit["kit_id"], kp["filename"])
+                        arc = f"test_plate/{idx_file:02d}_x{kp['quantity']}_{kit['kit_id']}--{p.name}"
+                        zf.writestr(arc, p.read_bytes())
+                        lines.append(f"  - {arc} ({kp['name']}, qty {kp['quantity']})")
+                else:
+                    mid = dk.split(":", 1)[1] if ":" in dk else dk
+                    p = self.catalog.get_model_path(mid)
+                    idx_file += 1
+                    arc = f"test_plate/{idx_file:02d}_x1_{p.name}"
+                    zf.writestr(arc, p.read_bytes())
+                    lines.append(f"SINGLE: {p.stem} ({dk}) -> {arc}")
+                lines.append("")
+            zf.writestr("TEST_PLATE_SHEET.txt", "\n".join(lines).encode("utf-8"))
+        return buf.getvalue()
+
     def dispatch_order(self, order_id: str, external_job_id: str = "") -> Dict[str, Any]:
         order = self.db.get_order(order_id)
         if not order:
@@ -3003,6 +3159,47 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(201, {"ok": True, "pool": summary})
                     return
 
+                if path == "/api/orders/batch-stl-bundle":
+                    body = self._read_json()
+                    order_ids = body.get("order_ids") or []
+                    if not isinstance(order_ids, list) or not order_ids:
+                        raise ValueError("Provide a non-empty order_ids list.")
+                    for oid in order_ids:
+                        if not self._require_operator(order_id=str(oid)):
+                            return
+                    zip_bytes = app.build_batch_orders_stl_zip([str(x) for x in order_ids])
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="adosia-bed-plate-{len(order_ids)}-orders.zip"',
+                    )
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                    return
+
+                if path == "/api/bounty-pool/batch-stl-bundle":
+                    if not self._require_operator():
+                        return
+                    body = self._read_json()
+                    design_keys = body.get("design_keys") or []
+                    if not isinstance(design_keys, list) or not design_keys:
+                        raise ValueError("Add at least one catalog design to your test bed plate.")
+                    zip_bytes = app.build_test_plate_stl_zip([str(x) for x in design_keys])
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="adosia-test-plate-{len(design_keys)}-items.zip"',
+                    )
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                    return
+
                 if path == "/api/bounty-pool/submit-evidence":
                     if not self._require_operator():
                         return
@@ -3011,7 +3208,20 @@ def make_handler(app: SpaceFabApp):
                         self._send_json(401, {"error": "Sign in as an operator to submit test-print evidence."})
                         return
                     body = self._read_json(max_bytes=10 * 1024 * 1024)
-                    design_key = str(body.get("design_key") or "").strip()
+                    raw_keys = body.get("design_keys")
+                    design_keys: List[str] = []
+                    if isinstance(raw_keys, list):
+                        for dk in raw_keys:
+                            s = str(dk or "").strip()
+                            if s and s not in design_keys:
+                                design_keys.append(s)
+                    single_key = str(body.get("design_key") or "").strip()
+                    if not design_keys and single_key:
+                        design_keys = [single_key]
+                    if not design_keys:
+                        raise ValueError("Select at least one catalog design or kit tested on your bed.")
+                    if len(design_keys) > 25:
+                        raise ValueError("Maximum 25 designs per bed photo submission.")
                     raw_b64 = str(body.get("evidence_base64") or "").strip()
                     if "," in raw_b64:
                         raw_b64 = raw_b64.split(",", 1)[1]
@@ -3038,34 +3248,56 @@ def make_handler(app: SpaceFabApp):
                     print_score = int(body.get("print_score") or 5)
                     fit_score = int(body.get("fit_score") or 5)
                     notes = str(body.get("notes") or "").strip()
-                    claim = app.db.record_test_print_claim(
-                        user_id=user["user_id"],
-                        design_key=design_key,
-                        material_used=material_used,
-                        print_score=print_score,
-                        fit_score=fit_score,
-                        notes=notes,
-                        evidence_url=ev_url,
-                        evidence_sha256=ev_hash,
-                        reward_ada=5.0,
+
+                    created_claims: List[Dict[str, Any]] = []
+                    skipped: List[str] = []
+                    for dk in design_keys:
+                        try:
+                            clm = app.db.record_test_print_claim(
+                                user_id=user["user_id"],
+                                design_key=dk,
+                                material_used=material_used,
+                                print_score=print_score,
+                                fit_score=fit_score,
+                                notes=notes,
+                                evidence_url=ev_url,
+                                evidence_sha256=ev_hash,
+                                reward_ada=5.0,
+                            )
+                            created_claims.append(clm)
+                            try:
+                                app.db.add_design_review(
+                                    design_key=dk,
+                                    reviewer_role="operator",
+                                    reviewer_name=user.get("display_name") or user.get("email") or "Maker",
+                                    print_score=print_score,
+                                    fit_score=fit_score,
+                                    worked=True,
+                                    material_used=material_used,
+                                    layer_height="0.20",
+                                    notes=f"{notes} [Bed photo proof SHA-256: {ev_hash[:12]}]".strip(),
+                                    is_first_print_test=True,
+                                    bounty_ada=float(clm.get("reward_ada") or 0.0),
+                                )
+                            except Exception:
+                                pass
+                        except ValueError:
+                            skipped.append(dk)
+                    if not created_claims:
+                        raise ValueError("You have already submitted test-print evidence for all selected designs.")
+                    total_reward = round(sum(float(c.get("reward_ada") or 0.0) for c in created_claims), 2)
+                    self._send_json(
+                        201,
+                        {
+                            "ok": True,
+                            "claim": created_claims[0],
+                            "claims": created_claims,
+                            "verified_count": len(created_claims),
+                            "skipped_duplicates": skipped,
+                            "total_reward_ada": total_reward,
+                            "pool": app.db.get_bounty_pool_summary(user["user_id"]),
+                        },
                     )
-                    try:
-                        app.db.add_design_review(
-                            design_key=design_key,
-                            reviewer_role="operator",
-                            reviewer_name=user.get("display_name") or user.get("email") or "Maker",
-                            print_score=print_score,
-                            fit_score=fit_score,
-                            worked=True,
-                            material_used=material_used,
-                            layer_height="0.20",
-                            notes=f"{notes} [Photo proof SHA-256: {ev_hash[:12]}]".strip(),
-                            is_first_print_test=True,
-                            bounty_ada=float(claim.get("reward_ada") or 0.0),
-                        )
-                    except Exception:
-                        pass
-                    self._send_json(201, {"ok": True, "claim": claim})
                     return
 
                 if path == "/api/bounty-pool/claim":

@@ -1979,17 +1979,110 @@
     });
   }
 
+  var testBedItems = [];
+
+  function renderTestBedChips() {
+    var wrap = document.getElementById('testBedChips');
+    var dlBtn = document.getElementById('btnDownloadTestPlateZip');
+    var hint = document.getElementById('testBedHint');
+    if (!wrap) return;
+    if (!testBedItems.length) {
+      wrap.innerHTML = '';
+      if (dlBtn) dlBtn.textContent = 'Download Selected STL (.ZIP)';
+      if (hint) hint.textContent = 'Click "+ Add to Bed" to batch multiple single parts onto one print bed, then upload 1 photo of the finished bed.';
+      return;
+    }
+    wrap.innerHTML = testBedItems.map(function (it, idx) {
+      return '<span class="test-bed-chip">' +
+        escapeHtml(it.label) +
+        '<button type="button" data-rm-testbed="' + idx + '" aria-label="Remove">&times;</button>' +
+      '</span>';
+    }).join('');
+    wrap.querySelectorAll('[data-rm-testbed]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var i = parseInt(btn.dataset.rmTestbed, 10);
+        if (!isNaN(i)) {
+          testBedItems.splice(i, 1);
+          renderTestBedChips();
+        }
+      });
+    });
+    if (dlBtn) dlBtn.textContent = 'Download Combined Test Plate (' + testBedItems.length + ' items .ZIP)';
+    if (hint) hint.textContent = testBedItems.length + ' items queued on this test bed. One bed photo verifies all ' + testBedItems.length + ' designs (+' + (testBedItems.length * 5) + ' ADA max).';
+  }
+
+  var btnAddTestBed = document.getElementById('btnAddTestBedItem');
+  if (btnAddTestBed) {
+    btnAddTestBed.addEventListener('click', function () {
+      var sel = document.getElementById('opQcDesignSelect');
+      if (!sel || !sel.value) return;
+      var k = sel.value;
+      var lbl = (sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].textContent) || k;
+      if (testBedItems.some(function (x) { return x.key === k; })) {
+        toast('Already on your test bed plate.', 'ok');
+        return;
+      }
+      if (testBedItems.length >= 25) {
+        toast('Maximum 25 items per test bed plate.', 'err');
+        return;
+      }
+      testBedItems.push({ key: k, label: lbl });
+      renderTestBedChips();
+    });
+  }
+
+  async function downloadZipFromPost(url, payload, fallbackName) {
+    var headers = { 'Content-Type': 'application/json' };
+    var tok = localStorage.getItem('adosia_operator_token') || '';
+    if (tok) headers['X-Operator-Token'] = tok;
+    var resp = await fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(payload) });
+    if (!resp.ok) {
+      var errJ = await resp.json().catch(function () { return {}; });
+      throw new Error(errJ.error || ('HTTP ' + resp.status));
+    }
+    var blob = await resp.blob();
+    var dlUrl = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(dlUrl); }, 2000);
+  }
+
+  var btnDlTestPlate = document.getElementById('btnDownloadTestPlateZip');
+  if (btnDlTestPlate) {
+    btnDlTestPlate.addEventListener('click', async function () {
+      var keys = testBedItems.length
+        ? testBedItems.map(function (x) { return x.key; })
+        : (getOperatorQcTargetKey() ? [getOperatorQcTargetKey()] : []);
+      if (!keys.length) {
+        toast('Select a catalog design first.', 'err');
+        return;
+      }
+      btnDlTestPlate.disabled = true;
+      try {
+        await downloadZipFromPost('/api/bounty-pool/batch-stl-bundle', { design_keys: keys }, 'adosia-test-plate-' + keys.length + '-items.zip');
+        toast('Downloaded combined test plate ZIP (' + keys.length + ' item' + (keys.length > 1 ? 's' : '') + '). Drag STLs into your slicer and hit Auto-Arrange!', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      finally { btnDlTestPlate.disabled = false; }
+    });
+  }
+
   var evSubmitForm = document.getElementById('evidenceSubmitForm');
   if (evSubmitForm) {
     evSubmitForm.addEventListener('submit', async function (ev) {
       ev.preventDefault();
-      var targetKey = getOperatorQcTargetKey();
-      if (!targetKey) {
-        toast('Select a catalog design or kit first.', 'err');
+      var keys = testBedItems.length
+        ? testBedItems.map(function (x) { return x.key; })
+        : (getOperatorQcTargetKey() ? [getOperatorQcTargetKey()] : []);
+      if (!keys.length) {
+        toast('Select a catalog design or add parts to your test bed first.', 'err');
         return;
       }
       if (!evPhotoDataUrl) {
-        toast('Please upload a photo of your completed test print.', 'err');
+        toast('Please upload a photo of your completed test print bed.', 'err');
         return;
       }
       try {
@@ -1997,7 +2090,8 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            design_key: targetKey,
+            design_keys: keys,
+            design_key: keys[0],
             material_used: document.getElementById('evMaterial').value || 'PETG',
             print_score: parseInt(document.getElementById('btPrintScore').value, 10) || 5,
             fit_score: parseInt(document.getElementById('btFitScore').value, 10) || 5,
@@ -2005,19 +2099,22 @@
             evidence_base64: evPhotoDataUrl,
           }),
         });
-        var rw = Number((res.claim && res.claim.reward_ada) || 0);
+        var rw = Number(res.total_reward_ada != null ? res.total_reward_ada : ((res.claim && res.claim.reward_ada) || 0));
+        var cnt = Number(res.verified_count || 1);
         toast(
           rw > 0
-            ? ('Test print verified! Earned +' + rw + ' ADA (ready to claim above).')
-            : 'Test print photo verified! Rewards unlock as soon as the bounty pool is funded.',
+            ? ('Verified ' + cnt + ' part' + (cnt > 1 ? 's' : '') + ' on bed! Earned +' + rw + ' ADA (ready to claim above).')
+            : ('Verified ' + cnt + ' part' + (cnt > 1 ? 's' : '') + ' on bed! Rewards unlock as soon as the bounty pool is funded.'),
           'ok'
         );
         evSubmitForm.reset();
         evPhotoDataUrl = '';
+        testBedItems = [];
+        renderTestBedChips();
         var wrap = document.getElementById('evPhotoPreviewWrap');
         if (wrap) wrap.style.display = 'none';
         await loadBountyPool();
-        await loadCatalog();
+        await loadCatalog({ force: true });
       } catch (e) { toast(e.message, 'err'); }
     });
   }
@@ -3752,8 +3849,85 @@
     });
   });
 
+  var selectedBatchOrderIds = {};
+
+  function updateQueueBatchBar() {
+    var bar = document.getElementById('queueBatchBar');
+    var cntEl = document.getElementById('queueBatchCount');
+    var dlBtn = document.getElementById('btnDownloadBatchOrdersZip');
+    var eligible = (state.orders || []).filter(function (o) {
+      return o.payment_status === 'paid' && o.fulfillment_status !== 'shipped' &&
+        o.fulfillment_status !== 'slashed_missed_deadline' && o.fulfillment_status !== 'refunded_by_operator';
+    });
+    if (bar) bar.style.display = eligible.length ? 'flex' : 'none';
+    var chosen = eligible.filter(function (o) { return !!selectedBatchOrderIds[o.order_id]; });
+    var totalG = chosen.reduce(function (a, o) { return a + Number(o.filament_grams || 0); }, 0);
+    if (cntEl) {
+      cntEl.textContent = chosen.length
+        ? (chosen.length + ' order' + (chosen.length > 1 ? 's' : '') + ' selected for combined bed plate (~' + Math.round(totalG) + 'g)')
+        : 'Select 1 or more paid orders to nest onto one build plate';
+    }
+    if (dlBtn) {
+      dlBtn.disabled = chosen.length === 0;
+      dlBtn.textContent = chosen.length
+        ? ('Download Combined Bed Plate (' + chosen.length + ' .ZIP)')
+        : 'Download Combined Bed Plate (.ZIP)';
+    }
+  }
+
+  var btnSelSameMat = document.getElementById('btnBatchSelectSameMat');
+  if (btnSelSameMat) {
+    btnSelSameMat.addEventListener('click', function () {
+      var eligible = (state.orders || []).filter(function (o) {
+        return o.payment_status === 'paid' && o.fulfillment_status !== 'shipped' &&
+          o.fulfillment_status !== 'slashed_missed_deadline' && o.fulfillment_status !== 'refunded_by_operator';
+      });
+      if (!eligible.length) return;
+      var anchor = eligible.find(function (o) { return !!selectedBatchOrderIds[o.order_id]; }) || eligible[0];
+      var targetMat = String(anchor.material || 'PETG').toUpperCase();
+      var targetCol = String(anchor.color || 'obsidian').toLowerCase();
+      selectedBatchOrderIds = {};
+      var matched = 0;
+      eligible.forEach(function (o) {
+        if (String(o.material || 'PETG').toUpperCase() === targetMat && String(o.color || 'obsidian').toLowerCase() === targetCol) {
+          selectedBatchOrderIds[o.order_id] = true;
+          matched += 1;
+        }
+      });
+      document.querySelectorAll('[data-batch-order]').forEach(function (cb) {
+        cb.checked = !!selectedBatchOrderIds[cb.dataset.batchOrder];
+      });
+      updateQueueBatchBar();
+      toast('Selected ' + matched + ' ' + targetMat + ' (' + targetCol + ') order' + (matched > 1 ? 's' : '') + ' for one bed plate.', 'ok');
+    });
+  }
+
+  var btnClearBatch = document.getElementById('btnBatchClearOrders');
+  if (btnClearBatch) {
+    btnClearBatch.addEventListener('click', function () {
+      selectedBatchOrderIds = {};
+      document.querySelectorAll('[data-batch-order]').forEach(function (cb) { cb.checked = false; });
+      updateQueueBatchBar();
+    });
+  }
+
+  var btnDlBatchOrders = document.getElementById('btnDownloadBatchOrdersZip');
+  if (btnDlBatchOrders) {
+    btnDlBatchOrders.addEventListener('click', async function () {
+      var ids = Object.keys(selectedBatchOrderIds).filter(function (k) { return selectedBatchOrderIds[k]; });
+      if (!ids.length) return;
+      btnDlBatchOrders.disabled = true;
+      try {
+        await downloadZipFromPost('/api/orders/batch-stl-bundle', { order_ids: ids }, 'adosia-bed-plate-' + ids.length + '-orders.zip');
+        toast('Downloaded combined bed plate ZIP for ' + ids.length + ' orders + sorting sheet!', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      finally { updateQueueBatchBar(); }
+    });
+  }
+
   function renderOrders() {
     var wrap = document.getElementById('ordersList');
+    updateQueueBatchBar();
     if (!state.orders.length) {
       wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.85rem;padding:20px 0">No print orders yet - create one from the Marketplace or 3D Print Studio.</div>';
       return;
@@ -3765,6 +3939,7 @@
       var shipped = o.fulfillment_status === 'shipped';
       var slashed = o.fulfillment_status === 'slashed_missed_deadline';
       var refunded = o.fulfillment_status === 'refunded_by_operator';
+      var canBatch = paid && !shipped && !slashed && !refunded;
       var parts = [];
       try { parts = JSON.parse(o.parts_json || '[]'); } catch (_) {}
 
@@ -3784,12 +3959,16 @@
           ? '<span class="badge green" style="margin-left:4px">SWAP ' + escapeHtml(o.swap_credit_code) + '</span>'
           : (o.defect_status ? '<span class="badge orange" style="margin-left:4px">' + escapeHtml(o.defect_status.toUpperCase()) + '</span>' : ''));
       var orderDesignKey = (o.item_type === 'kit' ? 'kit' : 'single') + ':' + o.model_id;
+      var batchChkHtml = canBatch
+        ? '<label class="order-batch-check" title="Include on combined print bed plate"><input type="checkbox" data-batch-order="' + escapeHtml(o.order_id) + '"' + (selectedBatchOrderIds[o.order_id] ? ' checked' : '') + ' />Bed</label>'
+        : '';
 
       var card = document.createElement('div');
       card.className = 'order-card';
       card.innerHTML =
         '<div class="order-head">' +
           '<div>' +
+            batchChkHtml +
             '<strong style="font-size:0.95rem">' + escapeHtml(o.model_name) + '</strong> ' +
             (o.item_type === 'kit' ? '<span class="badge orange" style="margin-right:4px">KIT</span>' : '') +
             (o.item_type === 'bundle' ? '<span class="badge blue" style="margin-right:4px">CART BOM</span>' : '') +
@@ -3878,6 +4057,14 @@
           '</div>' +
         '</div>';
       wrap.appendChild(card);
+    });
+
+    wrap.querySelectorAll('[data-batch-order]').forEach(function (cb) {
+      cb.addEventListener('change', function () {
+        if (cb.checked) selectedBatchOrderIds[cb.dataset.batchOrder] = true;
+        else delete selectedBatchOrderIds[cb.dataset.batchOrder];
+        updateQueueBatchBar();
+      });
     });
 
     wrap.querySelectorAll('[data-delivered]').forEach(function (btn) {

@@ -773,6 +773,17 @@
 
       <!-- Sub-view 1: Active Print Queue & Shipping -->
       <div id="opSub-queue" class="op-subpanel active">
+        <div id="queueBatchBar" class="batch-plate-bar" style="display:none">
+          <div class="batch-plate-info">
+            <strong id="queueBatchCount">0 orders selected for combined bed plate</strong>
+            <span>Nest multiple paid orders onto one build plate in Bambu Studio, OrcaSlicer, PrusaSlicer, or Anycubic Slicer.</span>
+          </div>
+          <div class="batch-plate-actions">
+            <button id="btnBatchSelectSameMat" class="btn btn-secondary btn-sm" type="button">Select Same Filament &amp; Color</button>
+            <button id="btnDownloadBatchOrdersZip" class="btn btn-cta btn-sm" style="width:auto;padding:8px 14px" type="button" disabled>Download Combined Bed Plate (.ZIP)</button>
+            <button id="btnBatchClearOrders" class="btn btn-secondary btn-sm" type="button">Clear</button>
+          </div>
+        </div>
         <div id="ordersList" class="op-orders-stack"></div>
       </div>
 
@@ -863,8 +874,16 @@
             <form id="evidenceSubmitForm">
               <div class="field-grid" style="margin-bottom:12px">
                 <div class="field-full">
-                  <label class="f-lbl">Catalog Design / Kit Tested</label>
-                  <select id="opQcDesignSelect"></select>
+                  <label class="f-lbl">Catalog Design / Kit (add 1 or multiple to print on the same bed)</label>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <select id="opQcDesignSelect" style="flex:1"></select>
+                    <button id="btnAddTestBedItem" class="btn btn-secondary btn-sm" style="white-space:nowrap" type="button">+ Add to Bed</button>
+                  </div>
+                  <div id="testBedChips" class="test-bed-chips" style="margin-top:8px"></div>
+                  <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <button id="btnDownloadTestPlateZip" class="btn btn-secondary btn-sm" type="button">Download Combined Test Plate (.ZIP)</button>
+                    <span id="testBedHint" style="font-size:0.74rem;color:var(--text-3)">Add multiple parts to print on one bed, then upload 1 photo of the finished bed.</span>
+                  </div>
                 </div>
                 <div>
                   <label class="f-lbl">Filament Used</label>
