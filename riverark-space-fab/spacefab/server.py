@@ -2185,6 +2185,50 @@ def make_handler(app: SpaceFabApp):
             raw = self._read_body(max_bytes)
             return json.loads(raw.decode("utf-8")) if raw else {}
 
+        def _proxy_koios(self, method: str, subpath: str, query_str: str = "") -> None:
+            """Same-origin proxy to decentralized Koios REST API (avoids browser CORS blocks)."""
+            import urllib.error as _uerr
+            import urllib.request as _ureq
+
+            clean_sub = "/" + subpath.lstrip("/")
+            if ".." in clean_sub or len(clean_sub) > 200:
+                self._send_json(400, {"error": "Invalid Koios path."})
+                return
+            net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+            base = (os.environ.get("KOIOS_URL") or "").strip().rstrip("/") or (
+                "https://api.koios.rest/api/v1"
+                if net == "mainnet"
+                else "https://preprod.koios.rest/api/v1"
+            )
+            url = base + clean_sub + (f"?{query_str}" if query_str else "")
+            body = self._read_body(2 * 1024 * 1024) if method == "POST" else None
+            hdrs = {
+                "Accept": self.headers.get("Accept") or "application/json",
+                "User-Agent": "Adosia-SpaceFab/1.0",
+            }
+            if method == "POST":
+                hdrs["Content-Type"] = self.headers.get("Content-Type") or "application/json"
+            koios_key = (os.environ.get("KOIOS_API_KEY") or "").strip()
+            if koios_key:
+                hdrs["Authorization"] = f"Bearer {koios_key}"
+            req = _ureq.Request(url, data=body, method=method, headers=hdrs)
+            try:
+                with _ureq.urlopen(req, timeout=25) as resp:
+                    resp_bytes = resp.read()
+                    resp_code = resp.status
+                    resp_ctype = resp.headers.get("Content-Type") or "application/json"
+            except _uerr.HTTPError as e:
+                resp_bytes = e.read()
+                resp_code = e.code
+                resp_ctype = e.headers.get("Content-Type") or "application/json"
+            self.send_response(resp_code)
+            self._send_security_headers()
+            self.send_header("Content-Type", resp_ctype)
+            self.send_header("Content-Length", str(len(resp_bytes)))
+            self.end_headers()
+            if not getattr(self, "_is_head_request", False):
+                self.wfile.write(resp_bytes)
+
         def _serve_static(self, rel_path: str) -> None:
             clean = rel_path.lstrip("/") or "index.html"
             target = (STATIC_DIR / clean).resolve()
@@ -2513,15 +2557,15 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, summary)
                     return
 
+                if path.startswith("/api/koios/"):
+                    self._proxy_koios("GET", path[len("/api/koios"):], parsed.query)
+                    return
+
                 if path == "/api/cardano/blueprint":
                     net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
                     if net not in ("preprod", "mainnet"):
                         net = "preprod"
-                    koios_url = (os.environ.get("KOIOS_URL") or "").strip() or (
-                        "https://api.koios.rest/api/v1"
-                        if net == "mainnet"
-                        else "https://preprod.koios.rest/api/v1"
-                    )
+                    koios_url = f"{self._request_origin().rstrip('/')}/api/koios"
                     explorer_prefix = (
                         "https://cardanoscan.io/transaction/"
                         if net == "mainnet"
@@ -2795,6 +2839,10 @@ def make_handler(app: SpaceFabApp):
                     if not self._check_rate_limit("auth", 30):
                         return
                 elif not self._check_rate_limit("write", 180):
+                    return
+
+                if path.startswith("/api/koios/"):
+                    self._proxy_koios("POST", path[len("/api/koios"):], parsed.query)
                     return
 
                 # Unified Auth routes (Google OAuth / Dev Google / Magic Links / Role Upgrade / CIP-30 Wallet Binding)
