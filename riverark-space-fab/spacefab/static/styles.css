@@ -5198,6 +5198,43 @@ details.co-adv-drawer {
   line-height: 1.5;
 }
 
+/* Catalog Skeleton Loading Shimmer & Inline Spinner */
+@keyframes adosiaShimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+@keyframes adosiaSpin {
+  to { transform: rotate(360deg); }
+}
+.skel-card {
+  pointer-events: none;
+  cursor: default;
+}
+.skel-shimmer {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 25%, rgba(255, 255, 255, 0.11) 50%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 800px 100%;
+  animation: adosiaShimmer 1.15s infinite linear;
+}
+.skel-thumb {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 12px 12px 0 0;
+}
+.skel-line {
+  border-radius: 6px;
+}
+.cat-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid rgba(56, 189, 248, 0.25);
+  border-top-color: #38bdf8;
+  border-radius: 50%;
+  vertical-align: -2px;
+  margin-right: 6px;
+  animation: adosiaSpin 0.65s linear infinite;
+}
+
 
 
 

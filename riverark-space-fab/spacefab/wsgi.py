@@ -77,6 +77,13 @@ def create_wsgi_app(
     resolved_ada = float(ada_usd if ada_usd is not None else os.environ.get("ADOSIA_ADA_USD") or DEFAULT_ADA_USD)
 
     app = SpaceFabApp(data_dir=resolved_data, models_dir=resolved_models, ada_usd=resolved_ada)
+    # Pre-warm default PETG/PLA catalog snapshots once at WSGI preload so all workers respond instantaneously
+    if os.environ.get("ADOSIA_PREWARM_CATALOG", "1").strip().lower() not in ("0", "false", "no"):
+        try:
+            app.catalog._get_quoted_snapshot(material="PETG", layer_height="0.20", infill_pct=20, supports=False, quantity=1, shipping_method="usps_ground")
+            app.catalog._get_quoted_snapshot(material="PLA", layer_height="0.20", infill_pct=20, supports=False, quantity=1, shipping_method="usps_ground")
+        except Exception:
+            pass
     base_handler_cls = make_handler(app)
 
     class _WSGIHandler(base_handler_cls):

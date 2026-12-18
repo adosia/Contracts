@@ -1246,7 +1246,71 @@
   });
 
   // Load Paginated Catalog (Fast single request, handles 3,000+ designs smoothly!)
-  async function loadCatalog() {
+  var catalogAbortCtrl = null;
+  var catalogRespCache = {};
+
+  function invalidateCatalogCache() {
+    catalogRespCache = {};
+  }
+
+  function renderCatalogSkeleton() {
+    var grid = document.getElementById('marketGrid');
+    if (!grid) return;
+    var cards = [];
+    for (var i = 0; i < 8; i++) {
+      cards.push(
+        '<div class="product-card skel-card" aria-hidden="true">' +
+          '<div class="skel-thumb skel-shimmer"></div>' +
+          '<div class="product-body">' +
+            '<div class="skel-line skel-shimmer" style="width:45%;height:11px;margin-bottom:10px"></div>' +
+            '<div class="skel-line skel-shimmer" style="width:86%;height:16px;margin-bottom:8px"></div>' +
+            '<div class="skel-line skel-shimmer" style="width:65%;height:12px;margin-bottom:16px"></div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center">' +
+              '<div class="skel-line skel-shimmer" style="width:58px;height:20px"></div>' +
+              '<div class="skel-line skel-shimmer" style="width:92px;height:30px;border-radius:9px"></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+    grid.innerHTML = cards.join('');
+    var cntEl = document.getElementById('marketCount');
+    if (cntEl) cntEl.innerHTML = '<span class="cat-spinner" aria-hidden="true"></span> Loading parts...';
+  }
+
+  function applyCatalogResponse(data) {
+    state.items = data.items || [];
+    state.categories = data.categories || [];
+    state.categoryCounts = data.category_counts || {};
+    state.catalogTotalCount = data.catalog_total_count || state.items.length;
+    state.catalogKitsCount = data.catalog_kits_count || 0;
+    state.catalogSinglesCount = data.catalog_singles_count || 0;
+    state.filteredTotalCount = data.total_count || state.items.length;
+    state.page = data.page || 1;
+    state.totalPages = data.total_pages || 1;
+
+    if (!state.stripItems.length || (!state.searchQuery && state.categoryFilter === 'all' && state.page === 1)) {
+      state.stripItems = state.items.slice(0, 16);
+    }
+    var refreshed = state.items.find(function (x) { return itemKey(x) === state.selectedKey; });
+    if (refreshed) {
+      state.selectedItemObj = refreshed;
+    } else if (!state.selectedKey && state.items.length) {
+      state.selectedKey = itemKey(state.items[0]);
+      state.selectedItemObj = state.items[0];
+      state.activePartIndex = -1;
+    }
+
+    renderCategoryChips();
+    renderMarketplaceGrid();
+    renderCatalogStrip();
+    if (state.activeTab === 'studio') {
+      renderSelectedItem();
+    }
+  }
+
+  async function loadCatalog(opts) {
+    var forceFresh = Boolean(opts && opts.force);
     var params = {
       material: state.material,
       layer_height: state.layerHeight,
@@ -1264,39 +1328,41 @@
       page: String(state.page),
       page_size: String(PAGE_SIZE),
     };
+    var qs = new URLSearchParams(params).toString();
+
+    // Update category chip active highlight immediately so click feels responsive
+    if (state.categories && state.categories.length) {
+      renderCategoryChips();
+    }
+
+    // Serve instant 0ms cached response for recently visited categories/pages (30s TTL)
+    var cached = !forceFresh ? catalogRespCache[qs] : null;
+    if (cached && (Date.now() - cached.ts) < 30000) {
+      applyCatalogResponse(cached.data);
+      return;
+    }
+
+    if (catalogAbortCtrl) {
+      try { catalogAbortCtrl.abort(); } catch (_) {}
+    }
+    catalogAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var myCtrl = catalogAbortCtrl;
+
+    if (state.activeTab === 'marketplace') {
+      renderCatalogSkeleton();
+    }
 
     try {
-      var data = await api('/api/catalog?' + new URLSearchParams(params).toString());
-      state.items = data.items || [];
-      state.categories = data.categories || [];
-      state.categoryCounts = data.category_counts || {};
-      state.catalogTotalCount = data.catalog_total_count || state.items.length;
-      state.catalogKitsCount = data.catalog_kits_count || 0;
-      state.catalogSinglesCount = data.catalog_singles_count || 0;
-      state.filteredTotalCount = data.total_count || state.items.length;
-      state.page = data.page || 1;
-      state.totalPages = data.total_pages || 1;
-
-      if (!state.stripItems.length || (!state.searchQuery && state.categoryFilter === 'all' && state.page === 1)) {
-        state.stripItems = state.items.slice(0, 16);
+      var data = await api('/api/catalog?' + qs, myCtrl ? { signal: myCtrl.signal } : undefined);
+      if (myCtrl && myCtrl !== catalogAbortCtrl) return;
+      catalogRespCache[qs] = { ts: Date.now(), data: data };
+      var cacheKeys = Object.keys(catalogRespCache);
+      if (cacheKeys.length > 24) {
+        delete catalogRespCache[cacheKeys[0]];
       }
-      // Refresh currently selected studio item quote if present on this page
-      var refreshed = state.items.find(function (x) { return itemKey(x) === state.selectedKey; });
-      if (refreshed) {
-        state.selectedItemObj = refreshed;
-      } else if (!state.selectedKey && state.items.length) {
-        state.selectedKey = itemKey(state.items[0]);
-        state.selectedItemObj = state.items[0];
-        state.activePartIndex = -1;
-      }
-
-      renderCategoryChips();
-      renderMarketplaceGrid();
-      renderCatalogStrip();
-      if (state.activeTab === 'studio') {
-        renderSelectedItem();
-      }
+      applyCatalogResponse(data);
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
       toast('Catalog load error: ' + err.message, 'err');
     }
   }
