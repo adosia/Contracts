@@ -2360,6 +2360,7 @@ def make_handler(app: SpaceFabApp):
                         else "https://preprod.cardanoscan.io/transaction/"
                     )
                     bp_dirs = [
+                        app.data_dir / "blueprints",
                         Path(__file__).resolve().parents[2] / "printer-bond",
                         Path(__file__).resolve().parent / "blueprints",
                     ]
@@ -2377,6 +2378,16 @@ def make_handler(app: SpaceFabApp):
                                     break
                             if bond_cbor:
                                 break
+                    is_test_seed = bool(manifest.get("is_test_seed", False))
+                    if net == "mainnet" and is_test_seed:
+                        self._send_json(
+                            503,
+                            {
+                                "ready": False,
+                                "error": "Refusing to serve test-seed blueprint on Mainnet. Run printer-bond/scripts/deploy_blueprint.py with your private server oracle_vkey and place deployment.json + plutus.deployed.json in data/blueprints/.",
+                            },
+                        )
+                        return
                     default_bond_addr = (
                         manifest.get("mainnet_address")
                         if net == "mainnet"

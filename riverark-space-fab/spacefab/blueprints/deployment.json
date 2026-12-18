@@ -1,5 +1,7 @@
 {
   "contract": "adosia/printer_bond",
+  "environment": "preprod_test_seed_example_do_not_use_on_mainnet",
+  "is_test_seed": true,
   "plutus_version": "v3",
   "slash_sink": "cardano_conway_treasury_donation (CIP-1694)",
   "params": {
@@ -11,6 +13,6 @@
   "policy_id": "721b20b8a88d1eabb159d9e7aebc22b59cfaae2b93952e90a1678686",
   "script_hash": "721b20b8a88d1eabb159d9e7aebc22b59cfaae2b93952e90a1678686",
   "preprod_address": "addr_test1wpepkg9c4zx3a2a3t8v70t4uy26ee74w9wfe2t5s59ncdpsk42yjm",
-  "mainnet_address": "addr1w9epkg9c4zx3a2a3t8v70t4uy26ee74w9wfe2t5s59ncdpsda7ca7",
-  "blueprint_path": "/Users/adosiadev/.gemini/antigravity/scratch/Contracts/printer-bond/plutus.deployed.json"
+  "mainnet_address": "",
+  "note": "Example Preprod blueprint using public unit-test seed. For real Preprod/Mainnet deployment, run scripts/deploy_blueprint.py --oracle-vkey <YOUR_PRIVATE_SERVER_ORACLE_VKEY>."
 }
