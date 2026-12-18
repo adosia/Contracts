@@ -199,8 +199,8 @@
       modeBtn.classList.toggle('is-operator', isOp);
     }
 
-    // Keep Marketplace highlighted when viewing a product detail page (#tab-studio)
-    var navHighlight = tabId === 'studio' ? 'marketplace' : tabId;
+    // Keep Marketplace highlighted when viewing a product detail page (#tab-studio) or verification explainer (#tab-verification)
+    var navHighlight = (tabId === 'studio' || tabId === 'verification') ? 'marketplace' : tabId;
     document.querySelectorAll('.tab-btn').forEach(function (b) {
       if (b.dataset.opsub) {
         b.classList.toggle('active', navHighlight === 'orders' && b.dataset.opsub === activeOpSub);
@@ -302,17 +302,26 @@
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
 
-  document.getElementById('btnToggleVerifyInfo').addEventListener('click', function () {
-    var panel = document.getElementById('verifyExplainerPanel');
-    var btn = document.getElementById('btnToggleVerifyInfo');
-    var open = panel.style.display === 'none';
-    panel.style.display = open ? 'block' : 'none';
-    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-  });
-  document.getElementById('btnCloseVerifyInfo').addEventListener('click', function () {
-    document.getElementById('verifyExplainerPanel').style.display = 'none';
-    document.getElementById('btnToggleVerifyInfo').setAttribute('aria-expanded', 'false');
-  });
+  var btnToggleVerify = document.getElementById('btnToggleVerifyInfo');
+  if (btnToggleVerify) {
+    btnToggleVerify.addEventListener('click', function () { switchTab('verification'); });
+  }
+  var btnFooterVerify = document.getElementById('btnFooterVerify');
+  if (btnFooterVerify) {
+    btnFooterVerify.addEventListener('click', function () { switchTab('verification'); });
+  }
+  var btnVerBack = document.getElementById('btnVerBackToMarket');
+  if (btnVerBack) {
+    btnVerBack.addEventListener('click', function () { switchTab('marketplace'); });
+  }
+  var btnVerBrowse = document.getElementById('btnVerBrowseMarket');
+  if (btnVerBrowse) {
+    btnVerBrowse.addEventListener('click', function () { switchTab('marketplace'); });
+  }
+  var btnVerMaker = document.getElementById('btnVerBecomeMaker');
+  if (btnVerMaker) {
+    btnVerMaker.addEventListener('click', function () { switchTab(getDefaultOperatorTab()); });
+  }
 
   function syncBuyerRegion(val) {
     state.buyerRegion = val || 'US';
@@ -391,11 +400,11 @@
       if (state.categoryFilter !== 'all') tags.push({ key: 'cat', label: state.categoryFilter });
       if (state.verificationFilter !== 'all') {
         var verLabels = {
-          tested: 'Print-Tested & Verified',
-          verified: 'Verified Fit',
-          print_tested: 'Print-Tested',
-          beta: 'CAD-Checked Beta',
-          quarantined: 'Quarantined',
+          tested: 'Green & Gold Verified',
+          verified: 'Gold Check (Delivery-Proven)',
+          print_tested: 'Green Check (Print-Tested)',
+          beta: 'Silver Check (CAD-Verified)',
+          quarantined: 'Paused (v2)',
         };
         tags.push({ key: 'ver', label: verLabels[state.verificationFilter] || state.verificationFilter });
       }
@@ -634,11 +643,26 @@
   }
 
   function verificationBadgeHtml(v) {
-    var ver = v || { tier: 'CAD_CHECKED', tier_label: 'CAD-Checked (Beta)' };
-    if (ver.tier === 'QUARANTINED') return '<span class="badge danger">QUARANTINED (v2)</span>';
-    if (ver.tier === 'VERIFIED') return '<span class="badge green">' + escapeHtml(ver.tier_label) + '</span>';
-    if (ver.tier === 'PRINT_TESTED') return '<span class="badge blue">PRINT-TESTED</span>';
-    return '<span class="badge">CAD-CHECKED BETA</span>';
+    var ver = v || { tier: 'CAD_CHECKED' };
+    var chkSvg = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg>';
+    var tone = 'silver';
+    var tip = 'Adosia Silver Check - CAD-Verified geometry. Click to learn about verification levels.';
+    var mark = chkSvg;
+    if (ver.tier === 'QUARANTINED') {
+      tone = 'danger';
+      tip = 'Paused for v2 CAD revision. Click to learn about verification levels.';
+      mark = '!';
+    } else if (ver.tier === 'VERIFIED') {
+      tone = 'gold';
+      tip = 'Adosia Gold Check - Delivery-Proven (bench-tested + 3+ verified buyer deliveries). Click to learn more.';
+    } else if (ver.tier === 'PRINT_TESTED') {
+      tone = 'green';
+      tip = 'Adosia Green Check - Print-Tested with photo proof by a bonded maker. Click to learn more.';
+    }
+    return '<button type="button" class="adosia-seal adosia-seal-btn ' + tone + '" data-open-verify="1" title="' + escapeHtml(tip) + '" aria-label="' + escapeHtml(tip) + '">' +
+      '<img src="/assets/adosia-icon.png" alt="" />' +
+      '<span class="seal-chk">' + mark + '</span>' +
+    '</button>';
   }
 
   function renderMarketplaceGrid() {
@@ -765,6 +789,14 @@
         state.selectedItemObj = item;
         state.activePartIndex = -1;
         switchTab('studio');
+      }
+      var sealBtn = card.querySelector('[data-open-verify]');
+      if (sealBtn) {
+        sealBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          switchTab('verification');
+        });
       }
       card.querySelector('.thumb-stage').addEventListener('click', openInStudio);
       card.querySelector('.product-title').addEventListener('click', openInStudio);
@@ -5156,7 +5188,7 @@
     try {
       var params = new URLSearchParams(window.location.search);
       var reqTab = params.get('tab');
-      if (reqTab && ['marketplace', 'studio', 'designer', 'orders', 'fleet'].indexOf(reqTab) !== -1) {
+      if (reqTab && ['marketplace', 'studio', 'verification', 'custom-stl', 'designer', 'orders', 'fleet'].indexOf(reqTab) !== -1) {
         switchTab(reqTab);
         window.history.replaceState({}, '', '/');
       }

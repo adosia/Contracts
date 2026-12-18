@@ -28,7 +28,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261218b" />
+  <link rel="stylesheet" href="/styles.css?v=20261218c" />
 </head>
 <body>
   <header class="topbar">
@@ -165,14 +165,14 @@
               </select>
             </div>
             <div class="fd-col">
-              <label class="fd-label" for="marketVerification">Verification Tier</label>
-              <select id="marketVerification" aria-label="Verification tier">
-                <option value="all">All Verification Tiers</option>
-                <option value="tested">Print-Tested &amp; Verified Only</option>
-                <option value="verified">Tier 3: Verified Fit Only</option>
-                <option value="print_tested">Tier 2: Print-Tested Only</option>
-                <option value="beta">Tier 1: CAD-Checked Beta</option>
-                <option value="quarantined">Quarantined (Needs v2)</option>
+              <label class="fd-label" for="marketVerification">Verification Level</label>
+              <select id="marketVerification" aria-label="Verification level">
+                <option value="all">All Verification Levels</option>
+                <option value="tested">Green &amp; Gold (Print-Tested+)</option>
+                <option value="verified">Gold Check: Delivery-Proven</option>
+                <option value="print_tested">Green Check: Print-Tested</option>
+                <option value="beta">Silver Check: CAD-Verified</option>
+                <option value="quarantined">Paused (v2 Revision)</option>
               </select>
             </div>
             <div class="fd-col">
@@ -212,55 +212,75 @@
             <div id="activeFilterTags" class="active-filter-tags"></div>
             <button id="btnResetFilters" class="link-reset" type="button" style="display:none">Reset all</button>
           </div>
-          <button id="btnToggleVerifyInfo" class="verify-info-link" type="button" aria-expanded="false">
-            <span class="dot green"></span>
-            <span>How parts are verified &amp; replacement guarantee</span>
+          <button id="btnToggleVerifyInfo" class="verify-info-link" type="button">
+            <span class="ver-mini-dots" aria-hidden="true"><i class="silver"></i><i class="green"></i><i class="gold"></i></span>
+            <span>Verification checks &amp; guarantee</span>
           </button>
-        </div>
-
-        <div id="verifyExplainerPanel" class="verify-explainer-panel" style="display:none">
-          <div class="ver-panel-head">
-            <div>
-              <div class="ver-panel-eyebrow">QUALITY &amp; FIT STANDARD</div>
-              <h3 class="ver-panel-title">Every design progresses through 3 verification stages</h3>
-            </div>
-            <button id="btnCloseVerifyInfo" class="icon-close-btn" type="button" aria-label="Close verification guide">&times;</button>
-          </div>
-          <div class="ver-steps-row">
-            <div class="ver-step-card">
-              <div class="ver-step-top">
-                <span class="ver-num">1</span>
-                <span class="badge">CAD-Checked</span>
-              </div>
-              <h4>Automated Geometry Audit</h4>
-              <p>Verified 100% watertight (0 open edges), valid volume, flat bed contact, and build-plate fit before listing.</p>
-            </div>
-            <div class="ver-step-card">
-              <div class="ver-step-top">
-                <span class="ver-num blue">2</span>
-                <span class="badge blue">Print-Tested</span>
-              </div>
-              <h4>Physical Bench Test</h4>
-              <p>A certified maker printed the physical part, verified tolerances and assembly on the bench, and confirmed slicer settings.</p>
-            </div>
-            <div class="ver-step-card">
-              <div class="ver-step-top">
-                <span class="ver-num green">3</span>
-                <span class="badge green">Verified Fit</span>
-              </div>
-              <h4>Community Delivery Proven</h4>
-              <p>Passed bench testing plus 3+ verified customer deliveries averaging 4.0+ stars on real-world fit and durability.</p>
-            </div>
-          </div>
-          <div class="ver-guarantee-bar">
-            <span class="badge green">FIT &amp; REPLACEMENT GUARANTEE</span>
-            <span>If a part doesn't fit or arrives defective, we immediately quarantine the file and send a <strong>free revised replacement</strong> or an equal-value swap at zero cost to you.</span>
-          </div>
         </div>
       </div>
 
       <div id="marketGrid" class="market-grid"></div>
       <div id="marketPagination" class="pagination-bar"></div>
+    </section>
+
+    <!-- ================================================================
+         TAB 1C: DEDICATED ADOSIA VERIFICATION LEVELS EXPLAINER PAGE
+         ================================================================ -->
+    <section id="tab-verification" class="tab-panel">
+      <div class="ver-page-shell">
+        <div style="margin-bottom:18px">
+          <button id="btnVerBackToMarket" class="btn btn-secondary btn-sm" type="button">&larr; Back to Marketplace</button>
+        </div>
+
+        <div class="ver-page-head">
+          <div class="ver-panel-eyebrow">ADOSIA QUALITY STANDARD</div>
+          <h1>Three Levels of Print Verification</h1>
+          <p>Every part in the Adosia catalog carries an Adosia verification seal showing how far it has progressed from automated CAD checks to proven real-world deliveries.</p>
+        </div>
+
+        <div class="ver-tier-grid">
+          <div class="panel ver-tier-card silver">
+            <div class="adosia-seal lg silver" aria-hidden="true">
+              <img src="/assets/adosia-icon.png" alt="" />
+              <span class="seal-chk"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg></span>
+            </div>
+            <div class="ver-tier-label silver">SILVER CHECK &middot; LEVEL 1</div>
+            <h3>CAD-Verified</h3>
+            <p>Passed automated geometry and printability checks before listing. Watertight mesh (0 open edges), valid volume, flat bed contact, build-plate clearance, and safe material rules confirmed.</p>
+          </div>
+
+          <div class="panel ver-tier-card green">
+            <div class="adosia-seal lg green" aria-hidden="true">
+              <img src="/assets/adosia-icon.png" alt="" />
+              <span class="seal-chk"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg></span>
+            </div>
+            <div class="ver-tier-label green">GREEN CHECK &middot; LEVEL 2</div>
+            <h3>Print-Tested</h3>
+            <p>Physically printed on real FDM hardware by a bonded Adosia maker. Photo evidence of the completed print confirms layer quality, dimensional tolerances, and clean assembly on the bench.</p>
+          </div>
+
+          <div class="panel ver-tier-card gold">
+            <div class="adosia-seal lg gold" aria-hidden="true">
+              <img src="/assets/adosia-icon.png" alt="" />
+              <span class="seal-chk"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3 5 8.8 9.5 3.6"/></svg></span>
+            </div>
+            <div class="ver-tier-label gold">GOLD CHECK &middot; LEVEL 3</div>
+            <h3>Delivery-Proven</h3>
+            <p>Passed physical bench testing plus 3+ verified customer deliveries averaging 4.0+ stars for real-world fit, strength, and durability across multiple maker nodes.</p>
+          </div>
+        </div>
+
+        <div class="panel ver-guarantee-card">
+          <div>
+            <h3>Fit &amp; Replacement Guarantee</h3>
+            <p>Every order at every verification level is backed by our free replacement guarantee. If a part fails to print cleanly, arrives damaged, or has a CAD fit issue, we pause the file for revision and ship a free replacement or equal-value swap.</p>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;flex-shrink:0">
+            <button id="btnVerBrowseMarket" class="btn btn-cta btn-sm" style="width:auto;padding:10px 18px" type="button">Browse Catalog</button>
+            <button id="btnVerBecomeMaker" class="btn btn-secondary btn-sm" type="button">Earn ADA Test-Printing</button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- ================================================================
@@ -1229,6 +1249,10 @@
           <img src="/assets/riverark-mark.png" alt="riverArk" />
           Visa / Apple Pay &amp; Bitcoin via <strong>riverArk</strong>
         </span>
+        <button id="btnFooterVerify" class="footer-pill footer-link-pill" type="button">
+          <span class="ver-mini-dots" aria-hidden="true"><i class="silver"></i><i class="green"></i><i class="gold"></i></span>
+          Verification Checks
+        </button>
         <button id="btnFooterOperator" class="footer-pill footer-link-pill" type="button">
           <span class="dot blue"></span>
           Run a Printer Node &rarr;
@@ -1576,7 +1600,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261218b"></script>
-  <script src="/app.js?v=20261218b"></script>
+  <script type="module" src="/cardano-tx.js?v=20261218c"></script>
+  <script src="/app.js?v=20261218c"></script>
 </body>
 </html>

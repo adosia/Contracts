@@ -5553,6 +5553,214 @@ details.co-adv-drawer {
   color: #e2e8f0;
 }
 
+/* Adosia Silver / Green / Gold Verification Seals & Dedicated Explainer Page */
+.adosia-seal {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(11, 15, 24, 0.9);
+  backdrop-filter: blur(6px);
+  border: 1.5px solid rgba(203, 213, 225, 0.72);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  padding: 0;
+  flex: 0 0 auto;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.adosia-seal-btn {
+  cursor: pointer;
+}
+.adosia-seal-btn:hover {
+  transform: scale(1.1);
+}
+.adosia-seal img {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+  display: block;
+}
+.adosia-seal .seal-chk {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #0b0f18;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+.adosia-seal .seal-chk svg {
+  width: 9px;
+  height: 9px;
+}
+
+/* Silver (Level 1: CAD-Verified) */
+.adosia-seal.silver {
+  border-color: rgba(203, 213, 225, 0.78);
+}
+.adosia-seal.silver .seal-chk {
+  background: linear-gradient(135deg, #f1f5f9, #94a3b8);
+  color: #0f172a;
+}
+
+/* Green (Level 2: Print-Tested) */
+.adosia-seal.green {
+  border-color: rgba(16, 185, 129, 0.85);
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.28);
+}
+.adosia-seal.green .seal-chk {
+  background: linear-gradient(135deg, #34d399, #059669);
+  color: #04130d;
+}
+
+/* Gold (Level 3: Delivery-Proven) */
+.adosia-seal.gold {
+  border-color: rgba(251, 191, 36, 0.92);
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.36);
+}
+.adosia-seal.gold .seal-chk {
+  background: linear-gradient(135deg, #fde68a, #d97706);
+  color: #1c1002;
+}
+
+/* Quarantined / Paused */
+.adosia-seal.danger {
+  border-color: rgba(239, 68, 68, 0.88);
+}
+.adosia-seal.danger .seal-chk {
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+/* Large Seal on Explainer Page */
+.adosia-seal.lg {
+  width: 58px;
+  height: 58px;
+  border-width: 2px;
+  margin-bottom: 14px;
+}
+.adosia-seal.lg img {
+  width: 31px;
+  height: 31px;
+}
+.adosia-seal.lg .seal-chk {
+  width: 22px;
+  height: 22px;
+  right: -2px;
+  bottom: -2px;
+  border-width: 2px;
+}
+.adosia-seal.lg .seal-chk svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Mini 3-dot legend (Silver, Green, Gold) */
+.ver-mini-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ver-mini-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.ver-mini-dots i.silver { background: #cbd5e1; }
+.ver-mini-dots i.green { background: #10b981; }
+.ver-mini-dots i.gold { background: #fbbf24; }
+
+/* Dedicated Verification Explainer Page */
+.ver-page-shell {
+  max-width: 960px;
+  margin: 8px auto 40px;
+}
+.ver-page-head {
+  text-align: center;
+  max-width: 660px;
+  margin: 0 auto 28px;
+}
+.ver-page-head h1 {
+  margin: 8px 0 10px;
+  font-size: clamp(1.65rem, 3vw, 2.25rem);
+  letter-spacing: -0.025em;
+  color: #ffffff;
+}
+.ver-page-head p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+.ver-tier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+@media (max-width: 780px) {
+  .ver-tier-grid { grid-template-columns: 1fr; }
+}
+.ver-tier-card {
+  padding: 24px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.ver-tier-card.silver { border-top: 2px solid rgba(203, 213, 225, 0.55); }
+.ver-tier-card.green { border-top: 2px solid rgba(16, 185, 129, 0.7); }
+.ver-tier-card.gold { border-top: 2px solid rgba(251, 191, 36, 0.78); }
+.ver-tier-label {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  margin-bottom: 6px;
+}
+.ver-tier-label.silver { color: #cbd5e1; }
+.ver-tier-label.green { color: #34d399; }
+.ver-tier-label.gold { color: #fbbf24; }
+.ver-tier-card h3 {
+  margin: 0 0 8px;
+  font-size: 1.08rem;
+  color: #ffffff;
+}
+.ver-tier-card p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.ver-guarantee-card {
+  padding: 22px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.ver-guarantee-card h3 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+  color: #ffffff;
+}
+.ver-guarantee-card p {
+  margin: 0;
+  max-width: 600px;
+  font-size: 0.84rem;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+
 
 
 
