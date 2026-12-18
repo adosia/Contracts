@@ -1293,23 +1293,68 @@
     loadCatalog();
   });
 
+  var qtyDebounceTimer = null;
+
+  function setPdpPriceLoading(isLoading) {
+    var big = document.getElementById('pdpPriceBig');
+    var sub = document.getElementById('pdpPriceSub');
+    var co = document.getElementById('checkoutBtn');
+    [big, sub, co].forEach(function (el) {
+      if (el) el.classList.toggle('pdp-price-updating', !!isLoading);
+    });
+  }
+
+  function flashPdpPricePop() {
+    var big = document.getElementById('pdpPriceBig');
+    if (!big) return;
+    big.classList.remove('pdp-price-pop');
+    void big.offsetWidth;
+    big.classList.add('pdp-price-pop');
+  }
+
+  function applyQuantityChange(prevQty, nextQty) {
+    state.quantity = nextQty;
+    var inp = document.getElementById('qtyInput');
+    if (inp) inp.value = String(nextQty);
+
+    // Instant optimistic preview on PDP while debounced server quote runs
+    var item = currentItem();
+    if (state.activeTab === 'studio' && item && item.quote && prevQty > 0) {
+      var q = item.quote;
+      var ratio = nextQty / prevQty;
+      var curItemPrice = q.item_price_usd != null ? Number(q.item_price_usd) : Number(q.subtotal_usd || 0);
+      var estPrice = round2(curItemPrice * ratio);
+      var estGrams = round2(Number(q.filament_grams || 0) * ratio);
+      var big = document.getElementById('pdpPriceBig');
+      var sub = document.getElementById('pdpPriceSub');
+      var co = document.getElementById('checkoutBtn');
+      if (big) big.textContent = '$' + estPrice.toFixed(2);
+      if (sub) sub.textContent = (q.material || state.material) + ' (' + estGrams + 'g)';
+      if (co) co.textContent = (item.item_type === 'kit' ? 'Buy Kit - $' : 'Buy Now - $') + estPrice.toFixed(2) + ' USD';
+      flashPdpPricePop();
+      setPdpPriceLoading(true);
+    }
+
+    if (qtyDebounceTimer) clearTimeout(qtyDebounceTimer);
+    qtyDebounceTimer = setTimeout(function () {
+      qtyDebounceTimer = null;
+      loadCatalog();
+    }, 160);
+  }
+
   document.getElementById('qtyInput').addEventListener('change', function (e) {
-    state.quantity = Math.max(1, Math.min(20, parseInt(e.target.value, 10) || 1));
-    e.target.value = String(state.quantity);
-    loadCatalog();
+    var prev = state.quantity;
+    var next = Math.max(1, Math.min(20, parseInt(e.target.value, 10) || 1));
+    applyQuantityChange(prev, next);
   });
   document.getElementById('btnQtyDec').addEventListener('click', function () {
     if (state.quantity > 1) {
-      state.quantity--;
-      document.getElementById('qtyInput').value = String(state.quantity);
-      loadCatalog();
+      applyQuantityChange(state.quantity, state.quantity - 1);
     }
   });
   document.getElementById('btnQtyInc').addEventListener('click', function () {
     if (state.quantity < 20) {
-      state.quantity++;
-      document.getElementById('qtyInput').value = String(state.quantity);
-      loadCatalog();
+      applyQuantityChange(state.quantity, state.quantity + 1);
     }
   });
 
@@ -1434,6 +1479,7 @@
     var cached = !forceFresh ? catalogRespCache[qs] : null;
     if (cached && (Date.now() - cached.ts) < 30000) {
       applyCatalogResponse(cached.data);
+      setPdpPriceLoading(false);
       return;
     }
 
@@ -1445,6 +1491,8 @@
 
     if (state.activeTab === 'marketplace') {
       renderCatalogSkeleton();
+    } else if (state.activeTab === 'studio') {
+      setPdpPriceLoading(true);
     }
 
     try {
@@ -1456,8 +1504,13 @@
         delete catalogRespCache[cacheKeys[0]];
       }
       applyCatalogResponse(data);
+      if (state.activeTab === 'studio') {
+        setPdpPriceLoading(false);
+        flashPdpPricePop();
+      }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
+      setPdpPriceLoading(false);
       toast('Catalog load error: ' + err.message, 'err');
     }
   }

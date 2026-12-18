@@ -5891,6 +5891,40 @@ details.co-adv-drawer {
   max-width: 130px;
 }
 
+/* Smooth Product Page Price Update & Quantity Change Animation */
+@keyframes pdpPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.42; }
+}
+@keyframes pdpPricePop {
+  0% { transform: scale(0.96); color: #7dd3fc; }
+  60% { transform: scale(1.03); color: #e0f2fe; }
+  100% { transform: scale(1); }
+}
+@keyframes pdpSpin {
+  to { transform: rotate(360deg); }
+}
+.pdp-price-updating {
+  animation: pdpPulse 0.7s ease-in-out infinite;
+  position: relative;
+}
+#pdpPriceBig.pdp-price-updating::after {
+  content: "";
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-left: 8px;
+  vertical-align: middle;
+  border: 2px solid rgba(56, 189, 248, 0.25);
+  border-top-color: #38bdf8;
+  border-radius: 50%;
+  animation: pdpSpin 0.6s linear infinite;
+}
+.pdp-price-pop {
+  animation: pdpPricePop 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+
 
 
 
