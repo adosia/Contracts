@@ -3203,6 +3203,7 @@
       }
       try {
         var txRes = await window.AdosiaCardanoTx.lockBondOnChain({
+          walletKey: state.connectedWalletKey || localStorage.getItem('adosia_wallet_key') || '',
           accountId: accountId,
           regionCode: regionCode,
           bondAda: bondAda,
@@ -3249,7 +3250,9 @@
         rec.textContent = 'Building Plutus V3 Withdraw transaction and waiting for wallet signature...';
       }
       try {
-        var txRes = await window.AdosiaCardanoTx.withdrawBondOnChain({});
+        var txRes = await window.AdosiaCardanoTx.withdrawBondOnChain({
+          walletKey: state.connectedWalletKey || localStorage.getItem('adosia_wallet_key') || '',
+        });
         await api('/api/operator/bond/withdraw', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3289,7 +3292,10 @@
         box.textContent = 'Building Plutus V3 Bounty Pool deposit transaction and waiting for wallet signature...';
       }
       try {
-        var txRes = await window.AdosiaCardanoTx.depositBountyPoolOnChain({ amountAda: amt });
+        var txRes = await window.AdosiaCardanoTx.depositBountyPoolOnChain({
+          walletKey: state.connectedWalletKey || localStorage.getItem('adosia_wallet_key') || '',
+          amountAda: amt,
+        });
         document.getElementById('bpDepositTx').value = txRes.txHash || '';
         await api('/api/bounty-pool/deposit', {
           method: 'POST',
@@ -4641,39 +4647,98 @@
     modal.classList.add('open');
   }
 
+  function cardanoHexToBech32(hexStr) {
+    var clean = String(hexStr || '').trim().replace(/^0x/i, '');
+    if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) return '';
+    var bytes = [];
+    for (var i = 0; i < clean.length; i += 2) {
+      bytes.push(parseInt(clean.slice(i, i + 2), 16));
+    }
+    if (!bytes.length) return '';
+    var header = bytes[0];
+    var addrType = (header >> 4) & 0x0f;
+    var netId = header & 0x0f;
+    var hrp = (addrType === 14 || addrType === 15)
+      ? (netId === 1 ? 'stake' : 'stake_test')
+      : (netId === 1 ? 'addr' : 'addr_test');
+
+    // Convert 8-bit bytes -> 5-bit groups (BIP-173)
+    var data = [];
+    var acc = 0;
+    var bits = 0;
+    for (var j = 0; j < bytes.length; j++) {
+      acc = (acc << 8) | bytes[j];
+      bits += 8;
+      while (bits >= 5) {
+        bits -= 5;
+        data.push((acc >> bits) & 31);
+      }
+    }
+    if (bits > 0) data.push((acc << (5 - bits)) & 31);
+
+    function polymod(values) {
+      var GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+      var chk = 1;
+      for (var p = 0; p < values.length; p++) {
+        var top = chk >> 25;
+        chk = ((chk & 0x1ffffff) << 5) ^ values[p];
+        for (var k = 0; k < 5; k++) {
+          if ((top >> k) & 1) chk ^= GEN[k];
+        }
+      }
+      return chk;
+    }
+    var hrpExp = [];
+    for (var h = 0; h < hrp.length; h++) hrpExp.push(hrp.charCodeAt(h) >> 5);
+    hrpExp.push(0);
+    for (var h2 = 0; h2 < hrp.length; h2++) hrpExp.push(hrp.charCodeAt(h2) & 31);
+    var mod = polymod(hrpExp.concat(data).concat([0, 0, 0, 0, 0, 0])) ^ 1;
+    var chkSum = [];
+    for (var c = 0; c < 6; c++) chkSum.push((mod >> (5 * (5 - c))) & 31);
+
+    var CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+    return hrp + '1' + data.concat(chkSum).map(function (v) { return CHARSET[v]; }).join('');
+  }
+
   async function connectCip30Wallet(walletKey) {
     try {
       var walletApi = await window.cardano[walletKey].enable();
+      state.connectedWalletKey = walletKey;
+      try { localStorage.setItem('adosia_wallet_key', walletKey); } catch (_) {}
       var ch = await api('/api/auth/wallet-challenge', { method: 'POST' });
-      var changeAddr = '';
+      var rawHex = '';
       try {
         var used = await walletApi.getUsedAddresses();
-        changeAddr = (used && used[0]) || (await walletApi.getChangeAddress()) || '';
+        rawHex = (used && used[0]) || (await walletApi.getChangeAddress()) || '';
+        if (!rawHex && typeof walletApi.getUnusedAddresses === 'function') {
+          var unused = await walletApi.getUnusedAddresses();
+          rawHex = (unused && unused[0]) || '';
+        }
       } catch (_) {}
-      // CIP-30 returns CBOR hex address; if user also enters bech32 addr1..., prefer bech32
-      var existing = document.getElementById('walletAddrInput').value.trim();
-      var bech32Addr = existing && (existing.indexOf('addr1') === 0 || existing.indexOf('addr_test1') === 0)
-        ? existing
-        : '';
+      var bech32Addr = (rawHex.indexOf('addr1') === 0 || rawHex.indexOf('addr_test1') === 0)
+        ? rawHex
+        : cardanoHexToBech32(rawHex);
       if (!bech32Addr) {
-        toast(walletKey.toUpperCase() + ' connected! Paste your bech32 addr1... address below to complete binding.', 'ok');
-        document.getElementById('walletAddrInput').focus();
-        return;
+        throw new Error(walletKey.toUpperCase() + ' did not return an address. Make sure your wallet is unlocked and has an account selected.');
       }
+      var addrInp = document.getElementById('walletAddrInput');
+      if (addrInp) addrInp.value = bech32Addr;
+      var bondAddrInp = document.getElementById('opBondAddr');
+      if (bondAddrInp) bondAddrInp.value = bech32Addr;
       var res = await api('/api/auth/wallet-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           cardano_address: bech32Addr,
           challenge_token: ch.challenge_token,
-          default_designer_handle: document.getElementById('walletHandleInput').value.trim(),
+          default_designer_handle: (document.getElementById('walletHandleInput') && document.getElementById('walletHandleInput').value.trim()) || '',
           grant_operator: true,
         }),
       });
       state.authUser = res.user;
       renderAuthUI();
       document.getElementById('walletModal').classList.remove('open');
-      toast('Linked ' + walletKey.toUpperCase() + ' Cardano wallet to your account!', 'ok');
+      toast('Connected ' + walletKey.toUpperCase() + ' (' + bech32Addr.slice(0, 18) + '...)', 'ok');
       loadPrinters();
     } catch (err) {
       toast('Wallet connect failed: ' + err.message, 'err');
