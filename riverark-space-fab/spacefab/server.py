@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import io
 import ipaddress
@@ -2296,6 +2297,34 @@ def make_handler(app: SpaceFabApp):
                     self.wfile.write(data)
                     return
 
+                m_ev = re.match(r"^/api/evidence/([a-zA-Z0-9._-]+)$", path)
+                if m_ev:
+                    ev_dir = (app.data_dir / "evidence").resolve()
+                    ev_path = (ev_dir / m_ev.group(1)).resolve()
+                    if not str(ev_path).startswith(str(ev_dir)) or not ev_path.is_file():
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    data = ev_path.read_bytes()
+                    ctype = mimetypes.guess_type(ev_path.name)[0] or "image/jpeg"
+                    self.send_response(200)
+                    self._send_security_headers(extra_csp="default-src 'none'; sandbox")
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path == "/api/bounty-pool":
+                    user = self._current_user()
+                    uid = user["user_id"] if user else ""
+                    summary = app.db.get_bounty_pool_summary(uid)
+                    summary["pool_script_address"] = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or "").strip()
+                    summary["oracle_vkey"] = app.oracle.vkey_hex
+                    summary["is_admin"] = self._has_admin_token()
+                    self._send_json(200, summary)
+                    return
+
                 if path == "/api/designer/earnings":
                     earnings = app.db.list_designer_earnings()
                     atts = app.db.list_attestations()
@@ -2353,11 +2382,34 @@ def make_handler(app: SpaceFabApp):
                     self.wfile.write(data)
                     return
 
+                if path == "/api/operator/account":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to view your operator account."})
+                        return
+                    acct = app.db.get_operator_account(user["user_id"])
+                    self._send_json(
+                        200,
+                        {
+                            "account": acct,
+                            "ada_usd": app.ada_usd,
+                            "oracle_vkey": app.oracle.vkey_hex,
+                            "is_admin": self._has_admin_token(),
+                        },
+                    )
+                    return
+
                 if path == "/api/printers":
                     scope = (qs.get("scope") or ["all"])[0].strip().lower()
                     user = self._current_user()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    allow_demo = cur_env not in ("staging", "production")
                     if scope == "mine" and user:
-                        printers_list = app.db.list_printers_for_operator(user["user_id"], include_shared_demo=True)
+                        printers_list = app.db.list_printers_for_operator(
+                            user["user_id"], include_shared_demo=allow_demo
+                        )
                     else:
                         printers_list = app.db.list_printers()
                     self._send_json(
@@ -2381,10 +2433,12 @@ def make_handler(app: SpaceFabApp):
                         return
                     scope = (qs.get("scope") or ["all"])[0].strip().lower()
                     user = self._current_user()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    allow_demo = cur_env not in ("staging", "production")
                     if scope == "mine" and user and not mid:
-                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=True)
+                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=allow_demo)
                     elif user and not self._has_admin_token() and not mid:
-                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=True)
+                        orders = app.db.list_orders_for_operator(user["user_id"], include_shared_demo=allow_demo)
                     else:
                         orders = app.db.list_orders(machine_id=mid)
                     for o in orders:
@@ -2821,6 +2875,206 @@ def make_handler(app: SpaceFabApp):
                         bambu_access_code=str(printer.get("bambu_access_code") or ""),
                     )
                     self._send_json(200 if probe.get("ok") else 400, probe)
+                    return
+
+                if path == "/api/bounty-pool/deposit":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    body = self._read_json()
+                    amt = float(body.get("amount_ada") or 0.0)
+                    tx_hash = str(body.get("tx_hash") or "").strip()
+                    notes = str(body.get("notes") or "").strip()
+                    addr = str(body.get("cardano_address") or (user.get("cardano_address") if user else "") or "").strip()
+                    summary = app.db.deposit_bounty_pool(
+                        amount_ada=amt,
+                        user_id=user["user_id"] if user else "admin",
+                        cardano_address=addr,
+                        tx_hash=tx_hash,
+                        notes=notes,
+                    )
+                    self._send_json(201, {"ok": True, "pool": summary})
+                    return
+
+                if path == "/api/bounty-pool/submit-evidence":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in as an operator to submit test-print evidence."})
+                        return
+                    body = self._read_json(max_bytes=10 * 1024 * 1024)
+                    design_key = str(body.get("design_key") or "").strip()
+                    raw_b64 = str(body.get("evidence_base64") or "").strip()
+                    if "," in raw_b64:
+                        raw_b64 = raw_b64.split(",", 1)[1]
+                    if not raw_b64:
+                        raise ValueError("Upload a photo of your completed test print (PNG, JPG, or WebP).")
+                    img_bytes = base64.b64decode(raw_b64)
+                    if len(img_bytes) > 6 * 1024 * 1024:
+                        raise ValueError("Evidence photo must be under 6 MB.")
+                    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                        ext = ".png"
+                    elif img_bytes.startswith(b"\xff\xd8\xff"):
+                        ext = ".jpg"
+                    elif img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+                        ext = ".webp"
+                    else:
+                        raise ValueError("Evidence photo must be a valid PNG, JPG, or WebP image.")
+                    ev_hash = hashlib.sha256(img_bytes).hexdigest()
+                    ev_dir = app.data_dir / "evidence"
+                    ev_dir.mkdir(parents=True, exist_ok=True)
+                    ev_name = f"ev-{ev_hash[:16]}{ext}"
+                    (ev_dir / ev_name).write_bytes(img_bytes)
+                    ev_url = f"/api/evidence/{ev_name}"
+                    material_used = str(body.get("material_used") or "PETG").upper()
+                    print_score = int(body.get("print_score") or 5)
+                    fit_score = int(body.get("fit_score") or 5)
+                    notes = str(body.get("notes") or "").strip()
+                    claim = app.db.record_test_print_claim(
+                        user_id=user["user_id"],
+                        design_key=design_key,
+                        material_used=material_used,
+                        print_score=print_score,
+                        fit_score=fit_score,
+                        notes=notes,
+                        evidence_url=ev_url,
+                        evidence_sha256=ev_hash,
+                        reward_ada=5.0,
+                    )
+                    try:
+                        app.db.add_design_review(
+                            design_key=design_key,
+                            reviewer_role="operator",
+                            reviewer_name=user.get("display_name") or user.get("email") or "Maker",
+                            print_score=print_score,
+                            fit_score=fit_score,
+                            worked=True,
+                            material_used=material_used,
+                            layer_height="0.20",
+                            notes=f"{notes} [Photo proof SHA-256: {ev_hash[:12]}]".strip(),
+                            is_first_print_test=True,
+                            bounty_ada=float(claim.get("reward_ada") or 0.0),
+                        )
+                    except Exception:
+                        pass
+                    self._send_json(201, {"ok": True, "claim": claim})
+                    return
+
+                if path == "/api/bounty-pool/claim":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to claim your earned ADA."})
+                        return
+                    body = self._read_json()
+                    acct = app.db.get_operator_account(user["user_id"])
+                    pool = app.db.get_bounty_pool_summary(user["user_id"])
+                    claimable_ada = float(pool.get("my_claimable_ada") or 0.0)
+                    if claimable_ada <= 0:
+                        raise ValueError("You have 0 claimable ADA right now. Submit a photo-verified test print first.")
+                    dest = str(body.get("destination") or "wallet").strip().lower()
+                    claim_addr = str(body.get("claim_address") or acct.get("cardano_address") or user.get("cardano_address") or "").strip()
+                    pkh = str(acct.get("operator_pkh") or user.get("operator_pkh") or "").strip()
+                    if claim_addr and not pkh:
+                        try:
+                            pkh = derive_pkh_from_address(claim_addr)
+                        except Exception:
+                            pkh = ""
+                    latest_ev = (pool.get("my_claims") or [{}])[0].get("evidence_sha256", "")
+                    voucher = app.oracle.sign_test_print_claim(
+                        operator_pkh_hex=pkh,
+                        claim_nonce=int(time.time()),
+                        reward_lovelace=int(round(claimable_ada * 1_000_000)),
+                        evidence_sha256_hex=latest_ev,
+                    )
+                    res = app.db.claim_earned_bounty_ada(
+                        user_id=user["user_id"],
+                        destination=dest,
+                        claim_address=claim_addr,
+                        oracle_signature_hex=voucher["signature_hex"],
+                        claim_tx_hash=str(body.get("claim_tx_hash") or ""),
+                    )
+                    res["voucher"] = voucher
+                    self._send_json(200, {"ok": True, **res})
+                    return
+
+                if path == "/api/operator/profile":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to update your shop profile."})
+                        return
+                    body = self._read_json()
+                    ping_result = None
+                    if body.get("riverark_api_key"):
+                        ra_base = str(body.get("riverark_base_url") or "https://ark.riverark.io").strip()
+                        validate_outbound_url(ra_base, allow_private_lan=False)
+                        client = RiverArkClient(api_key=str(body["riverark_api_key"]).strip(), base_url=ra_base)
+                        ping_result = client.verify_abilities()
+                        if not ping_result["ok"]:
+                            self._send_json(
+                                400,
+                                {
+                                    "error": "riverArk API key is missing required abilities.",
+                                    "missing_abilities": ping_result["missing_abilities"],
+                                },
+                            )
+                            return
+                    acct = app.db.upsert_operator_profile(user["user_id"], body)
+                    self._send_json(200, {"account": acct, "ping": ping_result})
+                    return
+
+                if path == "/api/operator/bond":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
+                        return
+                    body = self._read_json()
+                    c_addr = str(body.get("cardano_address") or "").strip()
+                    if c_addr and not str(body.get("operator_pkh") or "").strip():
+                        try:
+                            body["operator_pkh"] = derive_pkh_from_address(c_addr)
+                        except Exception:
+                            pass
+                    acct = app.db.upsert_operator_bond(user["user_id"], body)
+                    self._send_json(200, {"account": acct})
+                    return
+
+                if path == "/api/operator/bond/cooldown":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
+                        return
+                    acct = app.db.request_operator_cooldown(user["user_id"])
+                    self._send_json(200, {"account": acct})
+                    return
+
+                m_hw = re.match(r"^/api/printers/([^/]+)/hardware$", path)
+                if m_hw:
+                    if not self._require_operator(target_machine_id=m_hw.group(1)):
+                        return
+                    body = self._read_json()
+                    drv = str(body.get("printer_driver") or "manual").strip().lower()
+                    ep = str(body.get("printer_endpoint") or "").strip()
+                    if ep and drv not in ("sim", "manual"):
+                        validate_outbound_url(ep, allow_private_lan=True, allow_bare_ip=(drv in ("bambu", "anycubic_lan")))
+                    printer = app.db.update_printer_hardware(m_hw.group(1), body)
+                    self._send_json(200, {"printer": printer})
+                    return
+
+                m_del_p = re.match(r"^/api/printers/([^/]+)/delete$", path)
+                if m_del_p:
+                    if not self._require_operator(target_machine_id=m_del_p.group(1)):
+                        return
+                    app.db.delete_printer(m_del_p.group(1))
+                    self._send_json(200, {"deleted": m_del_p.group(1)})
                     return
 
                 if path == "/api/printers":

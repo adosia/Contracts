@@ -391,6 +391,51 @@ class Ed25519ShippingOracle:
             },
         }
 
+    def sign_test_print_claim(
+        self,
+        operator_pkh_hex: str,
+        claim_nonce: int,
+        reward_lovelace: int,
+        evidence_sha256_hex: str,
+    ) -> Dict[str, Any]:
+        """Sign an Ed25519 Test-Print Bounty Claim voucher matching test_print_pool.ak."""
+        pkh_clean = (operator_pkh_hex or ("0" * 56)).strip().lower()
+        if len(pkh_clean) != 56:
+            pkh_clean = hashlib.blake2b(pkh_clean.encode("utf-8"), digest_size=28).hexdigest()
+        ev_clean = (evidence_sha256_hex or ("0" * 64)).strip().lower()
+        if len(ev_clean) != 64:
+            ev_clean = hashlib.sha256(ev_clean.encode("utf-8")).hexdigest()
+        msg = (
+            b"TEST_PRINT_CLAIM|"
+            + bytes.fromhex(pkh_clean)
+            + b"|"
+            + int(claim_nonce).to_bytes(8, "big")
+            + b"|"
+            + int(reward_lovelace).to_bytes(8, "big")
+            + b"|"
+            + bytes.fromhex(ev_clean)
+        )
+        sig = self._sk.sign(msg)
+        return {
+            "kind": "ClaimTestPrintBounty",
+            "oracle_vkey": self.vkey_hex,
+            "operator_pkh": pkh_clean,
+            "claim_nonce": claim_nonce,
+            "reward_lovelace": reward_lovelace,
+            "evidence_hash": ev_clean,
+            "message_hex": msg.hex(),
+            "signature_hex": sig.hex(),
+            "aiken_redeemer": {
+                "constructor": 1,
+                "fields": [
+                    {"bytes": pkh_clean},
+                    {"int": reward_lovelace},
+                    {"bytes": ev_clean},
+                    {"bytes": sig.hex()},
+                ],
+            },
+        }
+
     @staticmethod
     def verify(vkey_hex: str, message_hex: str, signature_hex: str) -> bool:
         try:

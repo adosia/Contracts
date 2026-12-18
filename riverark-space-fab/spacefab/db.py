@@ -254,6 +254,62 @@ CREATE TABLE IF NOT EXISTS search_misses (
     miss_count INTEGER NOT NULL DEFAULT 1,
     last_seen_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS operator_accounts (
+    user_id TEXT PRIMARY KEY,
+    shop_name TEXT NOT NULL DEFAULT '',
+    region_code TEXT NOT NULL DEFAULT 'US-EAST',
+    postal_code TEXT NOT NULL DEFAULT '',
+    cardano_address TEXT NOT NULL DEFAULT '',
+    operator_pkh TEXT NOT NULL DEFAULT '',
+    stake_key_hash TEXT NOT NULL DEFAULT '',
+    cip68_asset_id TEXT NOT NULL DEFAULT '',
+    bond_lovelace INTEGER NOT NULL DEFAULT 0,
+    bond_status TEXT NOT NULL DEFAULT 'Unbonded',
+    bond_tx_hash TEXT NOT NULL DEFAULT '',
+    cooldown_unlock_at INTEGER,
+    royalty_wallet_address TEXT NOT NULL DEFAULT '',
+    royalty_wallet_ada REAL NOT NULL DEFAULT 0.0,
+    stripe_account_id TEXT NOT NULL DEFAULT '',
+    accepts_card INTEGER NOT NULL DEFAULT 1,
+    riverark_api_key TEXT NOT NULL DEFAULT '',
+    riverark_base_url TEXT NOT NULL DEFAULT 'https://ark.riverark.io',
+    price_multiplier REAL NOT NULL DEFAULT 1.0,
+    turnaround_hours INTEGER NOT NULL DEFAULT 48,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS bounty_pool_ledger (
+    entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_type TEXT NOT NULL,
+    amount_lovelace INTEGER NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    cardano_address TEXT NOT NULL DEFAULT '',
+    tx_hash TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS test_print_claims (
+    claim_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    design_key TEXT NOT NULL,
+    material_used TEXT NOT NULL DEFAULT 'PETG',
+    print_score INTEGER NOT NULL DEFAULT 5,
+    fit_score INTEGER NOT NULL DEFAULT 5,
+    notes TEXT NOT NULL DEFAULT '',
+    evidence_url TEXT NOT NULL DEFAULT '',
+    evidence_sha256 TEXT NOT NULL DEFAULT '',
+    reward_lovelace INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'claimable',
+    claim_destination TEXT NOT NULL DEFAULT '',
+    claim_address TEXT NOT NULL DEFAULT '',
+    oracle_signature_hex TEXT NOT NULL DEFAULT '',
+    claim_tx_hash TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    claimed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_test_print_claims_user ON test_print_claims(user_id);
 """
 
 
@@ -351,6 +407,11 @@ class SpaceFabDB:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def _seed_demo_printers(self) -> None:
+        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+        if cur_env in ("staging", "production"):
+            return
+        if (os.environ.get("ADOSIA_SEED_DEMO") or "").strip().lower() in ("0", "false", "no"):
+            return
         with self._lock, self._connect() as conn:
             count = conn.execute("SELECT COUNT(*) FROM printers").fetchone()[0]
             if count > 0:
@@ -550,37 +611,97 @@ class SpaceFabDB:
             return enriched
 
     def upsert_printer(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        import re as _re
+
+        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+        owner_user_id = str(data.get("owner_user_id") or "").strip()
+        acct = None
+        if owner_user_id:
+            with self._lock, self._connect() as conn:
+                r_acct = conn.execute(
+                    "SELECT * FROM operator_accounts WHERE user_id = ?", (owner_user_id,)
+                ).fetchone()
+                if r_acct:
+                    acct = dict(r_acct)
+
+        printer_model = str(data.get("printer_model") or "Bambu Lab X1C").strip()
         machine_id = str(data.get("machine_id") or "").strip().upper()
         if not machine_id:
-            raise ValueError("machine_id is required.")
-        bond_ada = float(data.get("bond_ada", 0))
-        if bond_ada < MIN_BOND_ADA:
+            if owner_user_id:
+                slug = _re.sub(r"[^A-Z0-9]+", "-", printer_model.upper()).strip("-")[:14] or "PRINTER"
+                uid_tag = _re.sub(r"[^A-Z0-9]", "", owner_user_id.upper())[-5:] or "OP"
+                with self._lock, self._connect() as conn:
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) FROM printers WHERE owner_user_id = ?", (owner_user_id,)
+                    ).fetchone()[0]
+                machine_id = f"{slug}-{uid_tag}-{cnt + 1:02d}"
+            else:
+                raise ValueError("machine_id is required.")
+
+        raw_bond = data.get("bond_ada")
+        if raw_bond is not None and str(raw_bond).strip() != "":
+            bond_ada = float(raw_bond)
+        elif acct is not None:
+            bond_ada = float(acct.get("bond_lovelace") or 0) / LOVELACE_PER_ADA
+        else:
+            bond_ada = 0.0
+
+        if not owner_user_id and bond_ada < MIN_BOND_ADA:
             raise ValueError(f"Initial ADA bond must be at least {int(MIN_BOND_ADA)} ADA.")
 
         now = int(time.time())
-        bond_lovelace = int(round(bond_ada * LOVELACE_PER_ADA))
-        display_name = str(data.get("display_name") or machine_id).strip()
-        region_code = str(data.get("region_code") or "US-EAST").strip().upper()
-        operator_pkh = str(data.get("operator_pkh") or ("0" * 56)).strip()
-        stake_key_hash = str(data.get("stake_key_hash") or ("f" * 56)).strip()
-        riverark_api_key = str(data.get("riverark_api_key") or "").strip()
-        riverark_base_url = str(
-            data.get("riverark_base_url") or "https://ark.riverark.io"
+        bond_lovelace = int(round(max(0.0, bond_ada) * LOVELACE_PER_ADA))
+        printer_status = "Active" if bond_ada >= MIN_BOND_ADA else "AwaitingBond"
+        if acct and acct.get("bond_status") == "Cooldown":
+            printer_status = "Cooldown"
+
+        display_name = str(data.get("display_name") or "").strip()
+        if not display_name:
+            shop_prefix = (acct.get("shop_name") or "").strip() if acct else ""
+            display_name = f"{shop_prefix} - {printer_model}" if shop_prefix else printer_model
+        region_code = str(
+            data.get("region_code") or (acct.get("region_code") if acct else "") or "US-EAST"
+        ).strip().upper()
+        operator_pkh = str(
+            data.get("operator_pkh") or (acct.get("operator_pkh") if acct else "") or ("0" * 56)
         ).strip()
-        printer_driver = str(data.get("printer_driver") or "sim").strip().lower()
-        printer_model = str(data.get("printer_model") or "Bambu Lab X1C").strip()
+        stake_key_hash = str(
+            data.get("stake_key_hash") or (acct.get("stake_key_hash") if acct else "") or ("f" * 56)
+        ).strip()
+        riverark_api_key = str(
+            data.get("riverark_api_key") or (acct.get("riverark_api_key") if acct else "") or ""
+        ).strip()
+        riverark_base_url = str(
+            data.get("riverark_base_url") or (acct.get("riverark_base_url") if acct else "") or "https://ark.riverark.io"
+        ).strip()
+        printer_driver = str(data.get("printer_driver") or "manual").strip().lower()
         printer_endpoint = str(data.get("printer_endpoint") or "").strip()
         printer_api_key = str(data.get("printer_api_key") or "").strip()
         bambu_serial = str(data.get("bambu_serial") or "").strip()
         bambu_access_code = str(data.get("bambu_access_code") or "").strip()
-        stripe_account_id = str(data.get("stripe_account_id") or "").strip()
-        accepts_card = 1 if data.get("accepts_card", True) else 0
-        royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
-        royalty_wallet_ada = float(data.get("royalty_wallet_ada", 125.0))
-        owner_user_id = str(data.get("owner_user_id") or "").strip()
-        price_multiplier = clamp_price_multiplier(data.get("price_multiplier", 1.0))
-        turnaround_hours = clamp_turnaround_hours(data.get("turnaround_hours", 48))
-        postal_code = str(data.get("postal_code") or "").strip().upper()[:16]
+        stripe_account_id = str(
+            data.get("stripe_account_id") or (acct.get("stripe_account_id") if acct else "") or ""
+        ).strip()
+        accepts_card = 1 if data.get("accepts_card", acct.get("accepts_card", 1) if acct else True) else 0
+        royalty_wallet_address = str(
+            data.get("royalty_wallet_address") or (acct.get("royalty_wallet_address") if acct else "") or ""
+        ).strip()
+        default_royalty = 0.0 if cur_env in ("staging", "production") else 125.0
+        if data.get("royalty_wallet_ada") is not None:
+            royalty_wallet_ada = float(data.get("royalty_wallet_ada"))
+        elif acct is not None:
+            royalty_wallet_ada = float(acct.get("royalty_wallet_ada") or 0.0)
+        else:
+            royalty_wallet_ada = default_royalty
+        price_multiplier = clamp_price_multiplier(
+            data.get("price_multiplier") if data.get("price_multiplier") is not None else (acct.get("price_multiplier", 1.0) if acct else 1.0)
+        )
+        turnaround_hours = clamp_turnaround_hours(
+            data.get("turnaround_hours") if data.get("turnaround_hours") is not None else (acct.get("turnaround_hours", 48) if acct else 48)
+        )
+        postal_code = str(
+            data.get("postal_code") or (acct.get("postal_code") if acct else "") or ""
+        ).strip().upper()[:16]
         raw_mats = data.get("supported_materials")
         if raw_mats is not None:
             supported_mats = normalize_supported_materials(raw_mats, allow_default=False)
@@ -597,7 +718,7 @@ class SpaceFabDB:
                     """
                     UPDATE printers
                     SET display_name = ?, region_code = ?, operator_pkh = ?,
-                        stake_key_hash = ?, bond_lovelace = ?, status = 'Active',
+                        stake_key_hash = ?, bond_lovelace = ?, status = ?,
                         riverark_api_key = CASE WHEN ? != '' THEN ? ELSE riverark_api_key END,
                         riverark_base_url = ?, printer_driver = ?, printer_model = ?,
                         printer_endpoint = ?,
@@ -620,6 +741,7 @@ class SpaceFabDB:
                         operator_pkh,
                         stake_key_hash,
                         bond_lovelace,
+                        printer_status,
                         riverark_api_key,
                         riverark_api_key,
                         riverark_base_url,
@@ -651,14 +773,14 @@ class SpaceFabDB:
                     """
                     INSERT INTO printers (
                         machine_id, display_name, region_code, operator_pkh,
-                        stake_key_hash, cip68_asset_id, bond_lovelace,
+                        stake_key_hash, cip68_asset_id, bond_lovelace, status,
                         riverark_api_key, riverark_base_url, printer_driver,
                         printer_model, printer_endpoint, printer_api_key,
                         bambu_serial, bambu_access_code, stripe_account_id,
                         accepts_card, royalty_wallet_address, royalty_wallet_ada,
                         supported_materials_json, owner_user_id,
                         price_multiplier, turnaround_hours, postal_code, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -668,6 +790,7 @@ class SpaceFabDB:
                         stake_key_hash,
                         f"000643b0{machine_id.encode().hex()[:48]}",
                         bond_lovelace,
+                        printer_status,
                         riverark_api_key,
                         riverark_base_url,
                         printer_driver,
@@ -2251,3 +2374,665 @@ class SpaceFabDB:
                 (lim,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Operator Account (Single Account-Level ADA Bond + Shop Payouts)
+    # ------------------------------------------------------------------
+
+    def _sync_account_to_printers(self, conn: sqlite3.Connection, user_id: str) -> None:
+        """Propagate account-level bond, payouts, and shop settings to all printers owned by user_id."""
+        r = conn.execute("SELECT * FROM operator_accounts WHERE user_id = ?", (user_id,)).fetchone()
+        if not r:
+            return
+        acct = dict(r)
+        bond_lovelace = int(acct.get("bond_lovelace") or 0)
+        bond_ada = bond_lovelace / LOVELACE_PER_ADA
+        status = "Active" if bond_ada >= MIN_BOND_ADA else "AwaitingBond"
+        if acct.get("bond_status") == "Cooldown":
+            status = "Cooldown"
+        conn.execute(
+            """
+            UPDATE printers
+            SET bond_lovelace = ?,
+                status = ?,
+                cooldown_unlock_at = ?,
+                operator_pkh = CASE WHEN ? != '' THEN ? ELSE operator_pkh END,
+                stake_key_hash = CASE WHEN ? != '' THEN ? ELSE stake_key_hash END,
+                region_code = CASE WHEN ? != '' THEN ? ELSE region_code END,
+                postal_code = CASE WHEN ? != '' THEN ? ELSE postal_code END,
+                stripe_account_id = ?,
+                accepts_card = ?,
+                riverark_api_key = CASE WHEN ? != '' THEN ? ELSE riverark_api_key END,
+                royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END,
+                royalty_wallet_ada = ?,
+                price_multiplier = ?,
+                turnaround_hours = ?
+            WHERE owner_user_id = ?
+            """,
+            (
+                bond_lovelace,
+                status,
+                acct.get("cooldown_unlock_at"),
+                acct.get("operator_pkh") or "",
+                acct.get("operator_pkh") or "",
+                acct.get("stake_key_hash") or "",
+                acct.get("stake_key_hash") or "",
+                acct.get("region_code") or "",
+                acct.get("region_code") or "",
+                acct.get("postal_code") or "",
+                acct.get("postal_code") or "",
+                acct.get("stripe_account_id") or "",
+                int(acct.get("accepts_card") if acct.get("accepts_card") is not None else 1),
+                acct.get("riverark_api_key") or "",
+                acct.get("riverark_api_key") or "",
+                acct.get("royalty_wallet_address") or "",
+                acct.get("royalty_wallet_address") or "",
+                float(acct.get("royalty_wallet_ada") or 0.0),
+                clamp_price_multiplier(acct.get("price_multiplier", 1.0)),
+                clamp_turnaround_hours(acct.get("turnaround_hours", 48)),
+                user_id,
+            ),
+        )
+
+    def get_operator_account(self, user_id: str) -> Dict[str, Any]:
+        """Return the signed-in operator's single account bond, shop payouts, fleet, and setup status."""
+        uid = str(user_id or "").strip()
+        with self._lock, self._connect() as conn:
+            u_row = conn.execute("SELECT * FROM users WHERE user_id = ?", (uid,)).fetchone()
+            u = dict(u_row) if u_row else {}
+            r = conn.execute("SELECT * FROM operator_accounts WHERE user_id = ?", (uid,)).fetchone()
+            p_rows = conn.execute(
+                "SELECT * FROM printers WHERE owner_user_id = ? ORDER BY created_at ASC", (uid,)
+            ).fetchall()
+
+            # Compute total active exposure across ALL printers owned by this operator (one shared bond!)
+            total_exposure_usd = 0.0
+            total_royalty_pending = 0.0
+            total_completed = 0
+            total_missed = 0
+            printers: List[Dict[str, Any]] = []
+            for pr in p_rows:
+                usd, hrs, roy_ada = self._active_queue_stats(conn, pr["machine_id"])
+                total_exposure_usd += usd
+                total_royalty_pending += roy_ada
+                total_completed += int(pr["jobs_completed"] or 0)
+                total_missed += int(pr["jobs_missed"] or 0)
+                printers.append(self._enrich_printer(pr, usd, hrs, roy_ada))
+
+            if r:
+                acct = dict(r)
+            else:
+                # Backfill cleanly from existing owned printers if any, otherwise pure zero (NO dummy data!)
+                max_bond_ll = max([int(pr["bond_lovelace"] or 0) for pr in p_rows], default=0)
+                first_p = dict(p_rows[0]) if p_rows else {}
+                acct = {
+                    "user_id": uid,
+                    "shop_name": str(u.get("display_name") or "").strip(),
+                    "region_code": str(first_p.get("region_code") or "US-EAST"),
+                    "postal_code": str(first_p.get("postal_code") or ""),
+                    "cardano_address": str(u.get("cardano_address") or ""),
+                    "operator_pkh": str(u.get("operator_pkh") or first_p.get("operator_pkh") or ""),
+                    "stake_key_hash": str(first_p.get("stake_key_hash") or ""),
+                    "cip68_asset_id": str(first_p.get("cip68_asset_id") or ""),
+                    "bond_lovelace": max_bond_ll,
+                    "bond_status": "Active" if (max_bond_ll / LOVELACE_PER_ADA) >= MIN_BOND_ADA else "Unbonded",
+                    "bond_tx_hash": "",
+                    "cooldown_unlock_at": first_p.get("cooldown_unlock_at"),
+                    "royalty_wallet_address": str(first_p.get("royalty_wallet_address") or ""),
+                    "royalty_wallet_ada": float(first_p.get("royalty_wallet_ada") or 0.0),
+                    "stripe_account_id": str(first_p.get("stripe_account_id") or ""),
+                    "accepts_card": int(first_p.get("accepts_card") if first_p else 1),
+                    "riverark_api_key": str(first_p.get("riverark_api_key") or ""),
+                    "riverark_base_url": str(first_p.get("riverark_base_url") or "https://ark.riverark.io"),
+                    "price_multiplier": float(first_p.get("price_multiplier") or 1.0),
+                    "turnaround_hours": int(first_p.get("turnaround_hours") or 48),
+                    "updated_at": 0,
+                }
+
+        bond_ll = int(acct.get("bond_lovelace") or 0)
+        bond_ada = round(bond_ll / LOVELACE_PER_ADA, 2)
+        if bond_ada >= MIN_BOND_ADA:
+            cap_info = compute_order_cap_usd(bond_ll, total_completed, total_missed, self.ada_usd)
+            order_cap_usd = round(float(cap_info.get("max_active_usd") or 0.0), 2)
+        else:
+            order_cap_usd = 0.0
+        avail_cap_usd = round(max(0.0, order_cap_usd - total_exposure_usd), 2)
+        royalty_ada = round(float(acct.get("royalty_wallet_ada") or 0.0), 2)
+        avail_royalty_ada = round(max(0.0, royalty_ada - total_royalty_pending), 2)
+        pm = clamp_price_multiplier(acct.get("price_multiplier", 1.0))
+        ta = clamp_turnaround_hours(acct.get("turnaround_hours", 48))
+
+        shop_done = bool(str(acct.get("shop_name") or "").strip() and str(acct.get("region_code") or "").strip() and str(acct.get("postal_code") or "").strip())
+        bond_done = bool(bond_ada >= MIN_BOND_ADA and acct.get("bond_status") != "Cooldown")
+        printers_done = len(printers) > 0
+        ready = shop_done and bond_done and printers_done
+
+        return {
+            "user_id": uid,
+            "shop_name": str(acct.get("shop_name") or ""),
+            "region_code": str(acct.get("region_code") or "US-EAST"),
+            "postal_code": str(acct.get("postal_code") or ""),
+            "badge_icon_url": str(u.get("badge_icon_url") or ""),
+            "cardano_address": str(acct.get("cardano_address") or u.get("cardano_address") or ""),
+            "operator_pkh": str(acct.get("operator_pkh") or u.get("operator_pkh") or ""),
+            "bond_lovelace": bond_ll,
+            "bond_ada": bond_ada,
+            "min_bond_ada": int(MIN_BOND_ADA),
+            "bond_status": "Active" if bond_done else (str(acct.get("bond_status") or "Unbonded") if acct.get("bond_status") == "Cooldown" else "Unbonded"),
+            "bond_tx_hash": str(acct.get("bond_tx_hash") or ""),
+            "cooldown_unlock_at": acct.get("cooldown_unlock_at"),
+            "order_cap_usd": order_cap_usd,
+            "active_exposure_usd": round(total_exposure_usd, 2),
+            "available_cap_usd": avail_cap_usd,
+            "royalty_wallet_address": str(acct.get("royalty_wallet_address") or ""),
+            "royalty_wallet_ada": royalty_ada,
+            "available_royalty_ada": avail_royalty_ada,
+            "stripe_account_id": str(acct.get("stripe_account_id") or ""),
+            "has_stripe": bool(str(acct.get("stripe_account_id") or "").strip()),
+            "accepts_card": bool(acct.get("accepts_card", 1)),
+            "has_riverark": bool(str(acct.get("riverark_api_key") or "").strip()),
+            "price_multiplier": pm,
+            "turnaround_hours": ta,
+            "slash_multiplier": compute_slash_multiplier(pm, ta),
+            "jobs_completed": total_completed,
+            "jobs_missed": total_missed,
+            "printers_count": len(printers),
+            "active_printers_count": sum(1 for p in printers if p.get("status") == "Active"),
+            "printers": printers,
+            "moonpay_topup_url": moonpay_ada_topup_url(str(acct.get("cardano_address") or "")),
+            "setup_steps": {
+                "shop_done": shop_done,
+                "bond_done": bond_done,
+                "printers_done": printers_done,
+                "ready": ready,
+            },
+        }
+
+    def upsert_operator_profile(self, user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Save Step 1 shop profile, shipping origin, bid settings, and payout keys once per account."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise ValueError("Operator user_id is required.")
+        shop_name = str(data.get("shop_name") or "").strip()[:80]
+        if not shop_name:
+            raise ValueError("Shop / studio name is required.")
+        region_code = str(data.get("region_code") or "US-EAST").strip().upper()[:24]
+        postal_code = str(data.get("postal_code") or "").strip().upper()[:16]
+        if not postal_code:
+            raise ValueError("Postal / ZIP code is required for shipping distance estimates.")
+        price_multiplier = clamp_price_multiplier(data.get("price_multiplier", 1.0))
+        turnaround_hours = clamp_turnaround_hours(data.get("turnaround_hours", 48))
+        stripe_account_id = str(data.get("stripe_account_id") or "").strip()[:64]
+        accepts_card = 1 if data.get("accepts_card", True) else 0
+        riverark_api_key = str(data.get("riverark_api_key") or "").strip()[:128]
+        now = int(time.time())
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM operator_accounts WHERE user_id = ?", (uid,)
+            ).fetchone()
+            if existing:
+                keep_ra = riverark_api_key if riverark_api_key else str(existing["riverark_api_key"] or "")
+                if data.get("clear_riverark_key"):
+                    keep_ra = ""
+                conn.execute(
+                    """
+                    UPDATE operator_accounts
+                    SET shop_name = ?, region_code = ?, postal_code = ?,
+                        price_multiplier = ?, turnaround_hours = ?,
+                        stripe_account_id = ?, accepts_card = ?,
+                        riverark_api_key = ?, updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (
+                        shop_name,
+                        region_code,
+                        postal_code,
+                        price_multiplier,
+                        turnaround_hours,
+                        stripe_account_id,
+                        accepts_card,
+                        keep_ra,
+                        now,
+                        uid,
+                    ),
+                )
+            else:
+                u_row = conn.execute(
+                    "SELECT cardano_address, operator_pkh FROM users WHERE user_id = ?", (uid,)
+                ).fetchone()
+                c_addr = str(u_row["cardano_address"] or "") if u_row else ""
+                op_pkh = str(u_row["operator_pkh"] or "") if u_row else ""
+                conn.execute(
+                    """
+                    INSERT INTO operator_accounts (
+                        user_id, shop_name, region_code, postal_code,
+                        cardano_address, operator_pkh,
+                        stripe_account_id, accepts_card, riverark_api_key,
+                        price_multiplier, turnaround_hours, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        uid,
+                        shop_name,
+                        region_code,
+                        postal_code,
+                        c_addr,
+                        op_pkh,
+                        stripe_account_id,
+                        accepts_card,
+                        riverark_api_key,
+                        price_multiplier,
+                        turnaround_hours,
+                        now,
+                    ),
+                )
+            self._sync_account_to_printers(conn, uid)
+        return self.get_operator_account(uid)
+
+    def upsert_operator_bond(self, user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Lock or top up the single account-level ADA bond & optional Wallet B royalty gas."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise ValueError("Operator user_id is required.")
+        now = int(time.time())
+        cardano_address = str(data.get("cardano_address") or "").strip()
+        operator_pkh = str(data.get("operator_pkh") or "").strip()
+        royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
+        bond_tx_hash = str(data.get("bond_tx_hash") or "").strip()
+        topup_ada = float(data.get("topup_ada") or 0.0)
+        set_bond_ada = data.get("bond_ada")
+        royalty_topup_ada = float(data.get("royalty_topup_ada") or 0.0)
+        set_royalty_ada = data.get("royalty_wallet_ada")
+
+        if topup_ada < 0 or royalty_topup_ada < 0:
+            raise ValueError("Top-up amounts cannot be negative.")
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM operator_accounts WHERE user_id = ?", (uid,)
+            ).fetchone()
+            u_row = conn.execute(
+                "SELECT display_name, cardano_address, operator_pkh FROM users WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+            cur_bond_ll = int(existing["bond_lovelace"]) if existing else 0
+            cur_royalty = float(existing["royalty_wallet_ada"]) if existing else 0.0
+            cur_addr = str(existing["cardano_address"] or "") if existing else (str(u_row["cardano_address"] or "") if u_row else "")
+            cur_pkh = str(existing["operator_pkh"] or "") if existing else (str(u_row["operator_pkh"] or "") if u_row else "")
+            cur_r_addr = str(existing["royalty_wallet_address"] or "") if existing else ""
+            cur_tx = str(existing["bond_tx_hash"] or "") if existing else ""
+
+            new_addr = cardano_address or cur_addr
+            new_pkh = operator_pkh or cur_pkh
+            new_r_addr = royalty_wallet_address or cur_r_addr or new_addr
+            new_tx = bond_tx_hash or cur_tx
+
+            if set_bond_ada is not None and str(set_bond_ada).strip() != "":
+                target_ada = float(set_bond_ada)
+                if target_ada < MIN_BOND_ADA:
+                    raise ValueError(f"Account ADA bond must be at least {int(MIN_BOND_ADA)} ADA.")
+                new_bond_ll = int(round(target_ada * LOVELACE_PER_ADA))
+            elif topup_ada > 0:
+                new_bond_ll = cur_bond_ll + int(round(topup_ada * LOVELACE_PER_ADA))
+            else:
+                new_bond_ll = cur_bond_ll
+
+            if set_royalty_ada is not None and str(set_royalty_ada).strip() != "":
+                new_royalty = max(0.0, float(set_royalty_ada))
+            else:
+                new_royalty = max(0.0, cur_royalty + royalty_topup_ada)
+
+            new_status = "Active" if (new_bond_ll / LOVELACE_PER_ADA) >= MIN_BOND_ADA else "Unbonded"
+
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE operator_accounts
+                    SET cardano_address = ?, operator_pkh = ?, bond_lovelace = ?,
+                        bond_status = ?, bond_tx_hash = ?, cooldown_unlock_at = NULL,
+                        royalty_wallet_address = ?, royalty_wallet_ada = ?, updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (
+                        new_addr,
+                        new_pkh,
+                        new_bond_ll,
+                        new_status,
+                        new_tx,
+                        new_r_addr,
+                        round(new_royalty, 2),
+                        now,
+                        uid,
+                    ),
+                )
+            else:
+                shop_nm = str(u_row["display_name"] or "").strip() if u_row else ""
+                conn.execute(
+                    """
+                    INSERT INTO operator_accounts (
+                        user_id, shop_name, cardano_address, operator_pkh,
+                        bond_lovelace, bond_status, bond_tx_hash,
+                        royalty_wallet_address, royalty_wallet_ada, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        uid,
+                        shop_nm,
+                        new_addr,
+                        new_pkh,
+                        new_bond_ll,
+                        new_status,
+                        new_tx,
+                        new_r_addr,
+                        round(new_royalty, 2),
+                        now,
+                    ),
+                )
+            if new_addr or new_pkh:
+                conn.execute(
+                    "UPDATE users SET cardano_address = CASE WHEN ? != '' THEN ? ELSE cardano_address END, operator_pkh = CASE WHEN ? != '' THEN ? ELSE operator_pkh END WHERE user_id = ?",
+                    (new_addr, new_addr, new_pkh, new_pkh, uid),
+                )
+            self._sync_account_to_printers(conn, uid)
+        return self.get_operator_account(uid)
+
+    def request_operator_cooldown(self, user_id: str) -> Dict[str, Any]:
+        """Begin 7-day cooldown on the operator's single account bond and pause all owned printers."""
+        uid = str(user_id or "").strip()
+        unlock_at = int(time.time()) + COOLDOWN_SECONDS
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE operator_accounts SET bond_status = 'Cooldown', cooldown_unlock_at = ?, updated_at = ? WHERE user_id = ?",
+                (unlock_at, int(time.time()), uid),
+            )
+            self._sync_account_to_printers(conn, uid)
+        return self.get_operator_account(uid)
+
+    def update_printer_hardware(self, machine_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Attach or update optional LAN / REST / MQTT bridge settings on an existing printer."""
+        drv = str(data.get("printer_driver") or "manual").strip().lower()
+        endpoint = str(data.get("printer_endpoint") or "").strip()
+        api_key = str(data.get("printer_api_key") or "").strip()
+        serial = str(data.get("bambu_serial") or "").strip()
+        access_code = str(data.get("bambu_access_code") or "").strip()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT machine_id FROM printers WHERE machine_id = ?", (machine_id,)
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Printer not found: {machine_id}")
+            conn.execute(
+                """
+                UPDATE printers
+                SET printer_driver = ?,
+                    printer_endpoint = ?,
+                    printer_api_key = CASE WHEN ? != '' THEN ? ELSE printer_api_key END,
+                    bambu_serial = ?,
+                    bambu_access_code = CASE WHEN ? != '' THEN ? ELSE bambu_access_code END
+                WHERE machine_id = ?
+                """,
+                (drv, endpoint, api_key, api_key, serial, access_code, access_code, machine_id),
+            )
+        return self.get_printer(machine_id)  # type: ignore[return-value]
+
+    def delete_printer(self, machine_id: str) -> None:
+        """Remove a printer that has no active paid unshipped orders."""
+        with self._lock, self._connect() as conn:
+            usd, _, _ = self._active_queue_stats(conn, machine_id)
+            if usd > 0:
+                raise ValueError("Cannot remove a printer with active unshipped orders.")
+            conn.execute("DELETE FROM printers WHERE machine_id = ?", (machine_id,))
+
+    # ------------------------------------------------------------------
+    # Funded Test-Print Bounty Pool & Claimable ADA Rewards
+    # ------------------------------------------------------------------
+
+    def get_bounty_pool_summary(self, user_id: str = "") -> Dict[str, Any]:
+        """Return real funded ADA pool balance, operator's earned/claimable ADA, and claim history."""
+        with self._lock, self._connect() as conn:
+            deposited_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'deposit'"
+                ).fetchone()[0]
+                or 0
+            )
+            withdrawn_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'withdraw'"
+                ).fetchone()[0]
+                or 0
+            )
+            allocated_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('claimable', 'claimed')"
+                ).fetchone()[0]
+                or 0
+            )
+            claimed_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status = 'claimed'"
+                ).fetchone()[0]
+                or 0
+            )
+            total_submissions = int(
+                conn.execute("SELECT COUNT(*) FROM test_print_claims").fetchone()[0] or 0
+            )
+            my_claims: List[Dict[str, Any]] = []
+            my_claimable_ll = 0
+            my_claimed_ll = 0
+            if user_id:
+                rows = conn.execute(
+                    "SELECT * FROM test_print_claims WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
+                    (user_id,),
+                ).fetchall()
+                for r in rows:
+                    d = dict(r)
+                    d["reward_ada"] = round(int(d["reward_lovelace"]) / LOVELACE_PER_ADA, 2)
+                    if d["status"] == "claimable":
+                        my_claimable_ll += int(d["reward_lovelace"])
+                    elif d["status"] == "claimed":
+                        my_claimed_ll += int(d["reward_lovelace"])
+                    my_claims.append(d)
+            deposits = [
+                {
+                    "entry_id": r["entry_id"],
+                    "amount_ada": round(int(r["amount_lovelace"]) / LOVELACE_PER_ADA, 2),
+                    "tx_hash": r["tx_hash"],
+                    "notes": r["notes"],
+                    "created_at": r["created_at"],
+                }
+                for r in conn.execute(
+                    "SELECT * FROM bounty_pool_ledger WHERE entry_type = 'deposit' ORDER BY created_at DESC LIMIT 20"
+                ).fetchall()
+            ]
+        available_ll = max(0, deposited_ll - withdrawn_ll - allocated_ll)
+        return {
+            "pool_deposited_ada": round(deposited_ll / LOVELACE_PER_ADA, 2),
+            "pool_available_ada": round(available_ll / LOVELACE_PER_ADA, 2),
+            "pool_claimed_ada": round(claimed_ll / LOVELACE_PER_ADA, 2),
+            "bounty_per_print_ada": 5.0,
+            "total_verified_prints": total_submissions,
+            "my_claimable_ada": round(my_claimable_ll / LOVELACE_PER_ADA, 2),
+            "my_claimed_ada": round(my_claimed_ll / LOVELACE_PER_ADA, 2),
+            "my_claims": my_claims,
+            "recent_deposits": deposits,
+        }
+
+    def deposit_bounty_pool(
+        self,
+        amount_ada: float,
+        user_id: str = "",
+        cardano_address: str = "",
+        tx_hash: str = "",
+        notes: str = "",
+    ) -> Dict[str, Any]:
+        """Record an ADA deposit into the Test-Print Bounty Pool smart contract."""
+        amt = float(amount_ada or 0.0)
+        if amt <= 0:
+            raise ValueError("Deposit amount must be greater than 0 ADA.")
+        ll = int(round(amt * LOVELACE_PER_ADA))
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bounty_pool_ledger (
+                    entry_type, amount_lovelace, user_id, cardano_address, tx_hash, notes, created_at
+                ) VALUES ('deposit', ?, ?, ?, ?, ?, ?)
+                """,
+                (ll, user_id, cardano_address.strip(), tx_hash.strip(), notes.strip()[:200], int(time.time())),
+            )
+        return self.get_bounty_pool_summary(user_id)
+
+    def record_test_print_claim(
+        self,
+        user_id: str,
+        design_key: str,
+        material_used: str,
+        print_score: int,
+        fit_score: int,
+        notes: str,
+        evidence_url: str,
+        evidence_sha256: str,
+        reward_ada: float = 5.0,
+    ) -> Dict[str, Any]:
+        """Record a photo-evidenced test print and allocate ADA from the funded pool if available."""
+        import secrets as _sec
+
+        uid = str(user_id or "").strip()
+        dk = str(design_key or "").strip()
+        if not uid or not dk:
+            raise ValueError("user_id and design_key are required.")
+        if not evidence_sha256:
+            raise ValueError("Photo evidence of your test print is required to earn ADA.")
+        now = int(time.time())
+        claim_id = f"CLM-{_sec.token_hex(4).upper()}"
+        req_ll = int(round(max(0.0, float(reward_ada)) * LOVELACE_PER_ADA))
+
+        with self._lock, self._connect() as conn:
+            dup = conn.execute(
+                "SELECT claim_id FROM test_print_claims WHERE user_id = ? AND design_key = ?",
+                (uid, dk),
+            ).fetchone()
+            if dup:
+                raise ValueError("You have already submitted test-print evidence for this design.")
+            deposited_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'deposit'"
+                ).fetchone()[0]
+                or 0
+            )
+            withdrawn_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'withdraw'"
+                ).fetchone()[0]
+                or 0
+            )
+            allocated_ll = int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('claimable', 'claimed')"
+                ).fetchone()[0]
+                or 0
+            )
+            avail_ll = max(0, deposited_ll - withdrawn_ll - allocated_ll)
+            if avail_ll >= req_ll and req_ll > 0:
+                granted_ll = req_ll
+                st = "claimable"
+            elif avail_ll > 0:
+                granted_ll = avail_ll
+                st = "claimable"
+            else:
+                granted_ll = 0
+                st = "verified_unfunded"
+
+            conn.execute(
+                """
+                INSERT INTO test_print_claims (
+                    claim_id, user_id, design_key, material_used, print_score, fit_score,
+                    notes, evidence_url, evidence_sha256, reward_lovelace, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    claim_id,
+                    uid,
+                    dk,
+                    str(material_used or "PETG").upper(),
+                    max(1, min(5, int(print_score))),
+                    max(1, min(5, int(fit_score))),
+                    str(notes or "").strip()[:400],
+                    evidence_url,
+                    evidence_sha256,
+                    granted_ll,
+                    st,
+                    now,
+                ),
+            )
+        return {
+            "claim_id": claim_id,
+            "design_key": dk,
+            "reward_ada": round(granted_ll / LOVELACE_PER_ADA, 2),
+            "status": st,
+            "evidence_url": evidence_url,
+            "evidence_sha256": evidence_sha256,
+            "pool": self.get_bounty_pool_summary(uid),
+        }
+
+    def claim_earned_bounty_ada(
+        self,
+        user_id: str,
+        destination: str,
+        claim_address: str,
+        oracle_signature_hex: str,
+        claim_tx_hash: str = "",
+    ) -> Dict[str, Any]:
+        """Claim all claimable test-print ADA for user_id to wallet, account bond, or royalty gas."""
+        uid = str(user_id or "").strip()
+        dest = str(destination or "wallet").strip().lower()
+        if dest not in ("wallet", "account_bond", "royalty_gas"):
+            dest = "wallet"
+        addr = str(claim_address or "").strip()
+        if dest == "wallet" and not addr:
+            raise ValueError("Connect or enter a Cardano address to claim ADA to your wallet.")
+        now = int(time.time())
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT claim_id, reward_lovelace FROM test_print_claims WHERE user_id = ? AND status = 'claimable'",
+                (uid,),
+            ).fetchall()
+            if not rows:
+                raise ValueError("No claimable ADA rewards available yet.")
+            total_ll = sum(int(r["reward_lovelace"]) for r in rows)
+            claim_ids = [str(r["claim_id"]) for r in rows]
+            txh = claim_tx_hash.strip() or f"voucher_{oracle_signature_hex[:24]}"
+            for cid in claim_ids:
+                conn.execute(
+                    """
+                    UPDATE test_print_claims
+                    SET status = 'claimed',
+                        claim_destination = ?,
+                        claim_address = ?,
+                        oracle_signature_hex = ?,
+                        claim_tx_hash = ?,
+                        claimed_at = ?
+                    WHERE claim_id = ?
+                    """,
+                    (dest, addr, oracle_signature_hex, txh, now, cid),
+                )
+
+        total_ada = round(total_ll / LOVELACE_PER_ADA, 2)
+        if dest == "account_bond":
+            self.upsert_operator_bond(uid, {"topup_ada": total_ada, "cardano_address": addr})
+        elif dest == "royalty_gas":
+            self.upsert_operator_bond(uid, {"royalty_topup_ada": total_ada, "royalty_wallet_address": addr})
+
+        return {
+            "claimed_ada": total_ada,
+            "claimed_lovelace": total_ll,
+            "claim_ids": claim_ids,
+            "destination": dest,
+            "claim_address": addr,
+            "oracle_signature_hex": oracle_signature_hex,
+            "claim_tx_hash": txh,
+            "pool": self.get_bounty_pool_summary(uid),
+            "account": self.get_operator_account(uid),
+        }

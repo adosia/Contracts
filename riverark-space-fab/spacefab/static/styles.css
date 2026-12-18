@@ -4965,6 +4965,153 @@ details.co-adv-drawer {
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22) !important;
 }
 
+/* Account-Level Operator Summary Bar & 3-Step Maker Onboarding Wizard */
+.op-acct-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.op-acct-cell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.op-acct-cell span {
+  font-size: 0.72rem;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+}
+.op-acct-cell strong {
+  font-size: 1.05rem;
+  color: #f8fafc;
+}
+.op-acct-cell small {
+  font-size: 0.75rem;
+  color: var(--text-3);
+}
+
+.op-wizard-nav {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+@media (max-width: 720px) {
+  .op-wizard-nav { grid-template-columns: 1fr; }
+}
+.op-wiz-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.14s ease;
+}
+.op-wiz-step:hover { border-color: rgba(255, 255, 255, 0.22); }
+.op-wiz-step.active {
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(56, 189, 248, 0.08);
+  color: #fff;
+}
+.op-wiz-step.done .wiz-num {
+  background: #10b981;
+  color: #04130d;
+  border-color: #10b981;
+}
+.wiz-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 0.82rem;
+  flex: 0 0 auto;
+}
+.op-wiz-step.active .wiz-num {
+  background: #38bdf8;
+  color: #06131f;
+  border-color: #38bdf8;
+}
+.op-wiz-step strong {
+  display: block;
+  font-size: 0.88rem;
+  color: #f8fafc;
+}
+.op-wiz-step small {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--text-3);
+  margin-top: 1px;
+}
+.op-wiz-card { display: none; }
+.op-wiz-card.active { display: block; }
+
+.op-bond-box {
+  border-radius: 12px;
+  padding: 13px 16px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+.op-bond-ok {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.op-bond-ok strong { color: #6ee7b7; font-size: 0.92rem; }
+.op-bond-ok span { color: var(--text-2); font-size: 0.78rem; }
+.op-bond-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.op-bond-empty strong { color: #fcd34d; font-size: 0.92rem; }
+.op-bond-empty span { color: var(--text-2); font-size: 0.78rem; }
+
+/* Test-Print Bounty Pool & Claim ADA UI */
+.bp-claim-bar {
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr auto;
+  gap: 10px;
+  align-items: end;
+}
+@media (max-width: 780px) {
+  .bp-claim-bar { grid-template-columns: 1fr; }
+}
+.bp-claim-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  margin-bottom: 8px;
+}
+.bp-claim-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
 
 
 
