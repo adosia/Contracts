@@ -159,12 +159,6 @@
   }
 
   function switchTab(tabId) {
-    if (tabId === 'custom-stl') {
-      switchTab('studio');
-      var stlInp = document.getElementById('stlFileInput');
-      if (stlInp) stlInp.click();
-      return;
-    }
     state.activeTab = tabId;
     var isOp = (tabId === 'orders' || tabId === 'fleet');
     var opOpen = isOperatorUnlocked();
@@ -2046,7 +2040,64 @@
     if (fileInput.files && fileInput.files[0]) uploadSTL(fileInput.files[0]);
   });
 
+  // Dedicated Custom STL Upload Page (#tab-custom-stl) Drag & Drop
+  var csDz = document.getElementById('customStlDropzone');
+  var csInp = document.getElementById('customStlFileInput');
+  var csBrowse = document.getElementById('btnCustomStlBrowse');
+  var csBack = document.getElementById('btnCustomStlBackMarket');
+  if (csBrowse && csInp) {
+    csBrowse.addEventListener('click', function (e) {
+      e.stopPropagation();
+      csInp.click();
+    });
+  }
+  if (csBack) {
+    csBack.addEventListener('click', function (e) {
+      e.stopPropagation();
+      switchTab('marketplace');
+    });
+  }
+  if (csDz && csInp) {
+    csDz.addEventListener('click', function () { csInp.click(); });
+    csDz.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); csInp.click(); }
+    });
+    csDz.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      csDz.classList.add('dragover');
+    });
+    csDz.addEventListener('dragleave', function () {
+      csDz.classList.remove('dragover');
+    });
+    csDz.addEventListener('drop', function (e) {
+      e.preventDefault();
+      csDz.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        uploadSTL(e.dataTransfer.files[0]);
+      }
+    });
+    csInp.addEventListener('change', function () {
+      if (csInp.files && csInp.files[0]) {
+        uploadSTL(csInp.files[0]);
+        csInp.value = '';
+      }
+    });
+  }
+
   async function uploadSTL(file) {
+    var csStatus = document.getElementById('customStlStatus');
+    if (file && !String(file.name || '').toLowerCase().endsWith('.stl')) {
+      toast('Please upload a valid .STL 3D model file.', 'err');
+      if (csStatus) {
+        csStatus.className = 'hw-status show err';
+        csStatus.textContent = 'Only .STL files are supported right now.';
+      }
+      return;
+    }
+    if (csStatus) {
+      csStatus.className = 'hw-status show';
+      csStatus.textContent = 'Uploading & analyzing ' + file.name + '...';
+    }
     try {
       var buf = await file.arrayBuffer();
       var res = await api('/api/models/upload?filename=' + encodeURIComponent(file.name), {
@@ -2058,11 +2109,17 @@
       state.selectedItemObj = res.model;
       state.activePartIndex = -1;
       lastRendered3DKey = null;
+      if (csStatus) csStatus.className = 'hw-status';
       toast('Loaded ' + res.model.name + ' (' + res.model.volume_cm3 + ' cm3) - ready for USD checkout!', 'ok');
+      switchTab('studio');
       await loadCatalog();
       switchTab('studio');
     } catch (e) {
       toast('STL upload failed: ' + e.message, 'err');
+      if (csStatus) {
+        csStatus.className = 'hw-status show err';
+        csStatus.textContent = 'Upload failed: ' + e.message;
+      }
     }
   }
 

@@ -5112,6 +5112,92 @@ details.co-adv-drawer {
   flex: 0 0 auto;
 }
 
+/* Dedicated Custom STL Drag & Drop Upload Page */
+.custom-stl-shell {
+  max-width: 920px;
+  margin: 12px auto 32px;
+}
+.custom-stl-head {
+  text-align: center;
+  margin-bottom: 24px;
+}
+.custom-stl-head h1 {
+  margin: 0 0 10px;
+  font-size: clamp(1.6rem, 3vw, 2.2rem);
+  letter-spacing: -0.025em;
+  color: #fff;
+}
+.custom-stl-head p {
+  margin: 0 auto;
+  max-width: 640px;
+  color: var(--text-2);
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+.custom-stl-dropzone {
+  background: radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.08), rgba(15, 19, 28, 0.92) 70%);
+  border: 2px dashed rgba(148, 163, 184, 0.35);
+  border-radius: 22px;
+  padding: 52px 28px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+  box-shadow: var(--shadow-card);
+}
+.custom-stl-dropzone:hover,
+.custom-stl-dropzone.dragover {
+  border-color: #38bdf8;
+  background: radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.16), rgba(15, 19, 28, 0.95) 72%);
+  transform: translateY(-2px);
+}
+.cs-dz-icon {
+  width: 78px;
+  height: 78px;
+  margin: 0 auto 16px;
+  border-radius: 20px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  display: grid;
+  place-items: center;
+}
+.cs-dz-title {
+  font-size: 1.24rem;
+  font-weight: 760;
+  color: #fff;
+  margin-bottom: 6px;
+}
+.cs-dz-sub {
+  font-size: 0.86rem;
+  color: var(--text-3);
+}
+.custom-stl-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin-top: 22px;
+}
+@media (max-width: 760px) {
+  .custom-stl-steps { grid-template-columns: 1fr; }
+}
+.cs-step-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px 18px 20px;
+}
+.cs-step-card h3 {
+  margin: 10px 0 6px;
+  font-size: 0.94rem;
+  color: #f8fafc;
+}
+.cs-step-card p {
+  margin: 0;
+  font-size: 0.81rem;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
 
 
 

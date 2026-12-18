@@ -260,6 +260,54 @@
     </section>
 
     <!-- ================================================================
+         TAB 1B: DEDICATED CUSTOM STL UPLOAD PAGE (DRAG & DROP)
+         ================================================================ -->
+    <section id="tab-custom-stl" class="tab-panel">
+      <div class="custom-stl-shell">
+        <div class="custom-stl-head">
+          <span class="badge blue" style="margin-bottom:10px">INSTANT 3D QUOTE &amp; PRINT</span>
+          <h1>Upload Your Custom 3D Part (.STL)</h1>
+          <p>Drop any watertight <code>.STL</code> file to inspect it in interactive 3D, get an instant material and print-time quote, and have a bonded maker print and ship it to your door.</p>
+        </div>
+
+        <div id="customStlDropzone" class="custom-stl-dropzone" role="button" tabindex="0" aria-label="Drag and drop STL file or click to browse">
+          <input id="customStlFileInput" type="file" accept=".stl" style="display:none" />
+          <div class="cs-dz-icon" aria-hidden="true">
+            <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5"/>
+              <path d="M4 15v2.5A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V15"/>
+            </svg>
+          </div>
+          <div id="customStlDzTitle" class="cs-dz-title">Drag &amp; drop your .STL file here</div>
+          <div id="customStlDzSub" class="cs-dz-sub">Binary or ASCII .STL up to 25 MB &middot; Instant volume, weight &amp; price calculation</div>
+          <div style="margin-top:18px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            <button id="btnCustomStlBrowse" class="btn btn-cta" style="width:auto;padding:11px 24px" type="button">Choose .STL File</button>
+            <button id="btnCustomStlBackMarket" class="btn btn-secondary" style="width:auto;padding:11px 18px" type="button">Browse Ready-to-Print Catalog</button>
+          </div>
+          <div id="customStlStatus" class="hw-status" style="margin-top:14px;max-width:460px;margin-left:auto;margin-right:auto"></div>
+        </div>
+
+        <div class="custom-stl-steps">
+          <div class="cs-step-card">
+            <span class="ver-num blue">1</span>
+            <h3>Drop Your .STL</h3>
+            <p>We verify mesh dimensions, volume, and printability automatically in seconds without leaving your browser.</p>
+          </div>
+          <div class="cs-step-card">
+            <span class="ver-num orange">2</span>
+            <h3>Pick Material &amp; Quality</h3>
+            <p>Choose PLA, PETG, ABS, ASA, or TPU in your preferred color and strength profile with transparent itemized pricing.</p>
+          </div>
+          <div class="cs-step-card">
+            <span class="ver-num green">3</span>
+            <h3>Printed by a Bonded Maker</h3>
+            <p>Pay with Card / Apple Pay or save with Bitcoin / riverArk (Verified Cash App / Strike). Backed by our free replacement guarantee.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
          TAB 2: PRODUCT DETAIL & 3D PRINT STUDIO
          ================================================================ -->
     <section id="tab-studio" class="tab-panel">
