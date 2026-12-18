@@ -28,7 +28,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261218a" />
+  <link rel="stylesheet" href="/styles.css?v=20261218b" />
 </head>
 <body>
   <header class="topbar">
@@ -55,14 +55,18 @@
         </button>
       </nav>
 
-      <nav class="nav-pills operator-nav" id="operatorNav" style="display:none" aria-label="Operator navigation">
-        <button class="tab-btn" data-tab="orders" type="button">
-          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6.5h14M5 3.5h10l2 3v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-9l2-3Z"/><path d="M8 10.5h4"/></svg>
-          Fulfillment &amp; Shipping
+      <nav class="nav-pills operator-nav" id="operatorNav" style="display:none" aria-label="Maker navigation">
+        <button class="tab-btn active" data-tab="orders" data-opsub="queue" type="button">
+          Print Queue
+        </button>
+        <button class="tab-btn" data-tab="orders" data-opsub="pool" type="button">
+          Open Jobs <span id="openPoolCountBadge" class="op-tab-cnt num">0</span>
+        </button>
+        <button class="tab-btn" data-tab="orders" data-opsub="qc" type="button">
+          Test-Print &amp; Earn <span id="claimableBadge" class="op-tab-cnt num">0</span>
         </button>
         <button class="tab-btn" data-tab="fleet" type="button">
-          <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 8h6M7 12h4"/><circle cx="13.5" cy="12" r="1" fill="currentColor"/></svg>
-          Shop Setup &amp; Printers
+          My Shop
         </button>
       </nav>
 
@@ -88,7 +92,7 @@
             <button id="btnMenuMyOrders" class="acct-dd-item" type="button">My Orders</button>
             <button id="btnMenuDesigner" class="acct-dd-item" type="button">Designer Studio</button>
             <button id="btnMenuOperator" class="acct-dd-item" type="button">Operator Portal</button>
-            <button id="btnMenuWallet" class="acct-dd-item" type="button">Link Cardano Wallet (CIP-30)</button>
+            <button id="btnMenuWallet" class="acct-dd-item" type="button">Cardano Wallet</button>
             <div class="acct-dd-sep"></div>
             <button id="btnMenuLogout" class="acct-dd-item danger" type="button">Sign Out</button>
           </div>
@@ -748,28 +752,19 @@
       <div id="opOrdersWorkspace" style="display:none">
       <div class="op-topbar">
         <div>
-          <h2 class="op-title">Fulfillment</h2>
-          <p class="op-sub">Print assigned orders, claim open jobs, and confirm carrier shipments.</p>
+          <h2 id="opSectionTitle" class="op-title">Print Queue</h2>
+          <p id="opSectionSub" class="op-sub">Print assigned orders and confirm carrier shipments.</p>
         </div>
         <div class="op-stat-pills">
           <div class="op-stat-pill"><span>Queue</span><strong id="opKpiActive" class="num accent">0</strong></div>
           <div class="op-stat-pill"><span>Shipped</span><strong id="opKpiShipped" class="num green">0</strong></div>
           <div class="op-stat-pill"><span>Claimable</span><strong id="opKpiClaimable" class="num green">0 ADA</strong></div>
-          <div class="op-stat-pill"><span>Account Bond</span><strong id="opKpiBonded" class="num blue">0 ADA</strong></div>
+          <div class="op-stat-pill"><span>Bond</span><strong id="opKpiBonded" class="num blue">0 ADA</strong></div>
+          <button id="btnRefreshPool" class="btn btn-secondary btn-sm" type="button">Refresh</button>
         </div>
       </div>
 
-      <div id="opReadinessStrip" class="op-readiness-strip"></div>
-      <div id="operatorAuthBanner" class="role-auth-banner"></div>
-
-      <div class="op-subtabs-bar">
-        <div class="seg-group op-subtabs" id="opOrdersSubTabs">
-          <button class="seg-btn active" data-opsub="queue" type="button">My Print Queue</button>
-          <button class="seg-btn" data-opsub="pool" type="button">Open Job Pool <span id="openPoolCountBadge" class="op-tab-cnt num">0</span></button>
-          <button class="seg-btn" data-opsub="qc" type="button">Test-Print &amp; Earn ADA <span id="claimableBadge" class="op-tab-cnt num">0</span></button>
-        </div>
-        <button id="btnRefreshPool" class="btn btn-secondary btn-sm" type="button">Refresh</button>
-      </div>
+      <div id="opReadinessStrip" class="op-setup-nudge" style="display:none"></div>
 
       <!-- Sub-view 1: Active Print Queue & Shipping -->
       <div id="opSub-queue" class="op-subpanel active">
@@ -959,55 +954,41 @@
     </section>
 
     <!-- ================================================================
-         TAB 5 (OPERATOR PORTAL): GUIDED 3-STEP SHOP SETUP, ACCOUNT BOND & PRINTERS
+         TAB 5 (OPERATOR PORTAL): MY SHOP (SINGLE CLEAN SETTINGS PAGE)
          ================================================================ -->
     <section id="tab-fleet" class="tab-panel">
       <div id="opFleetAuthGate" class="portal-auth-gate"></div>
 
-      <div id="opFleetWorkspace" style="display:none">
+      <div id="opFleetWorkspace" class="shop-settings-wrap" style="display:none">
       <div class="op-topbar">
         <div>
-          <h2 class="op-title">Maker Shop Setup</h2>
-          <p class="op-sub">Three quick steps to start printing and earning USD.</p>
+          <h2 class="op-title">My Shop</h2>
+          <p class="op-sub">Shop details, refundable ADA bond, and printers.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="opShopLivePill" class="badge green" style="display:none">SHOP LIVE</span>
+          <button id="btnGoToOrdersAfterSetup" class="btn btn-secondary btn-sm" type="button" style="display:none">Open Print Queue &rarr;</button>
         </div>
         <input id="opIconInput" type="file" accept=".png,.jpg,.jpeg,.webp" style="display:none" />
       </div>
 
-      <!-- Account Summary Banner (shown only once shop setup is live) -->
-      <div id="opAccountSummaryBar" class="op-acct-summary" style="display:none"></div>
-
-      <!-- Clean 3-Step Guided Onboarding Stepper -->
-      <div class="op-wizard-nav" id="opWizardNav">
-        <button type="button" class="op-wiz-step active" data-wizstep="1" id="wizBtn1">
-          <span class="wiz-num">1</span>
-          <span><strong>Your Shop</strong><small>Name &amp; shipping ZIP</small></span>
-        </button>
-        <button type="button" class="op-wiz-step" data-wizstep="2" id="wizBtn2">
-          <span class="wiz-num">2</span>
-          <span><strong>Account Bond</strong><small>One refundable ADA bond</small></span>
-        </button>
-        <button type="button" class="op-wiz-step" data-wizstep="3" id="wizBtn3">
-          <span class="wiz-num">3</span>
-          <span><strong>Add Printers</strong><small>Model &amp; filaments</small></span>
-        </button>
-      </div>
-
-      <!-- STEP 1: YOUR SHOP (3 SIMPLE FIELDS) -->
-      <div id="opWizStep1" class="panel op-wiz-card active">
-        <div class="panel-head">
+      <div class="shop-settings-stack">
+      <!-- 1. SHOP PROFILE -->
+      <div class="panel shop-card">
+        <div class="panel-head" style="margin-bottom:14px">
           <div>
-            <h2>Step 1: Your Print Shop</h2>
-            <p>Where you ship from and how buyers see your shop.</p>
+            <h2>Shop Profile</h2>
           </div>
+          <span id="shopProfileSavedBadge" class="badge green" style="display:none">Saved</span>
         </div>
         <form id="opProfileForm">
           <div class="op-form-grid">
             <div>
-              <label class="f-lbl">Shop / Studio Name</label>
+              <label class="f-lbl">Shop Name</label>
               <input id="opShopName" name="shop_name" type="text" placeholder="e.g. Miami 3D Fab Lab" required />
             </div>
             <div>
-              <label class="f-lbl">Shipping Region</label>
+              <label class="f-lbl">Region</label>
               <select id="opShopRegion" name="region_code">
                 <option value="US-EAST">US East</option>
                 <option value="US-CENTRAL">US Central</option>
@@ -1020,115 +1001,105 @@
               </select>
             </div>
             <div>
-              <label class="f-lbl">Origin Postal / ZIP Code</label>
-              <input id="opShopZip" name="postal_code" type="text" placeholder="e.g. 33101 or 10115" required />
+              <label class="f-lbl">ZIP / Postal Code</label>
+              <input id="opShopZip" name="postal_code" type="text" placeholder="e.g. 33101" required />
             </div>
           </div>
 
-          <details class="pdp-drawer" style="margin-top:14px">
-            <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">Optional: Pricing Rate, Ship-By SLA, Badge &amp; Live Payout Keys</span>
-              <span class="pdp-drawer-val">Defaults: 1.00x rate &middot; 48h SLA &middot; Sandbox payouts</span>
-            </summary>
-            <div class="pdp-drawer-body">
-              <div class="field-grid">
-                <div>
-                  <label class="f-lbl">Pricing Bid Rate</label>
-                  <select id="opShopBid" name="price_multiplier">
-                    <option value="0.85">0.85x (-15% Win More Orders)</option>
-                    <option value="0.95">0.95x (-5% Competitive)</option>
-                    <option value="1.00" selected>1.00x (Standard Rate)</option>
-                    <option value="1.10">1.10x (+10% Margin)</option>
-                    <option value="1.25">1.25x (+25% Premium)</option>
-                  </select>
+          <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <details class="shop-inline-details">
+              <summary>Payouts, pricing &amp; badge (optional)</summary>
+              <div class="shop-inline-details-body">
+                <div class="field-grid">
+                  <div>
+                    <label class="f-lbl">Pricing Bid Rate</label>
+                    <select id="opShopBid" name="price_multiplier">
+                      <option value="0.85">0.85x (-15%)</option>
+                      <option value="0.95">0.95x (-5%)</option>
+                      <option value="1.00" selected>1.00x (Standard)</option>
+                      <option value="1.10">1.10x (+10%)</option>
+                      <option value="1.25">1.25x (+25%)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="f-lbl">Ship-By SLA</label>
+                    <select id="opShopSla" name="turnaround_hours">
+                      <option value="24">24 Hours</option>
+                      <option value="48" selected>48 Hours</option>
+                      <option value="72">72 Hours</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="f-lbl">Stripe Connect Account ID</label>
+                    <input id="opStripeId" name="stripe_account_id" type="text" placeholder="acct_1... (optional)" />
+                  </div>
+                  <div>
+                    <label class="f-lbl">riverArk Merchant API Key</label>
+                    <input id="opRiverArkKey" name="riverark_api_key" type="password" placeholder="16-char key (optional)" />
+                  </div>
                 </div>
-                <div>
-                  <label class="f-lbl">Ship-By Turnaround SLA</label>
-                  <select id="opShopSla" name="turnaround_hours">
-                    <option value="24">24 Hours (Fastest Dispatch)</option>
-                    <option value="48" selected>48 Hours (Standard)</option>
-                    <option value="72">72 Hours (Relaxed)</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="f-lbl">Stripe Connect Account ID (Card / Apple Pay)</label>
-                  <input id="opStripeId" name="stripe_account_id" type="text" placeholder="acct_1... (blank = Sandbox)" />
-                </div>
-                <div>
-                  <label class="f-lbl">riverArk Merchant API Key (Bitcoin / Verified Cash App)</label>
-                  <input id="opRiverArkKey" name="riverark_api_key" type="password" placeholder="16-char key from ark.riverark.io (blank = Sandbox)" />
+                <div style="margin-top:10px">
+                  <button id="btnUploadOpIcon" class="btn btn-secondary btn-sm" type="button">Upload Shop Badge</button>
                 </div>
               </div>
-              <div style="margin-top:10px">
-                <button id="btnUploadOpIcon" class="btn btn-secondary btn-sm" type="button">Upload Shop Corner Badge Icon</button>
-              </div>
-            </div>
-          </details>
-
-          <div style="margin-top:16px;display:flex;justify-content:flex-end">
-            <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 24px">Continue to Step 2 &rarr;</button>
+            </details>
+            <button type="submit" class="btn btn-cta btn-sm" style="width:auto;padding:9px 20px">Save Shop</button>
           </div>
         </form>
       </div>
 
-      <!-- STEP 2: ONE ACCOUNT-LEVEL CARDANO ADA BOND (CLEAN 1-CLICK FLOW) -->
-      <div id="opWizStep2" class="panel op-wiz-card">
-        <div class="panel-head">
+      <!-- 2. ACCOUNT ADA BOND -->
+      <div class="panel shop-card">
+        <div class="panel-head" style="margin-bottom:12px">
           <div>
-            <h2>Step 2: Lock One Account ADA Bond</h2>
-            <p>One refundable ADA bond (min 200 ADA) covers every printer in your shop and unlocks order volume.</p>
+            <h2>Account ADA Bond</h2>
+            <p>One refundable bond (min 200 ADA) covers all your printers.</p>
           </div>
-          <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Switch Wallet</button>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span id="shopBondActiveBadge" class="badge green" style="display:none"></span>
+            <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Wallet</button>
+          </div>
         </div>
 
-        <div id="opBondStatusBox" class="op-bond-box"></div>
+        <div id="opBondStatusBox" class="op-bond-box" style="display:none;margin-bottom:14px"></div>
 
-        <form id="opBondForm" style="margin-top:16px">
-          <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">
-            <div style="min-width:210px">
-              <label class="f-lbl">Bond Amount (ADA)</label>
-              <input id="opBondAda" name="bond_ada" type="number" min="200" step="50" value="200" required />
+        <form id="opBondForm">
+          <div class="bond-action-row">
+            <div class="bond-amt-group">
+              <div class="bond-pills">
+                <button type="button" class="btn btn-secondary btn-sm quick-bond-pill active" data-quick-bond="200">200 ADA</button>
+                <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="500">500 ADA</button>
+                <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="1000">1,000 ADA</button>
+              </div>
+              <input id="opBondAda" name="bond_ada" type="number" min="200" step="50" value="200" aria-label="Bond amount in ADA" required style="width:110px" />
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button type="button" class="btn btn-secondary btn-sm quick-bond-pill active" data-quick-bond="200">200 ADA</button>
-              <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="500">500 ADA</button>
-              <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="1000">1,000 ADA</button>
-            </div>
-            <div style="margin-left:auto">
-              <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:11px 24px" type="button">Lock Bond with Cardano Wallet</button>
-            </div>
+            <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:10px 22px" type="button">Lock Bond with Wallet</button>
           </div>
 
-          <div id="opWalletConnectedLine" style="margin-top:10px;font-size:0.78rem;color:var(--text-3)">
-            Connects Eternl, Lace, Nami, or Vespr automatically when you click Lock Bond.
-          </div>
+          <div id="opWalletConnectedLine" style="display:none;margin-top:10px;font-size:0.78rem;color:var(--text-3)"></div>
           <div id="opWithdrawReceipt" class="hw-status" style="margin-top:10px"></div>
 
-          <!-- Hidden / managed bond controls (only expanded when needed or already bonded) -->
-          <div id="opActiveBondActions" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+          <div id="opActiveBondActions" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Retire Shop (7-Day Cooldown)</button>
-              <button id="btnAcctCancelCooldown" class="btn btn-secondary btn-sm" type="button" style="display:none">Cancel Cooldown &amp; Resume</button>
-              <button id="btnAcctWithdraw" class="btn btn-green btn-sm" type="button" style="display:none">Withdraw Bond to Wallet</button>
-              <button id="btnWithdrawOnChain" class="btn btn-green btn-sm" type="button" style="display:none">Sign Withdraw On-Chain (Wallet)</button>
+              <button id="btnAcctCancelCooldown" class="btn btn-secondary btn-sm" type="button" style="display:none">Cancel Cooldown</button>
+              <button id="btnAcctWithdraw" class="btn btn-green btn-sm" type="button" style="display:none">Withdraw Bond</button>
+              <button id="btnWithdrawOnChain" class="btn btn-green btn-sm" type="button" style="display:none">Sign Withdraw (Wallet)</button>
               <button id="btnAcctWithdrawStaging" class="btn btn-danger btn-sm" type="button" style="display:none">Test Instant Withdraw (Staging)</button>
             </div>
           </div>
 
-          <details class="pdp-drawer" style="margin-top:14px">
-            <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">More: Contract Details, Royalty Gas (Wallet B) &amp; Buy ADA</span>
-              <span class="pdp-drawer-val">Optional</span>
-            </summary>
-            <div class="pdp-drawer-body">
+          <details class="shop-inline-details" style="margin-top:12px">
+            <summary>Advanced (contract, royalty gas, CLI)</summary>
+            <div class="shop-inline-details-body">
               <div id="opContractInfo" class="hw-status" style="margin-bottom:10px"></div>
               <div class="field-grid">
                 <div>
-                  <label class="f-lbl">Cardano Wallet Address</label>
+                  <label class="f-lbl">Cardano Address</label>
                   <input id="opBondAddr" name="cardano_address" type="text" placeholder="Auto-filled by wallet" />
                 </div>
                 <div>
-                  <label class="f-lbl">Wallet B Royalty Gas ADA</label>
+                  <label class="f-lbl">Royalty Gas ADA (Wallet B)</label>
                   <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="5" value="25" />
                 </div>
                 <div class="field-full">
@@ -1140,7 +1111,7 @@
                 <div style="display:flex;gap:8px;flex-wrap:wrap">
                   <button id="btnAcctTopup200" class="btn btn-secondary btn-sm" type="button">+200 ADA Bond</button>
                   <button id="btnAcctTopupGas" class="btn btn-secondary btn-sm" type="button">+25 ADA Gas</button>
-                  <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA (MoonPay)</a>
+                  <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA</a>
                 </div>
                 <button type="submit" class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px">Save Manual / CLI Bond</button>
               </div>
@@ -1149,18 +1120,19 @@
         </form>
       </div>
 
-      <!-- STEP 3: ADD YOUR PRINTERS (10 SECONDS EACH) -->
-      <div id="opWizStep3" class="panel op-wiz-card">
-        <div class="panel-head">
+      <!-- 3. PRINTERS -->
+      <div class="panel shop-card">
+        <div class="panel-head" style="margin-bottom:14px">
           <div>
-            <h2>Step 3: Add Your Printers</h2>
-            <p>Each printer inherits your shop settings and account ADA bond automatically. All printers support 1-click STL ZIP downloads out of the box.</p>
+            <h2>Printers</h2>
+            <p>All printers inherit your shop settings and account bond automatically.</p>
           </div>
+          <span id="shopPrintersCountBadge" class="badge blue" style="display:none"></span>
         </div>
         <form id="printerForm" class="op-add-form">
           <div class="op-form-grid">
             <div>
-              <label class="f-lbl">Printer Model</label>
+              <label class="f-lbl">Model</label>
               <select id="printerModelSelect" name="printer_model">
                 <option value="Bambu Lab X1C">Bambu Lab X1C</option>
                 <option value="Bambu Lab P1S">Bambu Lab P1S</option>
@@ -1174,17 +1146,16 @@
                 <option value="Creality K2 Plus">Creality K2 Plus</option>
                 <option value="Creality K1C">Creality K1C</option>
                 <option value="Voron 2.4">Voron 2.4</option>
-                <option value="Custom FDM Printer">Other / Custom FDM Printer</option>
+                <option value="Custom FDM Printer">Other / Custom FDM</option>
               </select>
             </div>
             <div>
-              <label class="f-lbl">Friendly Nickname (optional)</label>
-              <input name="display_name" type="text" placeholder="e.g. Garage X1C #1 (auto-named if blank)" />
+              <label class="f-lbl">Nickname (optional)</label>
+              <input name="display_name" type="text" placeholder="e.g. X1C #1" />
             </div>
           </div>
 
-          <div style="margin-top:12px">
-            <label class="f-lbl">Filaments Loaded / Supported on This Printer</label>
+          <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div class="mat-checks-row" id="printerRegMaterials">
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PLA" checked /><span>PLA</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PETG" checked /><span>PETG</span></label>
@@ -1192,25 +1163,18 @@
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ASA" /><span>ASA</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="TPU" /><span>TPU</span></label>
             </div>
-          </div>
-
-          <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-            <span style="font-size:0.76rem;color:var(--text-3)">Need direct LAN auto-push (Bambu / Anycubic / PrusaLink / Moonraker / OctoPrint)? You can connect it anytime on the printer card below.</span>
-            <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 22px">+ Add Printer to Shop</button>
+            <button type="submit" class="btn btn-cta btn-sm" style="width:auto;padding:9px 20px">+ Add Printer</button>
           </div>
         </form>
 
-        <div style="margin-top:20px;padding-top:18px;border-top:1px solid var(--border)">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-            <h3 style="margin:0;font-size:0.96rem">Your Shop Printers</h3>
-            <button id="btnGoToOrdersAfterSetup" class="btn btn-green btn-sm" type="button" style="display:none">Go to Fulfillment Queue &rarr;</button>
-          </div>
+        <div id="fleetListWrap" style="margin-top:16px">
           <div id="fleetList" class="fleet-grid"></div>
         </div>
       </div>
+      </div>
 
       <!-- Admin-Only Koios/Kupo Bond Sync & CLI Token (hidden from regular operators) -->
-      <div style="margin-top:18px;text-align:right">
+      <div style="margin-top:16px;text-align:right">
         <button id="btnShowAdminTools" class="btn-link-muted" type="button" style="font-size:0.74rem;display:none">Platform Admin Tools</button>
       </div>
       <details id="adminToolsDrawer" class="pdp-drawer" style="margin-top:8px;display:none">
@@ -1612,7 +1576,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261218a"></script>
-  <script src="/app.js?v=20261218a"></script>
+  <script type="module" src="/cardano-tx.js?v=20261218b"></script>
+  <script src="/app.js?v=20261218b"></script>
 </body>
 </html>

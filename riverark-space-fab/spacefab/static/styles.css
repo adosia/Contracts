@@ -5489,6 +5489,71 @@ details.co-adv-drawer {
   font-size: 0.82rem;
 }
 
+/* Single-Page Clean Maker Shop Settings & Slim Setup Nudge */
+.shop-settings-wrap {
+  max-width: 900px;
+  margin: 0 auto;
+}
+.shop-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.shop-card {
+  padding: 20px 22px;
+}
+.bond-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bond-amt-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bond-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.shop-inline-details {
+  flex: 1 1 280px;
+}
+.shop-inline-details summary {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+.shop-inline-details summary:hover {
+  color: var(--text);
+}
+.shop-inline-details-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.op-setup-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 0.82rem;
+  color: #e2e8f0;
+}
+
+
 
 
 

@@ -158,29 +158,61 @@
     return Boolean(state.authUser);
   }
 
-  function switchTab(tabId) {
+  var activeOpSub = 'queue';
+
+  function setOperatorSubPanel(subId) {
+    activeOpSub = subId || 'queue';
+    document.querySelectorAll('#tab-orders .op-subpanel').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'opSub-' + activeOpSub);
+    });
+    var titleEl = document.getElementById('opSectionTitle');
+    var subEl = document.getElementById('opSectionSub');
+    if (titleEl && subEl) {
+      if (activeOpSub === 'pool') {
+        titleEl.textContent = 'Open Jobs';
+        subEl.textContent = 'Claim open local print jobs sorted by urgency and payout.';
+      } else if (activeOpSub === 'qc') {
+        titleEl.textContent = 'Test-Print & Earn';
+        subEl.textContent = 'Print catalog designs, upload photo evidence, and claim ADA.';
+      } else {
+        titleEl.textContent = 'Print Queue';
+        subEl.textContent = 'Print assigned orders and confirm carrier shipments.';
+      }
+    }
+    if (activeOpSub === 'qc' && typeof loadBountyPool === 'function') loadBountyPool();
+  }
+
+  function switchTab(tabId, opSub) {
     state.activeTab = tabId;
     var isOp = (tabId === 'orders' || tabId === 'fleet');
     var opOpen = isOperatorUnlocked();
     state.mode = isOp ? 'operator' : 'buyer';
+    if (tabId === 'orders' && opSub) activeOpSub = opSub;
 
     document.getElementById('buyerNav').style.display = isOp ? 'none' : 'flex';
     document.getElementById('operatorNav').style.display = (isOp && opOpen) ? 'flex' : 'none';
+    var cartBtn = document.getElementById('btnOpenCart');
+    if (cartBtn) cartBtn.style.display = isOp ? 'none' : 'inline-flex';
     var modeBtn = document.getElementById('btnModeToggle');
     if (modeBtn) {
-      modeBtn.textContent = isOp ? '← Back to Marketplace' : 'For Makers';
+      modeBtn.textContent = isOp ? '← Marketplace' : 'For Makers';
       modeBtn.classList.toggle('is-operator', isOp);
     }
 
     // Keep Marketplace highlighted when viewing a product detail page (#tab-studio)
     var navHighlight = tabId === 'studio' ? 'marketplace' : tabId;
     document.querySelectorAll('.tab-btn').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.tab === navHighlight);
+      if (b.dataset.opsub) {
+        b.classList.toggle('active', navHighlight === 'orders' && b.dataset.opsub === activeOpSub);
+      } else {
+        b.classList.toggle('active', b.dataset.tab === navHighlight);
+      }
     });
     document.querySelectorAll('.tab-panel').forEach(function (p) {
       p.classList.toggle('active', p.id === 'tab-' + tabId);
     });
 
+    if (tabId === 'orders') setOperatorSubPanel(activeOpSub);
     if (typeof renderPortalAuthGates === 'function') renderPortalAuthGates();
 
     if (tabId === 'orders' && opOpen) loadOrdersAndAttestations();
@@ -201,7 +233,7 @@
   }
 
   document.querySelectorAll('.tab-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () { switchTab(btn.dataset.tab); });
+    btn.addEventListener('click', function () { switchTab(btn.dataset.tab, btn.dataset.opsub || ''); });
   });
   document.getElementById('btnModeToggle').addEventListener('click', function () {
     switchTab(state.mode === 'buyer' ? getDefaultOperatorTab() : 'marketplace');
@@ -2512,25 +2544,7 @@
   // Printers, Account-Level ADA Bond & 3-Step Maker Onboarding Wizard
   // ---------------------------------------------------------------------------
 
-  var activeWizStep = 1;
-  var wizAutoPicked = false;
-
-  function setOperatorWizardStep(step) {
-    activeWizStep = step;
-    [1, 2, 3].forEach(function (n) {
-      var btn = document.getElementById('wizBtn' + n);
-      var card = document.getElementById('opWizStep' + n);
-      if (btn) btn.classList.toggle('active', n === step);
-      if (card) card.classList.toggle('active', n === step);
-    });
-  }
-
-  document.querySelectorAll('#opWizardNav .op-wiz-step').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      wizAutoPicked = true;
-      setOperatorWizardStep(parseInt(btn.dataset.wizstep, 10) || 1);
-    });
-  });
+  function setOperatorWizardStep() {}
 
   function syncQuickBondPills(val) {
     var vStr = String(Math.round(Number(val || 0)));
@@ -2605,18 +2619,16 @@
     var savedKey = state.connectedWalletKey || '';
     try { if (!savedKey) savedKey = localStorage.getItem('adosia_wallet_key') || ''; } catch (_) {}
     var addr = acct.cardano_address || (state.authUser && state.authUser.cardano_address) || '';
+    if (!addr) {
+      line.style.display = 'none';
+      line.textContent = '';
+      return;
+    }
     var detected = getDetectedCip30Wallets();
     var match = detected.find(function (w) { return w.id === savedKey; });
-    if (addr) {
-      var wLabel = match ? match.name : (savedKey ? savedKey.toUpperCase() : 'Cardano Wallet');
-      line.innerHTML = '<span style="color:#6ee7b7;font-weight:600">&#10003; Connected: ' + escapeHtml(wLabel) + '</span> <code class="mono" style="color:#94a3b8">' + escapeHtml(addr.slice(0, 16)) + '...' + escapeHtml(addr.slice(-6)) + '</code>';
-    } else if (detected.length === 1) {
-      line.innerHTML = 'Ready with <strong>' + escapeHtml(detected[0].name) + '</strong>. Click Lock Bond to connect and sign in one step.';
-    } else if (detected.length > 1) {
-      line.innerHTML = 'Detected ' + detected.map(function (w) { return '<strong>' + escapeHtml(w.name) + '</strong>'; }).join(', ') + '. Click Lock Bond to choose and sign.';
-    } else {
-      line.textContent = 'Install Eternl, Lace, Vespr, or Nami in your browser to lock your bond in one click.';
-    }
+    var wLabel = match ? match.name : (savedKey ? savedKey.toUpperCase() : 'Wallet');
+    line.style.display = 'block';
+    line.innerHTML = '<span style="color:#6ee7b7;font-weight:600">&#10003; ' + escapeHtml(wLabel) + '</span> <code class="mono" style="color:#94a3b8">' + escapeHtml(addr.slice(0, 14)) + '...' + escapeHtml(addr.slice(-6)) + '</code>';
   }
 
   function renderOperatorAccountUI() {
@@ -2628,43 +2640,36 @@
     }
     if (!acct) return;
 
-    // Stepper checkmarks
     var st = acct.setup_steps || {};
-    var b1 = document.getElementById('wizBtn1');
-    var b2 = document.getElementById('wizBtn2');
-    var b3 = document.getElementById('wizBtn3');
-    if (b1) b1.classList.toggle('done', !!st.shop_done);
-    if (b2) b2.classList.toggle('done', !!st.bond_done);
-    if (b3) b3.classList.toggle('done', !!st.printers_done);
-
-    // Auto-select first incomplete step once on load
-    if (!wizAutoPicked) {
-      wizAutoPicked = true;
-      if (!st.shop_done) setOperatorWizardStep(1);
-      else if (!st.bond_done) setOperatorWizardStep(2);
-      else setOperatorWizardStep(3);
-    }
-
     var isCooldown = acct.bond_status === 'Cooldown' && acct.bond_ada > 0;
     var isActiveBond = acct.bond_ada >= 200 && acct.bond_status === 'Active';
 
-    // Account summary bar (shown only once shop setup is live or in cooldown)
-    var sumBar = document.getElementById('opAccountSummaryBar');
-    if (sumBar) {
-      sumBar.style.display = (st.ready || isCooldown) ? 'grid' : 'none';
-      var statusBadge = st.ready
-        ? '<span class="badge green">SHOP LIVE</span>'
-        : (isCooldown
-          ? '<span class="badge orange">BOND COOLDOWN</span>'
-          : '<span class="badge orange">SETUP INCOMPLETE</span>');
-      sumBar.innerHTML =
-        '<div class="op-acct-cell"><span>Shop</span><strong>' + escapeHtml(acct.shop_name || 'Not Set Yet') + '</strong><small>' + escapeHtml(acct.region_code || 'US-EAST') + (acct.postal_code ? ' (' + escapeHtml(acct.postal_code) + ')' : '') + '</small></div>' +
-        '<div class="op-acct-cell"><span>Account Bond (All Printers)</span><strong class="num blue">' + Number(acct.bond_ada || 0).toLocaleString() + ' ADA</strong><small>Max Active Cap: $' + Number(acct.order_cap_usd || 0).toLocaleString() + '</small></div>' +
-        '<div class="op-acct-cell"><span>Wallet B Royalty Gas</span><strong class="num">' + Number(acct.royalty_wallet_ada || 0).toFixed(1) + ' ADA</strong><small>Pays creator ADA royalties</small></div>' +
-        '<div class="op-acct-cell"><span>Printers</span><strong class="num">' + (acct.printers_count || 0) + '</strong><small>' + statusBadge + '</small></div>';
+    var livePill = document.getElementById('opShopLivePill');
+    if (livePill) livePill.style.display = st.ready ? 'inline-flex' : 'none';
+    var savedBadge = document.getElementById('shopProfileSavedBadge');
+    if (savedBadge) savedBadge.style.display = st.shop_done ? 'inline-flex' : 'none';
+    var bondBadge = document.getElementById('shopBondActiveBadge');
+    if (bondBadge) {
+      if (isActiveBond) {
+        bondBadge.style.display = 'inline-flex';
+        bondBadge.className = 'badge green';
+        bondBadge.textContent = Math.round(acct.bond_ada).toLocaleString() + ' ADA Active';
+      } else if (isCooldown) {
+        bondBadge.style.display = 'inline-flex';
+        bondBadge.className = 'badge orange';
+        bondBadge.textContent = 'Cooldown';
+      } else {
+        bondBadge.style.display = 'none';
+      }
+    }
+    var pBadge = document.getElementById('shopPrintersCountBadge');
+    if (pBadge) {
+      var pc = Number(acct.printers_count || (state.operatorPrinters || []).length || 0);
+      pBadge.style.display = pc > 0 ? 'inline-flex' : 'none';
+      pBadge.textContent = pc + ' Added';
     }
 
-    // Populate Step 1 form
+    // Populate Shop Profile form
     var fShop = document.getElementById('opShopName');
     var fReg = document.getElementById('opShopRegion');
     var fZip = document.getElementById('opShopZip');
@@ -2678,7 +2683,7 @@
     if (fSla && acct.turnaround_hours) fSla.value = String(acct.turnaround_hours);
     if (fStripe && !fStripe.value && acct.stripe_account_id) fStripe.value = acct.stripe_account_id;
 
-    // Populate Step 2 form + status box
+    // Populate Bond form
     var fAddr = document.getElementById('opBondAddr');
     var fBondAda = document.getElementById('opBondAda');
     var fGasAda = document.getElementById('opRoyaltyGasAda');
@@ -2695,7 +2700,7 @@
 
     var lockBtn = document.getElementById('btnLockBondOnChain');
     if (lockBtn) {
-      lockBtn.textContent = isActiveBond ? 'Top Up Bond with Cardano Wallet' : 'Lock Bond with Cardano Wallet';
+      lockBtn.textContent = isActiveBond ? 'Top Up Bond with Wallet' : 'Lock Bond with Wallet';
     }
     updateWalletConnectedLine();
 
@@ -2715,7 +2720,7 @@
       wdBtn.style.display = isCooldown ? 'inline-flex' : 'none';
       wdBtn.disabled = !acct.cooldown_ready;
       wdBtn.textContent = acct.cooldown_ready
-        ? ('Withdraw ' + Math.round(acct.bond_ada).toLocaleString() + ' ADA & Retire')
+        ? ('Withdraw ' + Math.round(acct.bond_ada).toLocaleString() + ' ADA')
         : 'Withdraw Locked Until Cooldown Ends';
     }
     if (wdStageBtn) {
@@ -2727,40 +2732,34 @@
     }
     loadCardanoContractInfo();
 
+    // Only render bond status box when ACTUALLY bonded or in cooldown (never spam "Not Bonded Yet")
     var bondBox = document.getElementById('opBondStatusBox');
     if (bondBox) {
       if (isActiveBond) {
+        bondBox.style.display = 'block';
         bondBox.innerHTML =
           '<div class="op-bond-ok">' +
-            '<strong>&#10003; Account Bond Active: ' + Number(acct.bond_ada).toLocaleString() + ' ADA</strong>' +
-            '<span>Covers all ' + (acct.printers_count || 0) + ' of your printers &middot; Available Order Cap: <strong>$' + Number(acct.available_cap_usd || 0).toLocaleString() + ' USD</strong> &middot; Slash Risk: ' + Number(acct.slash_multiplier || 2).toFixed(2) + 'x</span>' +
+            '<strong>&#10003; ' + Number(acct.bond_ada).toLocaleString() + ' ADA Bond Active</strong>' +
+            '<span>Available Order Cap: <strong>$' + Number(acct.available_cap_usd || 0).toLocaleString() + ' USD</strong> &middot; Slash Risk: ' + Number(acct.slash_multiplier || 2).toFixed(2) + 'x</span>' +
           '</div>';
       } else if (isCooldown) {
         var remSec = Number(acct.cooldown_remaining_seconds || 0);
         var remDays = Math.floor(remSec / 86400);
         var remHrs = Math.floor((remSec % 86400) / 3600);
         var unlockTxt = acct.cooldown_unlock_at ? new Date(acct.cooldown_unlock_at * 1000).toLocaleString() : '';
+        bondBox.style.display = 'block';
         bondBox.innerHTML =
           '<div class="op-bond-empty">' +
             '<strong>Cooldown Active: ' + Number(acct.bond_ada).toLocaleString() + ' ADA Pending Return</strong>' +
             '<span>' +
               (acct.cooldown_ready
-                ? '7-day cooldown complete! Click Withdraw below to return 100% of your ADA bond to your wallet.'
-                : ('Order routing paused. Unlocks in ' + remDays + 'd ' + remHrs + 'h (' + escapeHtml(unlockTxt) + '). You can cancel cooldown anytime before withdrawing.')) +
+                ? '7-day cooldown complete. Click Withdraw below to return your ADA.'
+                : ('Unlocks in ' + remDays + 'd ' + remHrs + 'h (' + escapeHtml(unlockTxt) + ').')) +
             '</span>' +
           '</div>';
-      } else if (acct.bond_status === 'Retired') {
-        bondBox.innerHTML =
-          '<div class="op-bond-empty">' +
-            '<strong>Shop Retired (0 ADA Bonded)</strong>' +
-            '<span>Your ADA bond was returned to your wallet and your CIP-68 ship history is preserved. Lock 200+ ADA anytime below to reopen your shop.</span>' +
-          '</div>';
       } else {
-        bondBox.innerHTML =
-          '<div class="op-bond-empty">' +
-            '<strong>Not Bonded Yet (0 ADA)</strong>' +
-            '<span>Pick an amount below (min 200 ADA) and sign once in your Cardano wallet. 100% refundable whenever you retire your shop.</span>' +
-          '</div>';
+        bondBox.style.display = 'none';
+        bondBox.innerHTML = '';
       }
     }
 
@@ -4589,41 +4588,21 @@
     if (!strip || !isOperatorUnlocked()) return;
     var acct = state.operatorAccount || {};
     var st = acct.setup_steps || {};
-    var shopOk = !!st.shop_done;
-    var bondOk = !!st.bond_done;
-    var printersOk = !!st.printers_done;
-    var bondAda = Number(acct.bond_ada || 0);
-    var pCount = Number(acct.printers_count || (state.operatorPrinters || []).length || 0);
-
+    if (st.ready) {
+      strip.style.display = 'none';
+      strip.innerHTML = '';
+      return;
+    }
+    var missing = [];
+    if (!st.shop_done) missing.push('Shop Profile');
+    if (!st.bond_done) missing.push('ADA Bond');
+    if (!st.printers_done) missing.push('Printer');
+    strip.style.display = 'flex';
     strip.innerHTML =
-      '<div class="op-ready-card ' + (shopOk ? 'ok' : 'warn') + '">' +
-        '<div>' +
-          '<div class="op-ready-title">' + (shopOk ? '✓ 1. Shop & Payouts Ready' : '1. Set Up Shop & Payouts') + '</div>' +
-          '<div class="op-ready-sub">' + (shopOk ? (escapeHtml(acct.shop_name) + ' · ' + escapeHtml(acct.region_code) + ' ' + escapeHtml(acct.postal_code)) : 'Add shop name, shipping ZIP & payouts once') + '</div>' +
-        '</div>' +
-        (!shopOk ? '<button type="button" class="btn btn-cta btn-sm" style="width:auto;padding:6px 12px" id="btnReadyStep1">Set Up</button>' : '') +
-      '</div>' +
-      '<div class="op-ready-card ' + (bondOk ? 'ok' : 'warn') + '">' +
-        '<div>' +
-          '<div class="op-ready-title">' + (bondOk ? ('✓ 2. Account Bond: ' + Math.round(bondAda).toLocaleString() + ' ADA') : '2. Lock One Account Bond') + '</div>' +
-          '<div class="op-ready-sub">' + (bondOk ? ('Covers all printers · Max Cap $' + Math.round(acct.order_cap_usd || 0).toLocaleString()) : 'One bond (min 200 ADA) covers your whole shop') + '</div>' +
-        '</div>' +
-        (!bondOk ? '<button type="button" class="btn btn-secondary btn-sm" id="btnReadyStep2">Lock Bond</button>' : '') +
-      '</div>' +
-      '<div class="op-ready-card ' + (printersOk ? 'ok' : 'warn') + '">' +
-        '<div>' +
-          '<div class="op-ready-title">' + (printersOk ? ('✓ 3. ' + pCount + ' Shop Printer' + (pCount > 1 ? 's' : '') + ' Added') : '3. Add Your Printers') + '</div>' +
-          '<div class="op-ready-sub">' + (printersOk ? 'Ready for STL ZIP & Open Job Pool' : 'Pick model & filaments (10 seconds each)') + '</div>' +
-        '</div>' +
-        (!printersOk ? '<button type="button" class="btn btn-secondary btn-sm" id="btnReadyStep3">Add Printer</button>' : '') +
-      '</div>';
-
-    var b1 = document.getElementById('btnReadyStep1');
-    if (b1) b1.addEventListener('click', function () { switchTab('fleet'); setOperatorWizardStep(1); });
-    var b2 = document.getElementById('btnReadyStep2');
-    if (b2) b2.addEventListener('click', function () { switchTab('fleet'); setOperatorWizardStep(2); });
-    var b3 = document.getElementById('btnReadyStep3');
-    if (b3) b3.addEventListener('click', function () { switchTab('fleet'); setOperatorWizardStep(3); });
+      '<span>Finish setting up <strong>' + escapeHtml(missing.join(', ')) + '</strong> in My Shop to start receiving orders.</span>' +
+      '<button type="button" class="btn btn-cta btn-sm" style="width:auto;padding:6px 14px" id="btnReadyGoShop">Open My Shop &rarr;</button>';
+    var goShop = document.getElementById('btnReadyGoShop');
+    if (goShop) goShop.addEventListener('click', function () { switchTab('fleet'); });
   }
 
   function renderPortalAuthGates() {
