@@ -419,7 +419,7 @@ class ModelCatalog:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         ensure_sample_models(self.models_dir)
         ensure_flagship_kits(self.models_dir)
-        # Fast caches so 3,200+ STLs & 195+ kits respond in <15ms!
+        # Fast caches so 3,200+ STLs & 575+ kits respond in <25ms!
         self._stl_cache: Dict[str, Tuple[float, int, ModelStats]] = {}
         self._catalog_json_mtime: float = -1.0
         self._indexed_models: Dict[str, Dict[str, Any]] = {}
@@ -427,7 +427,33 @@ class ModelCatalog:
         self._thumb_files: set = set()
         self._kit_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._raw_models_cache: Tuple[float, List[Tuple[ModelStats, Dict[str, Any]]]] = (0.0, [])
+        self._dir_sig: Tuple[float, float, float] = (-1.0, -1.0, -1.0)
+        self._dir_sig_checked_at: float = 0.0
+        self._quoted_snapshot_cache: Dict[Tuple[Any, ...], Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, str]]] = {}
         self._refresh_external_index()
+
+    def _compute_dir_sig(self) -> Tuple[float, float, float]:
+        cat_json = self.models_dir / "_catalog" / "catalog.json"
+        kits_dir = self.models_dir / "kits"
+        try:
+            c_mt = cat_json.stat().st_mtime if cat_json.is_file() else 0.0
+        except OSError:
+            c_mt = 0.0
+        try:
+            m_mt = self.models_dir.stat().st_mtime if self.models_dir.is_dir() else 0.0
+        except OSError:
+            m_mt = 0.0
+        try:
+            k_mt = kits_dir.stat().st_mtime if kits_dir.is_dir() else 0.0
+        except OSError:
+            k_mt = 0.0
+        return (c_mt, m_mt, k_mt)
+
+    def _invalidate_catalog_caches(self) -> None:
+        self._raw_models_cache = (0.0, [])
+        self._quoted_snapshot_cache.clear()
+        self._dir_sig = (-1.0, -1.0, -1.0)
+        self._dir_sig_checked_at = 0.0
 
     def _refresh_external_index(self) -> None:
         """Load pre-computed `_catalog/catalog.json` & `_catalog/thumbs/` if present/updated."""
@@ -457,6 +483,8 @@ class ModelCatalog:
             self._thumb_files = thumb_set
             self._catalog_json_mtime = mtime
             self._kit_cache.clear()
+            self._raw_models_cache = (0.0, [])
+            self._quoted_snapshot_cache.clear()
         except Exception:
             return
 
@@ -895,6 +923,76 @@ class ModelCatalog:
             raise FileNotFoundError(f"Kit part not found: {kit_id}/{filename}")
         return path
 
+    def _get_quoted_snapshot(
+        self,
+        material: str,
+        layer_height: str,
+        infill_pct: int,
+        supports: bool,
+        quantity: int,
+        shipping_method: str,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, str]]:
+        """Return cached (kits, models, search_haystacks) for the given quote parameters."""
+        now = time.monotonic()
+        if (now - self._dir_sig_checked_at) >= 10.0 or self._dir_sig == (-1.0, -1.0, -1.0):
+            sig = self._compute_dir_sig()
+            self._dir_sig_checked_at = now
+            if sig != self._dir_sig:
+                self._dir_sig = sig
+                self._refresh_external_index()
+                self._raw_models_cache = (0.0, [])
+                self._quoted_snapshot_cache.clear()
+
+        qkey = (
+            str(material).upper(),
+            str(layer_height),
+            int(infill_pct),
+            bool(supports),
+            int(quantity),
+            str(shipping_method).lower(),
+        )
+        cached = self._quoted_snapshot_cache.get(qkey)
+        if cached is not None:
+            return cached
+
+        kits = self.list_kits(
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            shipping_method=shipping_method,
+        )
+        models = self.list_models(
+            material=material,
+            layer_height=layer_height,
+            infill_pct=infill_pct,
+            supports=supports,
+            quantity=quantity,
+            shipping_method=shipping_method,
+        )
+        hays: Dict[str, str] = {}
+        for item in kits + models:
+            dkey = f"{item['item_type']}:{item['model_id']}"
+            hays[dkey] = " ".join(
+                [
+                    str(item.get("name", "")),
+                    str(item.get("category", "")),
+                    str(item.get("tagline", "")),
+                    str(item.get("description", "")),
+                    str(item.get("recommended_material", "")),
+                    str(item.get("designer_handle", "")),
+                    " ".join(item.get("tags") or []),
+                    " ".join(p.get("name", "") for p in (item.get("parts") or [])),
+                ]
+            ).lower()
+
+        if len(self._quoted_snapshot_cache) >= 8:
+            self._quoted_snapshot_cache.clear()
+        snap = (kits, models, hays)
+        self._quoted_snapshot_cache[qkey] = snap
+        return snap
+
     def search_catalog(
         self,
         q: str = "",
@@ -914,15 +1012,7 @@ class ModelCatalog:
         verifications: Optional[Dict[str, Dict[str, Any]]] = None,
         verification_filter: str = "all",
     ) -> Dict[str, Any]:
-        kits = self.list_kits(
-            material=material,
-            layer_height=layer_height,
-            infill_pct=infill_pct,
-            supports=supports,
-            quantity=quantity,
-            shipping_method=shipping_method,
-        )
-        models = self.list_models(
+        base_kits, base_models, hay_map = self._get_quoted_snapshot(
             material=material,
             layer_height=layer_height,
             infill_pct=infill_pct,
@@ -932,12 +1022,16 @@ class ModelCatalog:
         )
 
         vmap = verifications or {}
+        default_ver_cache: Dict[str, Dict[str, Any]] = {}
 
-        def _attach_ver(item: Dict[str, Any]) -> Dict[str, Any]:
+        def _get_ver(item: Dict[str, Any]) -> Dict[str, Any]:
             dkey = f"{item['item_type']}:{item['model_id']}"
             v = vmap.get(dkey)
-            if not v:
-                v = {
+            if v is not None:
+                return v
+            dv = default_ver_cache.get(dkey)
+            if dv is None:
+                dv = {
                     "design_key": dkey,
                     "tier": "CAD_CHECKED",
                     "tier_label": "CAD-Checked (Beta)",
@@ -954,33 +1048,31 @@ class ModelCatalog:
                     "revision_version": 1,
                     "first_print_bounty_ada": 5.0,
                 }
-            item["verification"] = v
-            return item
+                default_ver_cache[dkey] = dv
+            return dv
 
-        kits = [_attach_ver(k) for k in kits]
-        models = [_attach_ver(m) for m in models]
-
-        all_items_full = kits + models
+        all_items_full = base_kits + base_models
         type_filter = (item_type or "all").strip().lower()
         if type_filter in ("kit", "kits"):
-            cat_pool = kits
+            cat_pool = base_kits
         elif type_filter in ("single", "singles", "model"):
-            cat_pool = models
+            cat_pool = base_models
         elif type_filter == "ra":
             cat_pool = [x for x in all_items_full if x.get("is_ra_official")]
         else:
             cat_pool = all_items_full
 
         cat_counter = Counter(str(x["category"]) for x in cat_pool)
-        ver_counter = Counter(str(x["verification"]["tier"]) for x in cat_pool)
+        ver_counter = Counter(str(_get_ver(x)["tier"]) for x in cat_pool)
         all_cats = [c for c, _ in cat_counter.most_common()]
 
         query = (q or "").strip().lower()
+        q_tokens = query.split() if query else []
         cat_filter = (category or "").strip().lower()
         v_filter = (verification_filter or "all").strip().lower()
 
         def matches(item: Dict[str, Any]) -> bool:
-            v_tier = str(item["verification"]["tier"])
+            v_tier = str(_get_ver(item)["tier"])
             if v_filter == "verified" and v_tier != "VERIFIED":
                 return False
             if v_filter == "tested" and v_tier not in ("PRINT_TESTED", "VERIFIED"):
@@ -1003,24 +1095,14 @@ class ModelCatalog:
                 return False
             if max_hours is not None and float(item["quote"]["print_hours"]) > max_hours:
                 return False
-            if query:
-                hay = " ".join(
-                    [
-                        str(item.get("name", "")),
-                        str(item.get("category", "")),
-                        str(item.get("tagline", "")),
-                        str(item.get("description", "")),
-                        str(item.get("recommended_material", "")),
-                        str(item.get("designer_handle", "")),
-                        " ".join(item.get("tags") or []),
-                        " ".join(p.get("name", "") for p in (item.get("parts") or [])),
-                    ]
-                ).lower()
-                return all(tok in hay for tok in query.split())
+            if q_tokens:
+                dkey = f"{item['item_type']}:{item['model_id']}"
+                hay = hay_map.get(dkey, "")
+                return all(tok in hay for tok in q_tokens)
             return True
 
-        f_kits = [k for k in kits if matches(k)]
-        f_models = [m for m in models if matches(m)]
+        f_kits = [k for k in base_kits if matches(k)]
+        f_models = [m for m in base_models if matches(m)]
         combined = f_kits + f_models
 
         s = (sort_by or "featured").strip().lower()
@@ -1037,7 +1119,7 @@ class ModelCatalog:
             ver_rank = {"VERIFIED": 0, "PRINT_TESTED": 1, "CAD_CHECKED": 2, "QUARANTINED": 3}
             combined.sort(
                 key=lambda x: (
-                    ver_rank.get(str(x["verification"]["tier"]), 2),
+                    ver_rank.get(str(_get_ver(x)["tier"]), 2),
                     0 if x["item_type"] == "kit" else 1,
                     -int(x.get("part_count", 0)),
                     tier_rank.get(str(x.get("demand_tier", "B")), 3),
@@ -1052,19 +1134,22 @@ class ModelCatalog:
             total_pages = max(1, math.ceil(total_filtered / ps))
             pg = min(pg, total_pages)
             start = (pg - 1) * ps
-            page_items = combined[start : start + ps]
+            raw_page_items = combined[start : start + ps]
         else:
             ps = total_filtered
             total_pages = 1
-            page_items = combined
+            raw_page_items = combined
+
+        # Shallow-copy only the returned page items so cached snapshots stay immutable
+        page_items = [dict(x, verification=_get_ver(x)) for x in raw_page_items]
 
         return {
             "categories": all_cats,
             "category_counts": dict(cat_counter),
             "verification_counts": dict(ver_counter),
             "catalog_total_count": len(all_items_full),
-            "catalog_kits_count": len(kits),
-            "catalog_singles_count": len(models),
+            "catalog_kits_count": len(base_kits),
+            "catalog_singles_count": len(base_models),
             "total_count": total_filtered,
             "page": pg,
             "page_size": ps,
@@ -1119,7 +1204,7 @@ class ModelCatalog:
         target = self.models_dir / safe
         target.write_bytes(data)
         self._stl_cache.pop(str(target), None)
-        self._raw_models_cache = (0.0, [])
+        self._invalidate_catalog_caches()
         return self.inspect_file(target)
 
     def publish_single_design(
@@ -1166,7 +1251,7 @@ class ModelCatalog:
             "published_at": int(time.time()),
         }
         target.with_suffix(".meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        self._raw_models_cache = (0.0, [])
+        self._invalidate_catalog_caches()
         return self.get_single_item(target.stem, material=meta["recommended_material"])
 
     def publish_kit(
@@ -1238,6 +1323,7 @@ class ModelCatalog:
         manifest_path = kit_dir / "kit.json"
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         self._kit_cache.pop(str(manifest_path), None)
+        self._invalidate_catalog_caches()
         return self.get_kit(kit_id, material=manifest["recommended_material"])
 
     def save_badge_icon(self, filename: str, raw_bytes: bytes) -> Dict[str, Any]:
