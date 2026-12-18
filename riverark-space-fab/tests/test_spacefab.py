@@ -1907,6 +1907,57 @@ class TestSecurityAndRoyaltySolvency(unittest.TestCase):
         self.assertEqual(code, 201)
         self.assertFalse(pub["item"]["is_ra_official"])
 
+    def test_wsgi_passenger_adapter(self) -> None:
+        import io
+        from spacefab.wsgi import create_wsgi_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_f = root / ".env"
+            env_f.write_text("CARDANO_NETWORK=preprod\n", encoding="utf-8")
+            wsgi_app = create_wsgi_app(
+                data_dir=root / "data",
+                models_dir=root / "models",
+                env_file=env_f,
+            )
+
+            def call_wsgi(method: str, path: str, qs: str = "", body: bytes = b"", ctype: str = ""):
+                captured = {}
+
+                def start_response(status, headers):
+                    captured["status"] = status
+                    captured["headers"] = dict(headers)
+
+                environ = {
+                    "REQUEST_METHOD": method,
+                    "PATH_INFO": path,
+                    "QUERY_STRING": qs,
+                    "SERVER_NAME": "staging.adosia.io",
+                    "SERVER_PORT": "443",
+                    "wsgi.url_scheme": "https",
+                    "wsgi.input": io.BytesIO(body),
+                    "CONTENT_LENGTH": str(len(body)) if body else "",
+                    "CONTENT_TYPE": ctype,
+                    "REMOTE_ADDR": "203.0.113.10",
+                }
+                chunks = list(wsgi_app(environ, start_response))
+                return captured["status"], captured["headers"], b"".join(chunks)
+
+            st, hdrs, raw = call_wsgi("GET", "/api/health")
+            self.assertTrue(st.startswith("200 "))
+            self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+            self.assertTrue(json.loads(raw.decode("utf-8"))["ok"])
+
+            st_idx, _, raw_idx = call_wsgi("GET", "/")
+            self.assertTrue(st_idx.startswith("200 "))
+            self.assertIn(b"Adosia Space Fab", raw_idx)
+
+            payload = json.dumps({"email": "wsgi-test@adosia.io", "intended_role": "operator"}).encode("utf-8")
+            st_ml, _, raw_ml = call_wsgi("POST", "/api/auth/magic-link", body=payload, ctype="application/json")
+            self.assertTrue(st_ml.startswith("200 "))
+            ml_json = json.loads(raw_ml.decode("utf-8"))
+            self.assertTrue(ml_json["dev_verify_url"].startswith("https://staging.adosia.io/api/auth/magic-verify?token="))
+
 
 if __name__ == "__main__":
     unittest.main()
