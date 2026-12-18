@@ -253,25 +253,29 @@
     '  vec3 N = normalize(vNorm);\n' +
     '  if (!gl_FrontFacing) N = -N;\n' +
     '  vec3 V = normalize(uEye - vPos);\n' +
-    '  // 3-point aerospace studio lighting: warm key, cool cyan-slate fill, sharp top-back rim\n' +
+    '  // Adaptive studio shading: crisp rim & specular catchlights on Matte Black, sculpted shading on White\n' +
+    '  float luma = dot(uColor, vec3(0.299, 0.587, 0.114));\n' +
+    '  float darkBoost = clamp((0.35 - luma) * 2.4, 0.0, 1.0);\n' +
+    '  float lightDamp = clamp((luma - 0.72) * 2.5, 0.0, 1.0);\n' +
     '  vec3 L1 = normalize(vec3(0.58, 0.42, 0.82));\n' +
-    '  vec3 L2 = normalize(vec3(-0.70, -0.45, 0.48));\n' +
-    '  vec3 L3 = normalize(vec3(-0.15, 0.72, 0.55));\n' +
+    '  vec3 L2 = normalize(vec3(-0.72, -0.45, 0.52));\n' +
+    '  vec3 L3 = normalize(vec3(-0.18, 0.74, 0.60));\n' +
     '  float diff1 = max(dot(N, L1), 0.0);\n' +
-    '  float diff2 = max(dot(N, L2), 0.0) * 0.34;\n' +
-    '  float diff3 = max(dot(N, L3), 0.0) * 0.20;\n' +
+    '  float diff2 = max(dot(N, L2), 0.0) * 0.36;\n' +
+    '  float diff3 = max(dot(N, L3), 0.0) * 0.24;\n' +
     '  vec3 H1 = normalize(L1 + V);\n' +
     '  vec3 H2 = normalize(L3 + V);\n' +
-    '  float spec1 = pow(max(dot(N, H1), 0.0), 44.0) * 0.34;\n' +
-    '  float spec2 = pow(max(dot(N, H2), 0.0), 22.0) * 0.14;\n' +
-    '  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.18;\n' +
-    '  // Subtle grounded contact ambient occlusion near the heated PEI build plate (z=0)\n' +
-    '  float groundAO = smoothstep(0.0, 0.18, vPos.z) * 0.18 + 0.82;\n' +
-    '  vec3 warmKey = vec3(1.0, 0.98, 0.95) * (diff1 * 0.74);\n' +
-    '  vec3 coolFill = vec3(0.76, 0.88, 1.0) * (diff2 + diff3 * 0.7);\n' +
-    '  vec3 rimTint = vec3(0.85, 0.93, 1.0) * fresnel;\n' +
-    '  vec3 col = uColor * (vec3(0.22) + warmKey + coolFill) * groundAO + vec3(spec1 + spec2) + rimTint;\n' +
-    '  gl_FragColor = vec4(col, uAlpha);\n' +
+    '  float spec1 = pow(max(dot(N, H1), 0.0), 36.0) * (0.32 + 0.24 * darkBoost - 0.14 * lightDamp);\n' +
+    '  float spec2 = pow(max(dot(N, H2), 0.0), 18.0) * (0.14 + 0.18 * darkBoost - 0.06 * lightDamp);\n' +
+    '  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8) * (0.14 + 0.32 * darkBoost - 0.08 * lightDamp);\n' +
+    '  // Grounded contact AO near the PEI build plate (z=0)\n' +
+    '  float groundAO = smoothstep(0.0, 0.20, vPos.z) * 0.22 + 0.78;\n' +
+    '  vec3 baseAmb = vec3(0.25 + 0.14 * darkBoost - 0.07 * lightDamp);\n' +
+    '  vec3 warmKey = vec3(1.0, 0.98, 0.95) * (diff1 * (0.72 - 0.10 * lightDamp));\n' +
+    '  vec3 coolFill = vec3(0.80, 0.90, 1.0) * (diff2 + diff3 * 0.75);\n' +
+    '  vec3 rimTint = vec3(0.86, 0.92, 1.0) * fresnel;\n' +
+    '  vec3 col = uColor * (baseAmb + warmKey + coolFill) * groundAO + vec3(spec1 + spec2) + rimTint;\n' +
+    '  gl_FragColor = vec4(clamp(col, 0.0, 1.0), uAlpha);\n' +
     '}\n';
 
   var FLAT_VS =
@@ -313,7 +317,7 @@
     this.canvas = canvas;
     this.gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true }) ||
               canvas.getContext('experimental-webgl', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true });
-    this.colorRgb = hexToRgb01('#f97316');
+    this.colorRgb = hexToRgb01('#27272a');
     this.wireframe = false;
     this.spinning = true;
     this.yaw = 0.65;
@@ -488,7 +492,8 @@
     }
 
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.039, 0.044, 0.059, 1.0);
+    // Cool mid-tone photography studio backdrop so both Matte Black and White parts pop sharply
+    gl.clearColor(0.36, 0.40, 0.46, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     var targetZ = this.meshInfo ? Math.min(0.75, this.meshInfo.heightNorm * 0.42) : 0.3;
@@ -503,7 +508,7 @@
     var view = mat4LookAt(eye, [0, 0, targetZ], [0, 0, 1]);
     var mvp = mat4Mul(proj, view);
 
-    // 1. Draw PEI Build Plate + Grid + Outer Rim
+    // 1. Draw Brushed Silver-Slate PEI Build Plate + Grid + Outer Rim
     gl.useProgram(this.flatProg);
     var fPos = gl.getAttribLocation(this.flatProg, 'aPos');
     var fMVP = gl.getUniformLocation(this.flatProg, 'uMVP');
@@ -513,22 +518,22 @@
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.plateBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 0.075, 0.084, 0.11, 1.0);
+    gl.uniform4f(fCol, 0.60, 0.64, 0.70, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 0.72, 0.82, 1.0, 0.085);
+    gl.uniform4f(fCol, 0.16, 0.20, 0.26, 0.26);
     gl.drawArrays(gl.LINES, 0, this.gridCount);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.rimBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 0.72, 0.84, 1.0, 0.22);
+    gl.uniform4f(fCol, 0.14, 0.18, 0.24, 0.55);
     gl.drawArrays(gl.LINES, 0, 8);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.axesBuf);
     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
-    gl.uniform4f(fCol, 0.976, 0.451, 0.086, 0.44);
+    gl.uniform4f(fCol, 0.976, 0.451, 0.086, 0.72);
     gl.drawArrays(gl.LINES, 0, 4);
 
     if (!this.meshInfo) return;
