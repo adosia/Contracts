@@ -4625,7 +4625,7 @@
         '<p>Sign in with your maker account to view your assigned print queue, claim local jobs, manage your bonded 3D printers, and generate shipping labels.</p>' +
         '<div class="portal-gate-points">' +
           '<div>&bull; <strong>Private Fulfillment Queue:</strong> Buyer shipping details &amp; STL bundles are isolated to your signed-in operator account.</div>' +
-          '<div>&bull; <strong>Direct USD Payouts:</strong> Receive 100% direct USD via Stripe Connect &amp; riverArk (Verified Cash App / Strike).</div>' +
+          '<div>&bull; <strong>Direct USD Payouts:</strong> Receive 100% direct USD via Stripe Connect &amp; riverArk (Verified Cash App &amp; Bitcoin).</div>' +
           '<div>&bull; <strong>Refundable Cardano Bond:</strong> Lock one non-custodial ADA bond (min 200 ADA) for your entire shop and reclaim 100% of your principal whenever you retire.</div>' +
         '</div>' +
         '<div class="portal-gate-actions">' +
