@@ -5759,6 +5759,51 @@ details.co-adv-drawer {
   color: var(--text-2);
   line-height: 1.55;
 }
+.shop-free-ship-row {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.shop-free-ship-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.83rem;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.shop-free-ship-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+.shop-free-ship-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.shop-free-ship-input-wrap input {
+  width: 96px;
+  padding: 6px 10px;
+}
+.shop-free-ship-input-wrap input:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.shop-free-ship-input-wrap span {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
 
 
 

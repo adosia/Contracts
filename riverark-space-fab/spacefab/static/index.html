@@ -28,7 +28,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261218c" />
+  <link rel="stylesheet" href="/styles.css?v=20261218d" />
 </head>
 <body>
   <header class="topbar">
@@ -1024,6 +1024,34 @@
               <label class="f-lbl">ZIP / Postal Code</label>
               <input id="opShopZip" name="postal_code" type="text" placeholder="e.g. 33101" required />
             </div>
+            <div>
+              <label class="f-lbl">Currency</label>
+              <select id="opShopCurrency" name="shop_currency">
+                <option value="USD" selected>USD ($)</option>
+                <option value="EUR">EUR (&euro;)</option>
+                <option value="GBP">GBP (&pound;)</option>
+                <option value="CAD">CAD (CA$)</option>
+                <option value="AUD">AUD (A$)</option>
+                <option value="CHF">CHF</option>
+                <option value="JPY">JPY (&yen;)</option>
+                <option value="MXN">MXN (MX$)</option>
+                <option value="BRL">BRL (R$)</option>
+                <option value="NZD">NZD (NZ$)</option>
+                <option value="SEK">SEK</option>
+                <option value="NOK">NOK</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="shop-free-ship-row">
+            <label class="shop-free-ship-toggle">
+              <input id="opFreeShipEnabled" name="free_shipping_enabled" type="checkbox" />
+              <span>Offer free standard shipping on orders over</span>
+            </label>
+            <div class="shop-free-ship-input-wrap">
+              <input id="opFreeShipThreshold" name="free_shipping_threshold" type="number" min="1" step="5" value="50" disabled />
+              <span id="opFreeShipCurLbl" class="num">USD</span>
+            </div>
           </div>
 
           <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -1600,7 +1628,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261218c"></script>
-  <script src="/app.js?v=20261218c"></script>
+  <script type="module" src="/cardano-tx.js?v=20261218d"></script>
+  <script src="/app.js?v=20261218d"></script>
 </body>
 </html>

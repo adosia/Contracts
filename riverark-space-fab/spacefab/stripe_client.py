@@ -80,19 +80,22 @@ class StripeConnectClient:
         order_id: str,
         description: str,
         application_fee_usd: float = 0.0,
+        currency: str = "usd",
     ) -> Dict[str, Any]:
-        amount_cents = max(50, int(round(float(amount_usd) * 100)))
+        cur = (currency or "usd").strip().lower() or "usd"
+        is_zero_dec = cur in ("jpy", "krw")
+        amount_minor = max(50, int(round(float(amount_usd)))) if is_zero_dec else max(50, int(round(float(amount_usd) * 100)))
         form: Dict[str, str] = {
-            "amount": str(amount_cents),
-            "currency": "usd",
+            "amount": str(amount_minor),
+            "currency": cur,
             "automatic_payment_methods[enabled]": "true",
             "description": description[:220],
             "metadata[order_id]": order_id,
             "metadata[platform]": "adosia-space-fab",
         }
         if self.stripe_account_id and application_fee_usd > 0:
-            fee_cents = max(1, int(round(float(application_fee_usd) * 100)))
-            form["application_fee_amount"] = str(min(fee_cents, amount_cents - 10))
+            fee_minor = max(1, int(round(float(application_fee_usd)))) if is_zero_dec else max(1, int(round(float(application_fee_usd) * 100)))
+            form["application_fee_amount"] = str(min(fee_minor, max(1, amount_minor - 10)))
 
         body = urlparse.urlencode(form).encode("utf-8")
         headers = {
@@ -122,7 +125,8 @@ class StripeConnectClient:
             "client_secret": data.get("client_secret", ""),
             "status": data.get("status", "requires_payment_method"),
             "stripe_account_id": self.stripe_account_id,
-            "amount_usd": round(amount_cents / 100.0, 2),
+            "amount_usd": round(float(amount_usd), 2),
+            "currency": cur.upper(),
             "sandbox": False,
         }
 
@@ -139,10 +143,12 @@ class SandboxStripeClient:
         order_id: str,
         description: str,
         application_fee_usd: float = 0.0,
+        currency: str = "usd",
     ) -> Dict[str, Any]:
         pi_id = "pi_sandbox_" + secrets.token_hex(10)
         return {
             "payment_intent_id": pi_id,
+            "currency": (currency or "usd").strip().upper() or "USD",
             "client_secret": f"{pi_id}_secret_{secrets.token_hex(8)}",
             "status": "succeeded",
             "stripe_account_id": self.stripe_account_id,

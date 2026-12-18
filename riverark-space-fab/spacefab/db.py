@@ -23,6 +23,25 @@ from .slicer import ALL_MATERIALS, BASE_HANDLING_USD
 MIN_PRICE_MULTIPLIER = 0.70
 MAX_PRICE_MULTIPLIER = 1.50
 ALLOWED_TURNAROUND_HOURS = (24, 48, 72)
+SUPPORTED_SHOP_CURRENCIES = (
+    "USD", "EUR", "GBP", "CAD", "AUD", "CHF", "JPY", "MXN", "BRL", "NZD", "SEK", "NOK"
+)
+
+
+def normalize_shop_currency(raw: Any) -> str:
+    cur = str(raw or "USD").strip().upper()[:6]
+    return cur if cur in SUPPORTED_SHOP_CURRENCIES else "USD"
+
+
+def normalize_free_shipping_threshold(enabled: Any, raw_threshold: Any) -> tuple[int, float]:
+    is_on = 1 if bool(enabled) and str(enabled).strip().lower() not in ("0", "false", "no", "off", "") else 0
+    try:
+        val = round(max(0.0, float(raw_threshold or 0.0)), 2)
+    except Exception:
+        val = 0.0
+    if not is_on or val <= 0.0:
+        return (0, 0.0)
+    return (1, min(val, 10000.0))
 
 
 def clamp_price_multiplier(raw: Any) -> float:
@@ -276,6 +295,9 @@ CREATE TABLE IF NOT EXISTS operator_accounts (
     riverark_base_url TEXT NOT NULL DEFAULT 'https://ark.riverark.io',
     price_multiplier REAL NOT NULL DEFAULT 1.0,
     turnaround_hours INTEGER NOT NULL DEFAULT 48,
+    shop_currency TEXT NOT NULL DEFAULT 'USD',
+    free_shipping_enabled INTEGER NOT NULL DEFAULT 0,
+    free_shipping_threshold REAL NOT NULL DEFAULT 0.0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 
@@ -348,6 +370,18 @@ class SpaceFabDB:
                     "turnaround_hours": "INTEGER NOT NULL DEFAULT 48",
                     "postal_code": "TEXT NOT NULL DEFAULT ''",
                     "onchain_synced_at": "INTEGER NOT NULL DEFAULT 0",
+                    "shop_currency": "TEXT NOT NULL DEFAULT 'USD'",
+                    "free_shipping_enabled": "INTEGER NOT NULL DEFAULT 0",
+                    "free_shipping_threshold": "REAL NOT NULL DEFAULT 0.0",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "operator_accounts",
+                {
+                    "shop_currency": "TEXT NOT NULL DEFAULT 'USD'",
+                    "free_shipping_enabled": "INTEGER NOT NULL DEFAULT 0",
+                    "free_shipping_threshold": "REAL NOT NULL DEFAULT 0.0",
                 },
             )
             self._ensure_columns(
@@ -554,6 +588,12 @@ class SpaceFabDB:
         onchain_ts = int(d.get("onchain_synced_at") or 0)
         d["onchain_synced_at"] = onchain_ts
         d["onchain_verified"] = onchain_ts > 0
+        d["shop_currency"] = normalize_shop_currency(d.get("shop_currency"))
+        fs_on, fs_thresh = normalize_free_shipping_threshold(
+            d.get("free_shipping_enabled", 0), d.get("free_shipping_threshold", 0.0)
+        )
+        d["free_shipping_enabled"] = bool(fs_on)
+        d["free_shipping_threshold"] = fs_thresh
         d["moonpay_topup_url"] = moonpay_ada_topup_url(rw_addr, default_usd=50)
         d["supported_materials"] = normalize_supported_materials(
             d.get("supported_materials_json"), allow_default=True
@@ -812,6 +852,18 @@ class SpaceFabDB:
                         postal_code,
                         now,
                     ),
+                )
+            if owner_user_id:
+                self._sync_account_to_printers(conn, owner_user_id)
+            if "shop_currency" in data or "free_shipping_enabled" in data or "free_shipping_threshold" in data:
+                sc = normalize_shop_currency(data.get("shop_currency", "USD"))
+                fs_on, fs_th = normalize_free_shipping_threshold(
+                    data.get("free_shipping_enabled", False),
+                    data.get("free_shipping_threshold", 0.0),
+                )
+                conn.execute(
+                    "UPDATE printers SET shop_currency = ?, free_shipping_enabled = ?, free_shipping_threshold = ? WHERE machine_id = ?",
+                    (sc, fs_on, fs_th, machine_id),
                 )
         return self.get_printer(machine_id)  # type: ignore[return-value]
 
@@ -2408,7 +2460,10 @@ class SpaceFabDB:
                 royalty_wallet_address = CASE WHEN ? != '' THEN ? ELSE royalty_wallet_address END,
                 royalty_wallet_ada = ?,
                 price_multiplier = ?,
-                turnaround_hours = ?
+                turnaround_hours = ?,
+                shop_currency = ?,
+                free_shipping_enabled = ?,
+                free_shipping_threshold = ?
             WHERE owner_user_id = ?
             """,
             (
@@ -2432,6 +2487,11 @@ class SpaceFabDB:
                 float(acct.get("royalty_wallet_ada") or 0.0),
                 clamp_price_multiplier(acct.get("price_multiplier", 1.0)),
                 clamp_turnaround_hours(acct.get("turnaround_hours", 48)),
+                normalize_shop_currency(acct.get("shop_currency")),
+                *normalize_free_shipping_threshold(
+                    acct.get("free_shipping_enabled", 0),
+                    acct.get("free_shipping_threshold", 0.0),
+                ),
                 user_id,
             ),
         )
@@ -2549,6 +2609,17 @@ class SpaceFabDB:
             "has_riverark": bool(str(acct.get("riverark_api_key") or "").strip()),
             "price_multiplier": pm,
             "turnaround_hours": ta,
+            "shop_currency": normalize_shop_currency(acct.get("shop_currency")),
+            "free_shipping_enabled": bool(
+                normalize_free_shipping_threshold(
+                    acct.get("free_shipping_enabled", 0),
+                    acct.get("free_shipping_threshold", 0.0),
+                )[0]
+            ),
+            "free_shipping_threshold": normalize_free_shipping_threshold(
+                acct.get("free_shipping_enabled", 0),
+                acct.get("free_shipping_threshold", 0.0),
+            )[1],
             "slash_multiplier": compute_slash_multiplier(pm, ta),
             "jobs_completed": total_completed,
             "jobs_missed": total_missed,
@@ -2578,6 +2649,11 @@ class SpaceFabDB:
             raise ValueError("Postal / ZIP code is required for shipping distance estimates.")
         price_multiplier = clamp_price_multiplier(data.get("price_multiplier", 1.0))
         turnaround_hours = clamp_turnaround_hours(data.get("turnaround_hours", 48))
+        shop_currency = normalize_shop_currency(data.get("shop_currency", "USD"))
+        free_ship_on, free_ship_thresh = normalize_free_shipping_threshold(
+            data.get("free_shipping_enabled", False),
+            data.get("free_shipping_threshold", 0.0),
+        )
         stripe_account_id = str(data.get("stripe_account_id") or "").strip()[:64]
         accepts_card = 1 if data.get("accepts_card", True) else 0
         riverark_api_key = str(data.get("riverark_api_key") or "").strip()[:128]
@@ -2596,6 +2672,7 @@ class SpaceFabDB:
                     UPDATE operator_accounts
                     SET shop_name = ?, region_code = ?, postal_code = ?,
                         price_multiplier = ?, turnaround_hours = ?,
+                        shop_currency = ?, free_shipping_enabled = ?, free_shipping_threshold = ?,
                         stripe_account_id = ?, accepts_card = ?,
                         riverark_api_key = ?, updated_at = ?
                     WHERE user_id = ?
@@ -2606,6 +2683,9 @@ class SpaceFabDB:
                         postal_code,
                         price_multiplier,
                         turnaround_hours,
+                        shop_currency,
+                        free_ship_on,
+                        free_ship_thresh,
                         stripe_account_id,
                         accepts_card,
                         keep_ra,
@@ -2625,8 +2705,10 @@ class SpaceFabDB:
                         user_id, shop_name, region_code, postal_code,
                         cardano_address, operator_pkh,
                         stripe_account_id, accepts_card, riverark_api_key,
-                        price_multiplier, turnaround_hours, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        price_multiplier, turnaround_hours,
+                        shop_currency, free_shipping_enabled, free_shipping_threshold,
+                        updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         uid,
@@ -2640,6 +2722,9 @@ class SpaceFabDB:
                         riverark_api_key,
                         price_multiplier,
                         turnaround_hours,
+                        shop_currency,
+                        free_ship_on,
+                        free_ship_thresh,
                         now,
                     ),
                 )

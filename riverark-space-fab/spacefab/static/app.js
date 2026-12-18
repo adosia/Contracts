@@ -943,6 +943,8 @@
     var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
     var regSel = document.getElementById('cartRegionSelect');
     var buyerRegion = (regSel && regSel.value) || state.buyerRegion || 'US';
+    var cartPrSel = document.getElementById('cartPrinterSelect');
+    var preferredMid = (cartPrSel && cartPrSel.value && cartPrSel.value !== 'auto') ? cartPrSel.value : '';
     try {
       var q = await api('/api/cart/quote', {
         method: 'POST',
@@ -951,10 +953,12 @@
           cart_items: state.cart,
           shipping_method: shipMethod,
           buyer_region: buyerRegion,
+          preferred_machine_id: preferredMid,
         }),
       });
       var cs = q.combined_shipping;
       var dr = q.dual_rail;
+      var opCur = (q.operator_currency || 'USD').toUpperCase();
 
       var splitEl = document.getElementById('cartSplitNotice');
       if (splitEl) {
@@ -976,12 +980,16 @@
       }
 
       if (cs) {
-        freeWrap.style.display = 'block';
-        var pct = Math.min(100, Math.round((q.print_subtotal_usd / cs.free_ground_threshold_usd) * 100));
-        document.getElementById('cartFreeShipFill').style.width = pct + '%';
-        document.getElementById('cartFreeShipText').innerHTML = cs.free_ground_unlocked
-          ? '<strong>Free Standard Ground Shipping unlocked!</strong> ($' + cs.free_ground_threshold_usd + '+ threshold reached)'
-          : 'Add <strong>$' + cs.free_ground_remaining_usd.toFixed(2) + '</strong> more for <strong>Free Standard Ground</strong> combined box shipping';
+        if (cs.free_shipping_enabled && cs.free_ground_threshold_usd > 0) {
+          freeWrap.style.display = 'block';
+          var pct = Math.min(100, Math.round((q.print_subtotal_usd / cs.free_ground_threshold_usd) * 100));
+          document.getElementById('cartFreeShipFill').style.width = pct + '%';
+          document.getElementById('cartFreeShipText').innerHTML = cs.free_ground_unlocked
+            ? '<strong>Free standard shipping unlocked by maker!</strong> (' + cs.free_ground_threshold_usd + ' ' + escapeHtml(opCur) + '+ threshold reached)'
+            : 'Add <strong>' + cs.free_ground_remaining_usd.toFixed(2) + ' ' + escapeHtml(opCur) + '</strong> more for <strong>Free Standard Shipping</strong> from this maker';
+        } else {
+          freeWrap.style.display = 'none';
+        }
         document.getElementById('cartWeightLbl').textContent = cs.parcel_grams + 'g packed';
         document.getElementById('cartBoxTierLabel').textContent = 'Auto-Selected Box: ' + cs.box_label;
 
@@ -1037,6 +1045,8 @@
     if (e.target === e.currentTarget) closeCheckoutModal();
   });
   document.getElementById('cartShipSelect').addEventListener('change', renderCartDrawer);
+  var cartPrSelectEl = document.getElementById('cartPrinterSelect');
+  if (cartPrSelectEl) cartPrSelectEl.addEventListener('change', renderCartDrawer);
 
   function validateShippingFields(nameEl, addrEl, zipEl, shipMethod) {
     [nameEl, addrEl, zipEl].forEach(function (el) {
@@ -1536,14 +1546,22 @@
     }
     var priceSubEl = document.getElementById('pdpPriceSub');
     if (priceSubEl) {
-      priceSubEl.textContent = q.material + ' · ' + q.filament_grams + 'g · ~' + q.print_hours + 'h print · + shipping at checkout (Free $50+)';
+      priceSubEl.textContent = q.material + ' · ' + q.filament_grams + 'g · ~' + q.print_hours + 'h print · + shipping at checkout';
     }
     updateSlicerSummary();
 
     var verBadgeEl = document.getElementById('stageVerBadge');
     if (verBadgeEl) {
-      verBadgeEl.className = 'badge' + (ver.tier === 'VERIFIED' ? ' green' : (ver.tier === 'PRINT_TESTED' ? ' blue' : (ver.tier === 'QUARANTINED' ? ' danger' : '')));
-      verBadgeEl.textContent = ver.tier_label || 'CAD-Checked (Beta)';
+      verBadgeEl.className = '';
+      verBadgeEl.innerHTML = verificationBadgeHtml(ver);
+      var innerSeal = verBadgeEl.querySelector('[data-open-verify]');
+      if (innerSeal) {
+        innerSeal.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          switchTab('verification');
+        });
+      }
     }
 
     // Material Safety Locks (auto-disable unsafe materials like PLA on dishwasher/high-heat parts)
@@ -1834,7 +1852,7 @@
       discountRow +
       designerFeeRow +
       '<div class="p-row total"><span>Item Price</span><span class="num">$' + itemPriceFinal.toFixed(2) + ' USD</span></div>' +
-      '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Free Ground $50+</span></div>';
+      '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Set by maker</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
       (isKit ? 'Buy Kit - $' : 'Buy Now - $') + itemPriceFinal.toFixed(2) + ' USD';
@@ -2705,12 +2723,25 @@
     var fShop = document.getElementById('opShopName');
     var fReg = document.getElementById('opShopRegion');
     var fZip = document.getElementById('opShopZip');
+    var fCur = document.getElementById('opShopCurrency');
+    var fFsOn = document.getElementById('opFreeShipEnabled');
+    var fFsTh = document.getElementById('opFreeShipThreshold');
+    var fFsLbl = document.getElementById('opFreeShipCurLbl');
     var fBid = document.getElementById('opShopBid');
     var fSla = document.getElementById('opShopSla');
     var fStripe = document.getElementById('opStripeId');
     if (fShop && !fShop.value && acct.shop_name) fShop.value = acct.shop_name;
     if (fReg && acct.region_code) fReg.value = acct.region_code;
     if (fZip && !fZip.value && acct.postal_code) fZip.value = acct.postal_code;
+    if (fCur && acct.shop_currency) fCur.value = acct.shop_currency;
+    if (fFsLbl) fFsLbl.textContent = (fCur && fCur.value) || acct.shop_currency || 'USD';
+    if (fFsOn) {
+      fFsOn.checked = Boolean(acct.free_shipping_enabled);
+      if (fFsTh) {
+        fFsTh.disabled = !fFsOn.checked;
+        if (acct.free_shipping_threshold > 0) fFsTh.value = String(acct.free_shipping_threshold);
+      }
+    }
     if (fBid && acct.price_multiplier) fBid.value = Number(acct.price_multiplier).toFixed(2);
     if (fSla && acct.turnaround_hours) fSla.value = String(acct.turnaround_hours);
     if (fStripe && !fStripe.value && acct.stripe_account_id) fStripe.value = acct.stripe_account_id;
@@ -2847,7 +2878,11 @@
       var opt = document.createElement('option');
       opt.value = p.machine_id;
       var mats = (p.supported_materials || ALL_MATERIALS).join('/');
-      opt.textContent = p.display_name + ' (' + p.region_code + ' · ' + mats + ' · ' + p.bond_ada + ' ADA)';
+      var cur = (p.shop_currency || 'USD').toUpperCase();
+      var fsNote = (p.free_shipping_enabled && p.free_shipping_threshold > 0)
+        ? (' · Free ship ' + p.free_shipping_threshold + ' ' + cur + '+')
+        : '';
+      opt.textContent = p.display_name + ' (' + p.region_code + ' · ' + cur + fsNote + ' · ' + mats + ')';
       if (p.machine_id === currentVal) opt.selected = true;
       sel.appendChild(opt);
     });
@@ -3134,7 +3169,21 @@
     });
   }
 
-  // Step 1: Save Shop Profile & Payouts (Once Per Account)
+  // Save Shop Profile (currency, free-shipping threshold, region, payouts)
+  var opShopCurSel = document.getElementById('opShopCurrency');
+  if (opShopCurSel) {
+    opShopCurSel.addEventListener('change', function () {
+      var lbl = document.getElementById('opFreeShipCurLbl');
+      if (lbl) lbl.textContent = opShopCurSel.value || 'USD';
+    });
+  }
+  var opFreeShipCb = document.getElementById('opFreeShipEnabled');
+  if (opFreeShipCb) {
+    opFreeShipCb.addEventListener('change', function () {
+      var th = document.getElementById('opFreeShipThreshold');
+      if (th) th.disabled = !opFreeShipCb.checked;
+    });
+  }
   var opProfForm = document.getElementById('opProfileForm');
   if (opProfForm) {
     opProfForm.addEventListener('submit', async function (e) {
@@ -3144,15 +3193,18 @@
       fd.forEach(function (v, k) { body[k] = v; });
       if (body.price_multiplier) body.price_multiplier = parseFloat(body.price_multiplier);
       if (body.turnaround_hours) body.turnaround_hours = parseInt(body.turnaround_hours, 10);
+      var fsCb = document.getElementById('opFreeShipEnabled');
+      var fsTh = document.getElementById('opFreeShipThreshold');
+      body.free_shipping_enabled = Boolean(fsCb && fsCb.checked);
+      body.free_shipping_threshold = body.free_shipping_enabled ? parseFloat((fsTh && fsTh.value) || '0') : 0;
       try {
         await api('/api/operator/profile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
-        toast('Shop profile & payouts saved!', 'ok');
+        toast('Shop profile saved!', 'ok');
         await loadPrinters();
-        setOperatorWizardStep(2);
       } catch (err) { toast(err.message, 'err'); }
     });
   }

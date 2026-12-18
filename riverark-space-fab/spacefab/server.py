@@ -543,7 +543,16 @@ class SpaceFabApp:
         if pref and pref != "AUTO":
             p = self.db.get_printer(pref)
             if p:
-                return [{"printer": p, "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+                p_thresh = float(p.get("free_shipping_threshold") or 0.0) if p.get("free_shipping_enabled") else None
+                p_comb = quote_combined_cart_shipping(
+                    ship_lines,
+                    shipping_method=shipping_method,
+                    print_subtotal_usd=total_print,
+                    region=buyer_region,
+                    free_ground_threshold_usd=p_thresh,
+                )
+                p_total = round(total_print + BASE_HANDLING_USD + float(p_comb["selected"]["price_usd"]), 2)
+                return [{"printer": p, "lines": priced_lines, "combined_shipping": p_comb, "total_usd": p_total}]
 
         all_royalty_ada = round(sum(float(x.get("royalty_ada") or 0.0) for x in priced_lines), 2)
         single_eligible = self.db.filter_eligible_printers(
@@ -558,7 +567,17 @@ class SpaceFabApp:
             required_royalty_ada=all_royalty_ada,
         )
         if single_eligible:
-            return [{"printer": single_eligible[0], "lines": priced_lines, "combined_shipping": combined, "total_usd": grand_total}]
+            top_p = single_eligible[0]
+            top_thresh = float(top_p.get("free_shipping_threshold") or 0.0) if top_p.get("free_shipping_enabled") else None
+            top_comb = quote_combined_cart_shipping(
+                ship_lines,
+                shipping_method=shipping_method,
+                print_subtotal_usd=total_print,
+                region=buyer_region,
+                free_ground_threshold_usd=top_thresh,
+            )
+            top_total = round(total_print + BASE_HANDLING_USD + float(top_comb["selected"]["price_usd"]), 2)
+            return [{"printer": top_p, "lines": priced_lines, "combined_shipping": top_comb, "total_usd": top_total}]
 
         # Greedy multi-operator split: assign each line to the best-priced/fastest compatible printer
         pool = self.db.filter_eligible_printers(
@@ -609,9 +628,17 @@ class SpaceFabApp:
             glines = buckets[mid]["lines"]
             g_print = round(sum(float(x["line_print_usd"]) for x in glines), 2)
             g_ship_lines = [{"grams": x["grams"], "volume_cm3": x["volume_cm3"], "quantity": x["quantity"]} for x in glines]
-            g_comb = quote_combined_cart_shipping(g_ship_lines, shipping_method=shipping_method, print_subtotal_usd=g_print, region=buyer_region)
+            gp = buckets[mid]["printer"]
+            g_thresh = float(gp.get("free_shipping_threshold") or 0.0) if gp.get("free_shipping_enabled") else None
+            g_comb = quote_combined_cart_shipping(
+                g_ship_lines,
+                shipping_method=shipping_method,
+                print_subtotal_usd=g_print,
+                region=buyer_region,
+                free_ground_threshold_usd=g_thresh,
+            )
             g_total = round(g_print + BASE_HANDLING_USD + float(g_comb["selected"]["price_usd"]), 2)
-            groups.append({"printer": buckets[mid]["printer"], "lines": glines, "combined_shipping": g_comb, "total_usd": g_total})
+            groups.append({"printer": gp, "lines": glines, "combined_shipping": g_comb, "total_usd": g_total})
         return groups
 
     def quote_cart(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -621,6 +648,7 @@ class SpaceFabApp:
         buyer_region = str(payload.get("buyer_region") or "US").strip().upper()
         buyer_zip = str(payload.get("shipping_zip") or "").strip()
         sort_strategy = str(payload.get("sort_strategy") or "best_value").strip().lower()
+        preferred_machine_id = str(payload.get("preferred_machine_id") or "").strip().upper()
         if not isinstance(raw_cart, list) or not raw_cart:
             return {
                 "items": [],
@@ -678,11 +706,13 @@ class SpaceFabApp:
         )
 
         shipment_plan: List[Dict[str, Any]] = []
+        operator_currency = "USD"
         try:
             groups = self._plan_cart_shipments(
                 priced_lines,
                 shipping_method=shipping_method,
                 buyer_region=buyer_region,
+                preferred_machine_id=preferred_machine_id,
                 buyer_zip=buyer_zip,
                 sort_strategy=sort_strategy,
             )
@@ -690,10 +720,16 @@ class SpaceFabApp:
                 ship_usd = round(sum(float(g["combined_shipping"]["selected"]["price_usd"]) for g in groups), 2)
                 handling_total = round(BASE_HANDLING_USD * len(groups), 2)
                 grand_total = round(total_print_usd + handling_total + ship_usd, 2)
+            elif len(groups) == 1:
+                handling_total = BASE_HANDLING_USD
+                combined = groups[0]["combined_shipping"]
+                ship_usd = float(combined["selected"]["price_usd"])
+                p0 = groups[0]["printer"]
+                operator_currency = str(p0.get("shop_currency") or "USD").upper()
+                pm0 = float(p0.get("price_multiplier") or 1.0)
+                grand_total = round(round(total_print_usd * pm0, 2) + handling_total + ship_usd, 2)
             else:
                 handling_total = BASE_HANDLING_USD
-                if eligible and eligible[0].get("bid_quote"):
-                    grand_total = float(eligible[0]["bid_quote"]["operator_total_usd"])
             for g in groups:
                 bq = g["printer"].get("bid_quote") or {}
                 shipment_plan.append(
@@ -701,8 +737,11 @@ class SpaceFabApp:
                         "machine_id": g["printer"]["machine_id"],
                         "display_name": g["printer"]["display_name"],
                         "region_code": g["printer"]["region_code"],
+                        "shop_currency": str(g["printer"].get("shop_currency") or "USD").upper(),
+                        "free_shipping_enabled": bool(g["printer"].get("free_shipping_enabled", False)),
+                        "free_shipping_threshold": float(g["printer"].get("free_shipping_threshold") or 0.0),
                         "item_count": len(g["lines"]),
-                        "total_usd": float(bq.get("operator_total_usd") or g["total_usd"]),
+                        "total_usd": float(g["total_usd"]),
                         "est_delivery_days": int(bq.get("est_delivery_days") or 4),
                         "price_multiplier": float(bq.get("price_multiplier") or g["printer"].get("price_multiplier") or 1.0),
                         "slash_multiplier": float(bq.get("slash_multiplier") or g["printer"].get("slash_multiplier") or 2.0),
@@ -719,6 +758,7 @@ class SpaceFabApp:
             "handling_usd": handling_total,
             "shipping_usd": ship_usd,
             "total_usd": grand_total,
+            "operator_currency": operator_currency,
             "total_grams": total_grams,
             "total_hours": total_hours,
             "total_volume_cm3": total_vol,
@@ -1120,6 +1160,7 @@ class SpaceFabApp:
             order_id=order_id,
             description=f"Adosia Space Fab ({card_method.upper()}): {order['model_name']}",
             application_fee_usd=app_fee,
+            currency=str(printer.get("shop_currency") or "USD").lower(),
         )
 
         now = int(time.time())

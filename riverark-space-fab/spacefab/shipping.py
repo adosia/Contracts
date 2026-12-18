@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 BOX_TARE_GRAMS = 95.0
-FREE_GROUND_THRESHOLD_USD = 50.0
+# Default is None (no global free shipping). Operators configure their own
+# per-shop free-shipping threshold in My Shop -> Shop Profile.
+FREE_GROUND_THRESHOLD_USD = 0.0
 
 REGIONAL_CARRIER_OVERRIDES: Dict[str, Dict[str, Dict[str, Any]]] = {
     "EU": {
@@ -116,13 +118,15 @@ def quote_shipping_options(
     total_volume_cm3: float = 0.0,
     subtotal_usd: float = 0.0,
     region: str = "US",
+    free_ground_threshold_usd: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     box = select_box_tier(total_volume_cm3 or (filament_grams * 0.9), filament_grams)
     tare = BOX_TARE_GRAMS if total_volume_cm3 <= 0 else float(box["tare_grams"])
     surcharge = 0.0 if total_volume_cm3 <= 0 else float(box["surcharge_usd"])
     parcel_grams = max(50.0, float(filament_grams) + tare)
     weight_blocks = max(0.0, (parcel_grams - 150.0) / 100.0)
-    qualifies_free_ground = subtotal_usd >= FREE_GROUND_THRESHOLD_USD
+    has_free_offer = free_ground_threshold_usd is not None and float(free_ground_threshold_usd) > 0.0
+    qualifies_free_ground = has_free_offer and float(subtotal_usd) >= float(free_ground_threshold_usd)
     reg_key = str(region or "US").strip().upper().split("-")[0]
     reg_ov = REGIONAL_CARRIER_OVERRIDES.get(reg_key, {})
 
@@ -158,11 +162,14 @@ def quote_combined_cart_shipping(
     shipping_method: str = "usps_ground",
     print_subtotal_usd: float = 0.0,
     region: str = "US",
+    free_ground_threshold_usd: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Calculate single-box combined shipping + savings vs shipping every item separately."""
     total_grams = sum(float(x.get("grams", 0.0)) for x in line_items)
     total_vol = sum(float(x.get("volume_cm3", 0.0)) for x in line_items)
     total_units = sum(max(1, int(x.get("quantity", 1))) for x in line_items)
+    has_free_offer = free_ground_threshold_usd is not None and float(free_ground_threshold_usd) > 0.0
+    threshold = round(float(free_ground_threshold_usd), 2) if has_free_offer else 0.0
 
     box = select_box_tier(total_vol or (total_grams * 0.9), total_grams)
     options = quote_shipping_options(
@@ -170,6 +177,7 @@ def quote_combined_cart_shipping(
         total_volume_cm3=total_vol or (total_grams * 0.9),
         subtotal_usd=print_subtotal_usd,
         region=region,
+        free_ground_threshold_usd=threshold if has_free_offer else None,
     )
     opt_map = {o["id"]: o for o in options}
     selected = opt_map.get(shipping_method) or opt_map["usps_ground"]
@@ -186,7 +194,7 @@ def quote_combined_cart_shipping(
     shipping_saved = round(max(0.0, separate_ship_usd - float(selected["price_usd"])), 2)
     combined_savings_usd = round(shipping_saved + handling_saved, 2)
 
-    free_remaining = round(max(0.0, FREE_GROUND_THRESHOLD_USD - print_subtotal_usd), 2)
+    free_remaining = round(max(0.0, threshold - print_subtotal_usd), 2) if has_free_offer else 0.0
     return {
         "box_tier": box["id"],
         "box_label": box["label"],
@@ -200,9 +208,10 @@ def quote_combined_cart_shipping(
         "shipping_savings_usd": shipping_saved,
         "handling_savings_usd": handling_saved,
         "combined_savings_usd": combined_savings_usd,
-        "free_ground_threshold_usd": FREE_GROUND_THRESHOLD_USD,
+        "free_shipping_enabled": has_free_offer,
+        "free_ground_threshold_usd": threshold,
         "free_ground_remaining_usd": free_remaining,
-        "free_ground_unlocked": free_remaining <= 0.0,
+        "free_ground_unlocked": bool(has_free_offer and free_remaining <= 0.0),
     }
 
 
