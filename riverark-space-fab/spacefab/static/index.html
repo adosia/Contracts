@@ -28,7 +28,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261218a" />
 </head>
 <body>
   <header class="topbar">
@@ -967,41 +967,37 @@
       <div id="opFleetWorkspace" style="display:none">
       <div class="op-topbar">
         <div>
-          <h2 class="op-title">Shop Setup, Bond &amp; Printers</h2>
-          <p class="op-sub">Set up your print shop once, lock one account-level ADA bond, and add as many printers as you want.</p>
+          <h2 class="op-title">Maker Shop Setup</h2>
+          <p class="op-sub">Three quick steps to start printing and earning USD.</p>
         </div>
-        <div class="op-header-actions">
-          <input id="opIconInput" type="file" accept=".png,.jpg,.jpeg,.webp" style="display:none" />
-          <button id="btnUploadOpIcon" class="btn btn-secondary btn-sm" type="button">Upload Shop Badge</button>
-          <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Cardano Wallet</button>
-        </div>
+        <input id="opIconInput" type="file" accept=".png,.jpg,.jpeg,.webp" style="display:none" />
       </div>
 
-      <!-- Account Summary Banner (Real Account Data Only - ZERO Dummy Data) -->
-      <div id="opAccountSummaryBar" class="op-acct-summary"></div>
+      <!-- Account Summary Banner (shown only once shop setup is live) -->
+      <div id="opAccountSummaryBar" class="op-acct-summary" style="display:none"></div>
 
       <!-- Clean 3-Step Guided Onboarding Stepper -->
       <div class="op-wizard-nav" id="opWizardNav">
         <button type="button" class="op-wiz-step active" data-wizstep="1" id="wizBtn1">
           <span class="wiz-num">1</span>
-          <span><strong>Shop &amp; Payouts</strong><small>Origin, SLA &amp; payouts (once)</small></span>
+          <span><strong>Your Shop</strong><small>Name &amp; shipping ZIP</small></span>
         </button>
         <button type="button" class="op-wiz-step" data-wizstep="2" id="wizBtn2">
           <span class="wiz-num">2</span>
-          <span><strong>One Account Bond</strong><small>Single ADA bond covers all printers</small></span>
+          <span><strong>Account Bond</strong><small>One refundable ADA bond</small></span>
         </button>
         <button type="button" class="op-wiz-step" data-wizstep="3" id="wizBtn3">
           <span class="wiz-num">3</span>
-          <span><strong>Your Printers</strong><small>Pick model &amp; filaments (10s each)</small></span>
+          <span><strong>Add Printers</strong><small>Model &amp; filaments</small></span>
         </button>
       </div>
 
-      <!-- STEP 1: SHOP PROFILE & PAYOUTS (ONCE PER ACCOUNT) -->
+      <!-- STEP 1: YOUR SHOP (3 SIMPLE FIELDS) -->
       <div id="opWizStep1" class="panel op-wiz-card active">
         <div class="panel-head">
           <div>
-            <h2>Step 1: Your Print Shop &amp; Payouts</h2>
-            <p>Configured once for your whole maker account and shared across all your printers.</p>
+            <h2>Step 1: Your Print Shop</h2>
+            <p>Where you ship from and how buyers see your shop.</p>
           </div>
         </div>
         <form id="opProfileForm">
@@ -1027,33 +1023,33 @@
               <label class="f-lbl">Origin Postal / ZIP Code</label>
               <input id="opShopZip" name="postal_code" type="text" placeholder="e.g. 33101 or 10115" required />
             </div>
-            <div>
-              <label class="f-lbl">Pricing Bid Rate</label>
-              <select id="opShopBid" name="price_multiplier">
-                <option value="0.85">0.85x (-15% Win More Orders)</option>
-                <option value="0.95">0.95x (-5% Competitive)</option>
-                <option value="1.00" selected>1.00x (Standard Rate)</option>
-                <option value="1.10">1.10x (+10% Margin)</option>
-                <option value="1.25">1.25x (+25% Premium)</option>
-              </select>
-            </div>
-            <div>
-              <label class="f-lbl">Ship-By Turnaround SLA</label>
-              <select id="opShopSla" name="turnaround_hours">
-                <option value="24">24 Hours (Fastest Dispatch)</option>
-                <option value="48" selected>48 Hours (Standard)</option>
-                <option value="72">72 Hours (Relaxed)</option>
-              </select>
-            </div>
           </div>
 
           <details class="pdp-drawer" style="margin-top:14px">
             <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">Optional: Live Payout Keys (Stripe Connect &amp; riverArk)</span>
-              <span class="pdp-drawer-val">Staging sandbox payouts work automatically if left blank</span>
+              <span class="pdp-drawer-title">Optional: Pricing Rate, Ship-By SLA, Badge &amp; Live Payout Keys</span>
+              <span class="pdp-drawer-val">Defaults: 1.00x rate &middot; 48h SLA &middot; Sandbox payouts</span>
             </summary>
             <div class="pdp-drawer-body">
               <div class="field-grid">
+                <div>
+                  <label class="f-lbl">Pricing Bid Rate</label>
+                  <select id="opShopBid" name="price_multiplier">
+                    <option value="0.85">0.85x (-15% Win More Orders)</option>
+                    <option value="0.95">0.95x (-5% Competitive)</option>
+                    <option value="1.00" selected>1.00x (Standard Rate)</option>
+                    <option value="1.10">1.10x (+10% Margin)</option>
+                    <option value="1.25">1.25x (+25% Premium)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="f-lbl">Ship-By Turnaround SLA</label>
+                  <select id="opShopSla" name="turnaround_hours">
+                    <option value="24">24 Hours (Fastest Dispatch)</option>
+                    <option value="48" selected>48 Hours (Standard)</option>
+                    <option value="72">72 Hours (Relaxed)</option>
+                  </select>
+                </div>
                 <div>
                   <label class="f-lbl">Stripe Connect Account ID (Card / Apple Pay)</label>
                   <input id="opStripeId" name="stripe_account_id" type="text" placeholder="acct_1... (blank = Sandbox)" />
@@ -1063,73 +1059,90 @@
                   <input id="opRiverArkKey" name="riverark_api_key" type="password" placeholder="16-char key from ark.riverark.io (blank = Sandbox)" />
                 </div>
               </div>
+              <div style="margin-top:10px">
+                <button id="btnUploadOpIcon" class="btn btn-secondary btn-sm" type="button">Upload Shop Corner Badge Icon</button>
+              </div>
             </div>
           </details>
 
-          <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px">
-            <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 22px">Save Shop Profile &amp; Continue</button>
+          <div style="margin-top:16px;display:flex;justify-content:flex-end">
+            <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 24px">Continue to Step 2 &rarr;</button>
           </div>
         </form>
       </div>
 
-      <!-- STEP 2: ONE ACCOUNT-LEVEL CARDANO ADA BOND -->
+      <!-- STEP 2: ONE ACCOUNT-LEVEL CARDANO ADA BOND (CLEAN 1-CLICK FLOW) -->
       <div id="opWizStep2" class="panel op-wiz-card">
         <div class="panel-head">
           <div>
-            <h2>Step 2: One Account ADA Bond</h2>
-            <p>Lock <strong>one</strong> ADA bond for your entire account (min 200 ADA). It covers every printer in your shop and sets your max active order value.</p>
+            <h2>Step 2: Lock One Account ADA Bond</h2>
+            <p>One refundable ADA bond (min 200 ADA) covers every printer in your shop and unlocks order volume.</p>
           </div>
-          <button id="btnWizConnectWallet" class="btn btn-secondary btn-sm" type="button">Connect Cardano Wallet</button>
+          <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Switch Wallet</button>
         </div>
 
         <div id="opBondStatusBox" class="op-bond-box"></div>
-        <div id="opContractInfo" class="hw-status" style="margin-top:10px"></div>
 
-        <form id="opBondForm" style="margin-top:14px">
-          <div class="op-form-grid">
-            <div>
-              <label class="f-lbl">Account Bond Amount (min 200 ADA)</label>
-              <input id="opBondAda" name="bond_ada" type="number" min="200" step="50" value="500" required />
+        <form id="opBondForm" style="margin-top:16px">
+          <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">
+            <div style="min-width:210px">
+              <label class="f-lbl">Bond Amount (ADA)</label>
+              <input id="opBondAda" name="bond_ada" type="number" min="200" step="50" value="200" required />
             </div>
-            <div>
-              <label class="f-lbl">Wallet B Royalty Gas ADA (for creator payouts)</label>
-              <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="5" value="25" />
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn btn-secondary btn-sm quick-bond-pill active" data-quick-bond="200">200 ADA</button>
+              <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="500">500 ADA</button>
+              <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="1000">1,000 ADA</button>
             </div>
-            <div class="field-full" style="grid-column:span 2">
-              <label class="f-lbl">Connected Cardano Wallet Address (auto-filled by Lace / Eternl / Nami)</label>
-              <input id="opBondAddr" name="cardano_address" type="text" placeholder="Click 'Sign &amp; Lock On-Chain (Wallet)' below to connect &amp; sign automatically" />
+            <div style="margin-left:auto">
+              <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:11px 24px" type="button">Lock Bond with Cardano Wallet</button>
             </div>
           </div>
 
-          <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button id="btnAcctTopup200" class="btn btn-secondary btn-sm" type="button">+200 ADA Bond</button>
-              <button id="btnAcctTopupGas" class="btn btn-secondary btn-sm" type="button">+25 ADA Royalty Gas</button>
-              <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA (MoonPay)</a>
+          <div id="opWalletConnectedLine" style="margin-top:10px;font-size:0.78rem;color:var(--text-3)">
+            Connects Eternl, Lace, Nami, or Vespr automatically when you click Lock Bond.
+          </div>
+          <div id="opWithdrawReceipt" class="hw-status" style="margin-top:10px"></div>
+
+          <!-- Hidden / managed bond controls (only expanded when needed or already bonded) -->
+          <div id="opActiveBondActions" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Retire Shop (7-Day Cooldown)</button>
               <button id="btnAcctCancelCooldown" class="btn btn-secondary btn-sm" type="button" style="display:none">Cancel Cooldown &amp; Resume</button>
               <button id="btnAcctWithdraw" class="btn btn-green btn-sm" type="button" style="display:none">Withdraw Bond to Wallet</button>
               <button id="btnWithdrawOnChain" class="btn btn-green btn-sm" type="button" style="display:none">Sign Withdraw On-Chain (Wallet)</button>
               <button id="btnAcctWithdrawStaging" class="btn btn-danger btn-sm" type="button" style="display:none">Test Instant Withdraw (Staging)</button>
             </div>
-            <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:10px 22px" type="button">Sign &amp; Lock On-Chain (Wallet)</button>
           </div>
-          <div id="opWithdrawReceipt" class="hw-status" style="margin-top:12px"></div>
 
           <details class="pdp-drawer" style="margin-top:14px">
             <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">Advanced: Already locked via Cardano CLI? Record Tx Hash</span>
-              <span class="pdp-drawer-val">Optional for CLI / Hardware Wallet operators</span>
+              <span class="pdp-drawer-title">More: Contract Details, Royalty Gas (Wallet B) &amp; Buy ADA</span>
+              <span class="pdp-drawer-val">Optional</span>
             </summary>
             <div class="pdp-drawer-body">
+              <div id="opContractInfo" class="hw-status" style="margin-bottom:10px"></div>
               <div class="field-grid">
+                <div>
+                  <label class="f-lbl">Cardano Wallet Address</label>
+                  <input id="opBondAddr" name="cardano_address" type="text" placeholder="Auto-filled by wallet" />
+                </div>
+                <div>
+                  <label class="f-lbl">Wallet B Royalty Gas ADA</label>
+                  <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="5" value="25" />
+                </div>
                 <div class="field-full">
-                  <label class="f-lbl">Submitted On-Chain Deposit Tx Hash</label>
-                  <input id="opBondTx" name="bond_tx_hash" type="text" placeholder="64-character Cardano tx hash" />
+                  <label class="f-lbl">CLI Bond Tx Hash (only if locked outside browser)</label>
+                  <input id="opBondTx" name="bond_tx_hash" type="text" placeholder="Optional 64-hex tx hash" />
                 </div>
               </div>
-              <div style="margin-top:10px;display:flex;justify-content:flex-end">
-                <button type="submit" class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px">Record Manual / CLI Bond</button>
+              <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button id="btnAcctTopup200" class="btn btn-secondary btn-sm" type="button">+200 ADA Bond</button>
+                  <button id="btnAcctTopupGas" class="btn btn-secondary btn-sm" type="button">+25 ADA Gas</button>
+                  <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA (MoonPay)</a>
+                </div>
+                <button type="submit" class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px">Save Manual / CLI Bond</button>
               </div>
             </div>
           </details>
@@ -1570,36 +1583,36 @@
        CARDANO WALLET (CIP-30) LINK MODAL
        ================================================================ -->
   <div id="walletModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="walletModalTitle">
-    <div class="pay-sheet" style="max-width:460px">
-      <div class="pay-sheet-head">
+    <div class="wallet-sheet">
+      <div class="wallet-sheet-head">
         <div>
-          <h3 id="walletModalTitle" style="margin:0;font-size:1.08rem;color:#09090b">Link Cardano Wallet (CIP-30)</h3>
-          <span style="font-size:0.78rem;color:#71717a">Used for Operator ADA Bonds &amp; Designer ADA Royalties</span>
+          <h3 id="walletModalTitle">Connect Cardano Wallet</h3>
+          <p>Select a browser wallet to sign bonds and payouts.</p>
         </div>
-        <button id="btnCloseWalletModal" class="btn-icon-light" type="button" aria-label="Close">&times;</button>
+        <button id="btnCloseWalletModal" class="wallet-close-btn" type="button" aria-label="Close">&times;</button>
       </div>
 
-      <div id="cip30DetectedWrap" class="cip30-grid"></div>
+      <div id="walletCurrentChip" class="wallet-current-chip" style="display:none"></div>
 
-      <div class="auth-divider"><span>or enter your Cardano address</span></div>
+      <div id="cip30DetectedWrap" class="wallet-list"></div>
 
-      <form id="walletManualForm" class="co-form">
-        <div>
-          <label class="co-lbl" for="walletAddrInput">Cardano Payout / Operator Address</label>
-          <input id="walletAddrInput" type="text" placeholder="addr1q... or addr_test1..." required />
-        </div>
-        <div>
-          <label class="co-lbl" for="walletHandleInput">Default Designer Handle (optional)</label>
-          <input id="walletHandleInput" type="text" placeholder="@yourhandle" />
-        </div>
-        <button class="btn btn-cta" type="submit">Save Linked Cardano Address</button>
-      </form>
+      <details id="walletManualDetails" class="wallet-manual-details">
+        <summary>Enter address manually instead</summary>
+        <form id="walletManualForm" class="wallet-manual-form">
+          <div>
+            <label class="f-lbl" for="walletAddrInput">Cardano Address</label>
+            <input id="walletAddrInput" type="text" placeholder="addr1... or addr_test1..." required />
+          </div>
+          <input id="walletHandleInput" type="hidden" value="" />
+          <button class="btn btn-secondary btn-sm" style="width:100%;margin-top:4px" type="submit">Save Address</button>
+        </form>
+      </details>
     </div>
   </div>
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js"></script>
-  <script src="/app.js"></script>
+  <script type="module" src="/cardano-tx.js?v=20261218a"></script>
+  <script src="/app.js?v=20261218a"></script>
 </body>
 </html>
