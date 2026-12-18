@@ -6,6 +6,7 @@
   <title>Adosia Space Fab - Decentralized 3D Manufacturing &amp; Kit Procurement</title>
   <meta name="description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs manufactured on demand by bonded 3D print makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="theme-color" content="#0b0f17" />
+  <link rel="canonical" href="__PUBLIC_ORIGIN__/" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png" />
@@ -15,16 +16,17 @@
   <meta property="og:title" content="Adosia Space Fab - On-Demand 3D Printed Kits &amp; Custom Parts" />
   <meta property="og:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta property="og:url" content="__PUBLIC_ORIGIN__/" />
-  <meta property="og:image" content="__PUBLIC_ORIGIN__/assets/og-share.png" />
-  <meta property="og:image:secure_url" content="__PUBLIC_ORIGIN__/assets/og-share.png" />
-  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
+  <meta property="og:image:secure_url" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
+  <meta property="og:image:type" content="image/jpeg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
   <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:url" content="__PUBLIC_ORIGIN__/" />
   <meta name="twitter:title" content="Adosia Space Fab - On-Demand 3D Printed Kits &amp; Custom Parts" />
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
-  <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.png" />
+  <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -1038,10 +1040,14 @@
               <button id="btnAcctTopup200" class="btn btn-secondary btn-sm" type="button">+200 ADA Bond</button>
               <button id="btnAcctTopupGas" class="btn btn-secondary btn-sm" type="button">+25 ADA Royalty Gas</button>
               <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA (MoonPay)</a>
-              <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Request 7-Day Cooldown</button>
+              <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Retire Shop (7-Day Cooldown)</button>
+              <button id="btnAcctCancelCooldown" class="btn btn-secondary btn-sm" type="button" style="display:none">Cancel Cooldown &amp; Resume</button>
+              <button id="btnAcctWithdraw" class="btn btn-green btn-sm" type="button" style="display:none">Withdraw Bond to Wallet</button>
+              <button id="btnAcctWithdrawStaging" class="btn btn-danger btn-sm" type="button" style="display:none">Test Instant Withdraw (Staging)</button>
             </div>
             <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 22px">Save Account Bond &amp; Continue</button>
           </div>
+          <div id="opWithdrawReceipt" class="hw-status" style="margin-top:12px"></div>
         </form>
       </div>
 

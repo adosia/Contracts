@@ -2503,9 +2503,20 @@ class SpaceFabDB:
         ta = clamp_turnaround_hours(acct.get("turnaround_hours", 48))
 
         shop_done = bool(str(acct.get("shop_name") or "").strip() and str(acct.get("region_code") or "").strip() and str(acct.get("postal_code") or "").strip())
-        bond_done = bool(bond_ada >= MIN_BOND_ADA and acct.get("bond_status") != "Cooldown")
+        raw_status = str(acct.get("bond_status") or "Unbonded")
+        bond_done = bool(bond_ada >= MIN_BOND_ADA and raw_status not in ("Cooldown", "Retired"))
         printers_done = len(printers) > 0
         ready = shop_done and bond_done and printers_done
+        now_ts = int(time.time())
+        unlock_at = acct.get("cooldown_unlock_at")
+        cd_rem = max(0, int(unlock_at) - now_ts) if (raw_status == "Cooldown" and unlock_at) else 0
+        cd_ready = bool(raw_status == "Cooldown" and bond_ll > 0 and cd_rem == 0)
+        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+        display_status = (
+            "Active"
+            if bond_done
+            else (raw_status if raw_status in ("Cooldown", "Retired") else "Unbonded")
+        )
 
         return {
             "user_id": uid,
@@ -2518,9 +2529,12 @@ class SpaceFabDB:
             "bond_lovelace": bond_ll,
             "bond_ada": bond_ada,
             "min_bond_ada": int(MIN_BOND_ADA),
-            "bond_status": "Active" if bond_done else (str(acct.get("bond_status") or "Unbonded") if acct.get("bond_status") == "Cooldown" else "Unbonded"),
+            "bond_status": display_status,
             "bond_tx_hash": str(acct.get("bond_tx_hash") or ""),
-            "cooldown_unlock_at": acct.get("cooldown_unlock_at"),
+            "cooldown_unlock_at": unlock_at,
+            "cooldown_remaining_seconds": cd_rem,
+            "cooldown_ready": cd_ready,
+            "can_staging_fast_withdraw": cur_env in ("development", "staging"),
             "order_cap_usd": order_cap_usd,
             "active_exposure_usd": round(total_exposure_usd, 2),
             "available_cap_usd": avail_cap_usd,
@@ -2740,6 +2754,9 @@ class SpaceFabDB:
     def request_operator_cooldown(self, user_id: str) -> Dict[str, Any]:
         """Begin 7-day cooldown on the operator's single account bond and pause all owned printers."""
         uid = str(user_id or "").strip()
+        acct = self.get_operator_account(uid)
+        if acct.get("bond_lovelace", 0) <= 0:
+            raise ValueError("No bonded ADA to withdraw.")
         unlock_at = int(time.time()) + COOLDOWN_SECONDS
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -2748,6 +2765,73 @@ class SpaceFabDB:
             )
             self._sync_account_to_printers(conn, uid)
         return self.get_operator_account(uid)
+
+    def cancel_operator_cooldown(self, user_id: str) -> Dict[str, Any]:
+        """Cancel cooldown before withdrawal and reactivate all owned printers."""
+        uid = str(user_id or "").strip()
+        acct = self.get_operator_account(uid)
+        if acct.get("bond_ada", 0) < MIN_BOND_ADA:
+            raise ValueError(f"At least {int(MIN_BOND_ADA)} ADA is required to reactivate your shop.")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE operator_accounts SET bond_status = 'Active', cooldown_unlock_at = NULL, updated_at = ? WHERE user_id = ?",
+                (int(time.time()), uid),
+            )
+            self._sync_account_to_printers(conn, uid)
+        return self.get_operator_account(uid)
+
+    def withdraw_operator_bond(self, user_id: str, force_staging: bool = False) -> Dict[str, Any]:
+        """Retire shop and return 100% of bonded ADA after 7-day cooldown clears."""
+        uid = str(user_id or "").strip()
+        acct = self.get_operator_account(uid)
+        if acct.get("active_exposure_usd", 0.0) > 0:
+            raise ValueError(
+                f"Cannot withdraw bond while ${acct['active_exposure_usd']:.2f} of paid orders are still unshipped. Ship or release active orders first."
+            )
+        if acct.get("bond_status") != "Cooldown":
+            raise ValueError("Start the 7-day cooldown first before withdrawing your bond.")
+        bond_ll = int(acct.get("bond_lovelace") or 0)
+        if bond_ll <= 0:
+            raise ValueError("Bond balance is already 0 ADA.")
+        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+        allow_fast = bool(force_staging) and cur_env in ("development", "staging")
+        rem = int(acct.get("cooldown_remaining_seconds") or 0)
+        if rem > 0 and not allow_fast:
+            hrs = max(1, (rem + 3599) // 3600)
+            raise ValueError(f"Cooldown has ~{hrs} hours remaining before withdrawal unlocks.")
+
+        withdrawn_ada = round(bond_ll / LOVELACE_PER_ADA, 2)
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE operator_accounts
+                SET bond_lovelace = 0,
+                    bond_status = 'Retired',
+                    cooldown_unlock_at = NULL,
+                    updated_at = ?
+                WHERE user_id = ?
+                """,
+                (now, uid),
+            )
+            conn.execute(
+                """
+                UPDATE printers
+                SET bond_lovelace = 0,
+                    status = 'Inactive',
+                    cooldown_unlock_at = NULL
+                WHERE owner_user_id = ?
+                """,
+                (uid,),
+            )
+        return {
+            "withdrawn_ada": withdrawn_ada,
+            "withdrawn_lovelace": bond_ll,
+            "cardano_address": acct.get("cardano_address") or "",
+            "retired_at": now,
+            "aiken_redeemer": {"constructor": 6, "fields": []},
+            "account": self.get_operator_account(uid),
+        }
 
     def update_printer_hardware(self, machine_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Attach or update optional LAN / REST / MQTT bridge settings on an existing printer."""

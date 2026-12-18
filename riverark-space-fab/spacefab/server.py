@@ -2028,16 +2028,36 @@ def make_handler(app: SpaceFabApp):
             if clean == "index.html":
                 origin = self._request_origin().rstrip("/")
                 data = data.replace(b"__PUBLIC_ORIGIN__", origin.encode("utf-8"))
-            if target.suffix.lower() == ".ico":
+            suf = target.suffix.lower()
+            if suf == ".ico":
                 ctype = "image/x-icon"
+            elif suf == ".html":
+                ctype = "text/html; charset=utf-8"
+            elif suf in (".jpg", ".jpeg"):
+                ctype = "image/jpeg"
+            elif suf == ".txt":
+                ctype = "text/plain; charset=utf-8"
             else:
                 ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             self.send_response(HTTPStatus.OK)
-            self._send_security_headers()
+            if suf in (".png", ".jpg", ".jpeg", ".webp", ".ico"):
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+                self.send_header("Access-Control-Allow-Origin", "*")
+            else:
+                self._send_security_headers()
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if not getattr(self, "_is_head_request", False):
+                self.wfile.write(data)
+
+        def do_HEAD(self) -> None:
+            self._is_head_request = True
+            try:
+                self.do_GET()
+            finally:
+                self._is_head_request = False
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
@@ -3054,6 +3074,32 @@ def make_handler(app: SpaceFabApp):
                         return
                     acct = app.db.request_operator_cooldown(user["user_id"])
                     self._send_json(200, {"account": acct})
+                    return
+
+                if path == "/api/operator/bond/cancel-cooldown":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
+                        return
+                    acct = app.db.cancel_operator_cooldown(user["user_id"])
+                    self._send_json(200, {"account": acct})
+                    return
+
+                if path == "/api/operator/bond/withdraw":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to withdraw your account ADA bond."})
+                        return
+                    body = self._read_json()
+                    res = app.db.withdraw_operator_bond(
+                        user["user_id"],
+                        force_staging=bool(body.get("force_staging", False)),
+                    )
+                    self._send_json(200, {"ok": True, **res})
                     return
 
                 m_hw = re.match(r"^/api/printers/([^/]+)/hardware$", path)
