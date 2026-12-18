@@ -1,9 +1,11 @@
 use aiken/collection/list
 use aiken/crypto.{VerificationKey, VerificationKeyHash, verify_ed25519_signature}
 use aiken/primitive/bytearray
-use cardano/address.{Address, VerificationKey as VkCred}
+use cardano/address.{Address, Script, VerificationKey as VkCred}
 use cardano/assets.{lovelace_of}
-use cardano/transaction.{InlineDatum, Output, OutputReference, Transaction, find_input}
+use cardano/transaction.{
+  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, find_input,
+}
 
 /// Parameters compiled into the Adosia Test-Print Bounty Pool validator.
 ///
@@ -161,4 +163,246 @@ validator test_print_pool(params: PoolParams) {
   else(_) {
     fail
   }
+}
+
+// -----------------------------------------------------------------------------
+// Unit Tests (Cross-Language Ed25519 Parity with Space Fab Python Oracle)
+// -----------------------------------------------------------------------------
+
+const pool_test_oracle_vkey: ByteArray =
+  #"d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+
+const pool_test_sponsor_pkh: ByteArray =
+  #"11111111111111111111111111111111111111111111111111111111"
+
+const pool_test_operator_pkh: ByteArray =
+  #"22222222222222222222222222222222222222222222222222222222"
+
+const pool_test_script_hash: ByteArray =
+  #"33333333333333333333333333333333333333333333333333333333"
+
+const pool_test_evidence_hash: ByteArray =
+  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+const pool_test_claim_sig: ByteArray =
+  #"18985edb6a9d298795f488d062f22d66fb84f34fd0888a1a04e1c3f8b1c5d6ebd526184ff9e423b2b740901a887d880f13db624ca143b1a32231512ec579750a"
+
+fn pool_test_params() -> PoolParams {
+  PoolParams {
+    oracle_vkey: pool_test_oracle_vkey,
+    sponsor_pkh: pool_test_sponsor_pkh,
+  }
+}
+
+fn pool_test_addr() -> Address {
+  Address {
+    payment_credential: Script(pool_test_script_hash),
+    stake_credential: None,
+  }
+}
+
+fn pool_test_ref() -> OutputReference {
+  OutputReference {
+    transaction_id: #"8888888888888888888888888888888888888888888888888888888888888888",
+    output_index: 0,
+  }
+}
+
+fn pool_base_datum() -> PoolDatum {
+  PoolDatum { claim_nonce: 0, total_claimed_lovelace: 0, claims_paid: 0 }
+}
+
+fn make_pool_input(datum: PoolDatum, lovelace: Int) -> Input {
+  Input {
+    output_reference: pool_test_ref(),
+    output: Output {
+      address: pool_test_addr(),
+      value: assets.from_lovelace(lovelace),
+      datum: InlineDatum(datum),
+      reference_script: None,
+    },
+  }
+}
+
+fn make_pool_output(datum: PoolDatum, lovelace: Int) -> Output {
+  Output {
+    address: pool_test_addr(),
+    value: assets.from_lovelace(lovelace),
+    datum: InlineDatum(datum),
+    reference_script: None,
+  }
+}
+
+test fund_pool_increases_balance_and_preserves_datum() {
+  let datum = pool_base_datum()
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(datum, 150_000_000)],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    FundPool { added_lovelace: 50_000_000 },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test fund_pool_rejects_datum_tampering() fail {
+  let datum = pool_base_datum()
+  let tampered = PoolDatum { claim_nonce: 1, total_claimed_lovelace: 0, claims_paid: 0 }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(tampered, 150_000_000)],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    FundPool { added_lovelace: 50_000_000 },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_pays_operator_and_increments_nonce() {
+  let datum = pool_base_datum()
+  let next_datum =
+    PoolDatum {
+      claim_nonce: 1,
+      total_claimed_lovelace: 5_000_000,
+      claims_paid: 1,
+    }
+  let op_out =
+    Output {
+      address: address.from_verification_key(pool_test_operator_pkh),
+      value: assets.from_lovelace(5_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      signature: pool_test_claim_sig,
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_forged_signature() fail {
+  let datum = pool_base_datum()
+  let next_datum =
+    PoolDatum {
+      claim_nonce: 1,
+      total_claimed_lovelace: 5_000_000,
+      claims_paid: 1,
+    }
+  let op_out =
+    Output {
+      address: address.from_verification_key(pool_test_operator_pkh),
+      value: assets.from_lovelace(5_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      signature: #"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_underpaid_operator() fail {
+  let datum = pool_base_datum()
+  let next_datum =
+    PoolDatum {
+      claim_nonce: 1,
+      total_claimed_lovelace: 5_000_000,
+      claims_paid: 1,
+    }
+  let op_out =
+    Output {
+      address: address.from_verification_key(pool_test_operator_pkh),
+      value: assets.from_lovelace(2_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      signature: pool_test_claim_sig,
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test withdraw_pool_requires_sponsor_signature() {
+  let datum = pool_base_datum()
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      extra_signatories: [pool_test_sponsor_pkh],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    WithdrawPool,
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test withdraw_pool_rejects_non_sponsor() fail {
+  let datum = pool_base_datum()
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      extra_signatories: [pool_test_operator_pkh],
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    WithdrawPool,
+    pool_test_ref(),
+    tx,
+  )
 }

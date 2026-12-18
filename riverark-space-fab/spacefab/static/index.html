@@ -842,10 +842,12 @@
                   <label class="f-lbl">Note</label>
                   <input id="bpDepositNotes" type="text" placeholder="e.g. Preprod/Mainnet launch test-print pool" />
                 </div>
-                <div style="display:flex;align-items:flex-end">
-                  <button class="btn btn-cta btn-sm" style="width:auto;padding:9px 16px" type="submit">Deposit ADA to Pool</button>
+                <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">
+                  <button id="btnDepositPoolOnChain" class="btn btn-cta btn-sm" style="width:auto;padding:9px 14px" type="button">Sign &amp; Deposit On-Chain (Wallet)</button>
+                  <button class="btn btn-secondary btn-sm" style="width:auto;padding:9px 14px" type="submit">Record Deposit</button>
                 </div>
               </form>
+              <div id="bpDepositOnChainStatus" class="hw-status" style="margin-top:10px"></div>
             </div>
           </details>
         </div>
@@ -1062,6 +1064,7 @@
         </div>
 
         <div id="opBondStatusBox" class="op-bond-box"></div>
+        <div id="opContractInfo" class="hw-status" style="margin-top:10px"></div>
 
         <form id="opBondForm" style="margin-top:14px">
           <div class="op-form-grid">
@@ -1091,9 +1094,13 @@
               <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Retire Shop (7-Day Cooldown)</button>
               <button id="btnAcctCancelCooldown" class="btn btn-secondary btn-sm" type="button" style="display:none">Cancel Cooldown &amp; Resume</button>
               <button id="btnAcctWithdraw" class="btn btn-green btn-sm" type="button" style="display:none">Withdraw Bond to Wallet</button>
+              <button id="btnWithdrawOnChain" class="btn btn-green btn-sm" type="button" style="display:none">Sign Withdraw On-Chain (Wallet)</button>
               <button id="btnAcctWithdrawStaging" class="btn btn-danger btn-sm" type="button" style="display:none">Test Instant Withdraw (Staging)</button>
             </div>
-            <button type="submit" class="btn btn-cta" style="width:auto;padding:10px 22px">Save Account Bond &amp; Continue</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:10px 18px" type="button">Sign &amp; Lock On-Chain (Wallet)</button>
+              <button type="submit" class="btn btn-secondary" style="width:auto;padding:10px 18px">Save Bond</button>
+            </div>
           </div>
           <div id="opWithdrawReceipt" class="hw-status" style="margin-top:12px"></div>
         </form>
@@ -1562,6 +1569,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
+  <script type="module" src="/cardano-tx.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -201,6 +201,23 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             )
         )
 
+        # Cross-language parity with `printer-bond/validators/test_print_pool.ak`
+        tp_claim = oracle.sign_test_print_claim(
+            operator_pkh_hex="22" * 28,
+            claim_nonce=0,
+            reward_lovelace=5_000_000,
+            evidence_sha256_hex="dd" * 32,
+        )
+        self.assertEqual(
+            tp_claim["signature_hex"],
+            "18985edb6a9d298795f488d062f22d66fb84f34fd0888a1a04e1c3f8b1c5d6ebd526184ff9e423b2b740901a887d880f13db624ca143b1a32231512ec579750a",
+        )
+        self.assertTrue(
+            Ed25519ShippingOracle.verify(
+                tp_claim["oracle_vkey"], tp_claim["message_hex"], tp_claim["signature_hex"]
+            )
+        )
+
 
 class TestSTLCatalog(unittest.TestCase):
     def test_ascii_cube_volume_and_quote(self) -> None:

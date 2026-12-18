@@ -191,6 +191,7 @@
       renderSelectedItem(true);
       setTimeout(function () { viewer.render(); }, 30);
     }
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
   document.querySelectorAll('.tab-btn').forEach(function (btn) {
@@ -1370,7 +1371,7 @@
           state.activePartIndex = -1;
           renderCatalogStrip();
           renderSelectedItem(true);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          window.scrollTo({ top: 0, behavior: 'instant' });
         }
       });
       strip.appendChild(card);
@@ -2480,6 +2481,11 @@
     if (wdStageBtn) {
       wdStageBtn.style.display = (isCooldown && !acct.cooldown_ready && acct.can_staging_fast_withdraw) ? 'inline-flex' : 'none';
     }
+    var wdChainBtn = document.getElementById('btnWithdrawOnChain');
+    if (wdChainBtn) {
+      wdChainBtn.style.display = (isCooldown && acct.cooldown_ready) ? 'inline-flex' : 'none';
+    }
+    loadCardanoContractInfo();
 
     var bondBox = document.getElementById('opBondStatusBox');
     if (bondBox) {
@@ -2988,6 +2994,160 @@
   if (btnAcctWd) btnAcctWd.addEventListener('click', function () { triggerOperatorWithdraw(false); });
   var btnAcctWdStage = document.getElementById('btnAcctWithdrawStaging');
   if (btnAcctWdStage) btnAcctWdStage.addEventListener('click', function () { triggerOperatorWithdraw(true); });
+
+  // ---------------------------------------------------------------------------
+  // Live Cardano Plutus V3 CIP-30 Wallet Transaction Wiring (Koios + Lucid)
+  // ---------------------------------------------------------------------------
+
+  async function loadCardanoContractInfo() {
+    var box = document.getElementById('opContractInfo');
+    if (!box || box.dataset.loaded === '1') return;
+    try {
+      var bp = await api('/api/cardano/blueprint');
+      if (!bp || !bp.ready) return;
+      box.dataset.loaded = '1';
+      box.className = 'hw-status show';
+      box.innerHTML =
+        '<strong>Cardano ' + escapeHtml(bp.network) + ' Plutus V3 Contract Live (Koios)</strong> &middot; ' +
+        'Policy: <code class="mono">' + escapeHtml((bp.policy_id || '').slice(0, 16)) + '...</code> &middot; ' +
+        'Script: <code class="mono">' + escapeHtml((bp.bond_script_address || '').slice(0, 22)) + '...</code>';
+    } catch (_) {}
+  }
+
+  var btnLockOnChain = document.getElementById('btnLockBondOnChain');
+  if (btnLockOnChain) {
+    btnLockOnChain.addEventListener('click', async function () {
+      var rec = document.getElementById('opWithdrawReceipt');
+      if (!window.AdosiaCardanoTx) {
+        toast('Cardano transaction builder is still loading. Try again in a second.', 'err');
+        return;
+      }
+      var bondAda = parseFloat(document.getElementById('opBondAda').value || '500');
+      var acct = state.operatorAccount || {};
+      var accountId = (acct.shop_name || (state.authUser && state.authUser.user_id) || 'ADOSIA-SHOP').toUpperCase().replace(/[^A-Z0-9-]+/g, '-').slice(0, 24);
+      var regionCode = acct.region_code || (document.getElementById('opShopRegion') && document.getElementById('opShopRegion').value) || 'US-EAST';
+      btnLockOnChain.disabled = true;
+      if (rec) {
+        rec.className = 'hw-status show';
+        rec.textContent = 'Building Plutus V3 transaction and waiting for Cardano wallet signature...';
+      }
+      try {
+        var txRes = await window.AdosiaCardanoTx.lockBondOnChain({
+          accountId: accountId,
+          regionCode: regionCode,
+          bondAda: bondAda,
+        });
+        document.getElementById('opBondAddr').value = txRes.walletAddress || '';
+        document.getElementById('opBondTx').value = txRes.txHash || '';
+        await api('/api/operator/bond', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cardano_address: txRes.walletAddress,
+            operator_pkh: txRes.operatorPkh,
+            bond_ada: txRes.bondAda,
+            royalty_wallet_ada: parseFloat(document.getElementById('opRoyaltyGasAda').value || '0'),
+            bond_tx_hash: txRes.txHash,
+          }),
+        });
+        toast('Submitted ' + txRes.action + ' on Cardano ' + txRes.network + '!', 'ok');
+        if (rec) {
+          rec.className = 'hw-status show ok';
+          rec.innerHTML = 'On-chain ' + escapeHtml(txRes.action) + ' submitted (' + txRes.bondAda + ' ADA)! Tx: <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 20)) + '...</a>';
+        }
+        await loadPrinters();
+      } catch (err) {
+        toast(err.message, 'err');
+        if (rec) {
+          rec.className = 'hw-status show err';
+          rec.textContent = err.message;
+        }
+      } finally {
+        btnLockOnChain.disabled = false;
+      }
+    });
+  }
+
+  var btnWithdrawChain = document.getElementById('btnWithdrawOnChain');
+  if (btnWithdrawChain) {
+    btnWithdrawChain.addEventListener('click', async function () {
+      var rec = document.getElementById('opWithdrawReceipt');
+      if (!window.AdosiaCardanoTx) return;
+      btnWithdrawChain.disabled = true;
+      if (rec) {
+        rec.className = 'hw-status show';
+        rec.textContent = 'Building Plutus V3 Withdraw transaction and waiting for wallet signature...';
+      }
+      try {
+        var txRes = await window.AdosiaCardanoTx.withdrawBondOnChain({});
+        await api('/api/operator/bond/withdraw', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force_staging: false }),
+        });
+        toast('Bond withdrawn on Cardano ' + txRes.network + '!', 'ok');
+        if (rec) {
+          rec.className = 'hw-status show ok';
+          rec.innerHTML = 'On-chain Withdraw submitted! Tx: <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 20)) + '...</a>';
+        }
+        await loadPrinters();
+      } catch (err) {
+        toast(err.message, 'err');
+        if (rec) {
+          rec.className = 'hw-status show err';
+          rec.textContent = err.message;
+        }
+      } finally {
+        btnWithdrawChain.disabled = false;
+      }
+    });
+  }
+
+  var btnDepositChain = document.getElementById('btnDepositPoolOnChain');
+  if (btnDepositChain) {
+    btnDepositChain.addEventListener('click', async function () {
+      var box = document.getElementById('bpDepositOnChainStatus');
+      if (!window.AdosiaCardanoTx) {
+        toast('Cardano transaction builder is still loading. Try again in a second.', 'err');
+        return;
+      }
+      var amt = parseFloat(document.getElementById('bpDepositAda').value || '100');
+      var notes = (document.getElementById('bpDepositNotes').value || '').trim();
+      btnDepositChain.disabled = true;
+      if (box) {
+        box.className = 'hw-status show';
+        box.textContent = 'Building Plutus V3 Bounty Pool deposit transaction and waiting for wallet signature...';
+      }
+      try {
+        var txRes = await window.AdosiaCardanoTx.depositBountyPoolOnChain({ amountAda: amt });
+        document.getElementById('bpDepositTx').value = txRes.txHash || '';
+        await api('/api/bounty-pool/deposit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount_ada: txRes.amountAda,
+            cardano_address: txRes.walletAddress,
+            tx_hash: txRes.txHash,
+            notes: notes || ('On-chain ' + txRes.network + ' deposit'),
+          }),
+        });
+        toast('Deposited ' + txRes.amountAda + ' ADA on Cardano ' + txRes.network + '!', 'ok');
+        if (box) {
+          box.className = 'hw-status show ok';
+          box.innerHTML = 'Deposited ' + txRes.amountAda + ' ADA on-chain! Tx: <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 20)) + '...</a>';
+        }
+        await loadBountyPool();
+      } catch (err) {
+        toast(err.message, 'err');
+        if (box) {
+          box.className = 'hw-status show err';
+          box.textContent = err.message;
+        }
+      } finally {
+        btnDepositChain.disabled = false;
+      }
+    });
+  }
 
   // Step 3: Dead-Simple 10-Second Add Printer
   var printerFormEl = document.getElementById('printerForm');

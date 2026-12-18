@@ -2345,6 +2345,66 @@ def make_handler(app: SpaceFabApp):
                     self._send_json(200, summary)
                     return
 
+                if path == "/api/cardano/blueprint":
+                    net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+                    if net not in ("preprod", "mainnet"):
+                        net = "preprod"
+                    koios_url = (os.environ.get("KOIOS_URL") or "").strip() or (
+                        "https://api.koios.rest/api/v1"
+                        if net == "mainnet"
+                        else "https://preprod.koios.rest/api/v1"
+                    )
+                    explorer_prefix = (
+                        "https://cardanoscan.io/transaction/"
+                        if net == "mainnet"
+                        else "https://preprod.cardanoscan.io/transaction/"
+                    )
+                    bp_dirs = [
+                        Path(__file__).resolve().parents[2] / "printer-bond",
+                        Path(__file__).resolve().parent / "blueprints",
+                    ]
+                    manifest: Dict[str, Any] = {}
+                    bond_cbor = ""
+                    for d in bp_dirs:
+                        mf = d / "deployment.json"
+                        bp = d / "plutus.deployed.json"
+                        if mf.is_file() and bp.is_file():
+                            manifest = json.loads(mf.read_text(encoding="utf-8"))
+                            bp_json = json.loads(bp.read_text(encoding="utf-8"))
+                            for v in bp_json.get("validators", []):
+                                if str(v.get("title") or "").startswith("printer_bond.printer_bond."):
+                                    bond_cbor = str(v.get("compiledCode") or "")
+                                    break
+                            if bond_cbor:
+                                break
+                    default_bond_addr = (
+                        manifest.get("mainnet_address")
+                        if net == "mainnet"
+                        else manifest.get("preprod_address")
+                    ) or ""
+                    bond_addr = (os.environ.get("ADOSIA_BOND_SCRIPT_ADDRESS") or default_bond_addr).strip()
+                    bounty_addr = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or bond_addr).strip()
+                    self._send_json(
+                        200,
+                        {
+                            "network": "Mainnet" if net == "mainnet" else "Preprod",
+                            "network_lower": net,
+                            "provider": "koios",
+                            "koios_url": koios_url,
+                            "explorer_tx_prefix": explorer_prefix,
+                            "plutus_version": "PlutusV3",
+                            "policy_id": str(manifest.get("policy_id") or ""),
+                            "bond_script_address": bond_addr,
+                            "bounty_pool_address": bounty_addr,
+                            "bond_validator_cbor": bond_cbor,
+                            "min_bond_lovelace": int((manifest.get("params") or {}).get("min_bond_lovelace") or 200_000_000),
+                            "cooldown_ms": int((manifest.get("params") or {}).get("cooldown_ms") or 604_800_000),
+                            "oracle_vkey": str((manifest.get("params") or {}).get("oracle_vkey") or app.oracle.vkey_hex),
+                            "ready": bool(bond_cbor and bond_addr),
+                        },
+                    )
+                    return
+
                 if path == "/api/designer/earnings":
                     earnings = app.db.list_designer_earnings()
                     atts = app.db.list_attestations()
