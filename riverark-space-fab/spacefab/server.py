@@ -2484,6 +2484,16 @@ def make_handler(app: SpaceFabApp):
                     email = str(body.get("email") or "").strip().lower()
                     display_name = str(body.get("display_name") or "").strip()
                     intended_role = str(body.get("intended_role") or "buyer").strip().lower()
+                    cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+                    if cur_env in ("staging", "production") and not app.auth.smtp_live:
+                        self._send_json(
+                            503,
+                            {
+                                "error": "Email sign-in requires SMTP configuration (ADOSIA_SMTP_HOST / USER / PASS) on staging and production.",
+                                "smtp_live": False,
+                            },
+                        )
+                        return
                     raw_tok, tok_hash = app.auth.generate_magic_token()
                     app.db.create_magic_link(
                         token_hash=tok_hash,
@@ -2502,7 +2512,7 @@ def make_handler(app: SpaceFabApp):
                             "email": email,
                             "intended_role": intended_role,
                             "expires_in_seconds": 900,
-                            "dev_verify_url": "" if sent else verify_url,
+                            "dev_verify_url": "" if (sent or cur_env in ("staging", "production")) else verify_url,
                         },
                     )
                     return
