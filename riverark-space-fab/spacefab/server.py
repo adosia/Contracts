@@ -2024,7 +2024,13 @@ def make_handler(app: SpaceFabApp):
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             data = target.read_bytes()
-            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            if clean == "index.html":
+                origin = self._request_origin().rstrip("/")
+                data = data.replace(b"__PUBLIC_ORIGIN__", origin.encode("utf-8"))
+            if target.suffix.lower() == ".ico":
+                ctype = "image/x-icon"
+            else:
+                ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             self.send_response(HTTPStatus.OK)
             self._send_security_headers()
             self.send_header("Content-Type", ctype)
@@ -3248,7 +3254,9 @@ def render_buyer_tracking_html(order: Dict[str, Any], printer: Dict[str, Any]) -
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Order {e(order['order_id'])} - Adosia Space Fab</title>
-<link rel="icon" type="image/png" href="/assets/adosia-icon.png"/>
+<link rel="icon" href="/favicon.ico" sizes="any"/>
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png"/>
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"/>
 <link rel="stylesheet" href="/styles.css"/></head>
 <body style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px">
   <div class="panel" style="max-width:620px;width:100%">
