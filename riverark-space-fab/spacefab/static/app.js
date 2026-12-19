@@ -120,7 +120,9 @@
   }
 
   function itemKey(item) {
-    return item.item_type + ':' + item.model_id;
+    if (item && item.design_key) return item.design_key;
+    if (item && item.item_type === 'pack') return 'pack:' + item.pack_id;
+    return item.item_type + ':' + (item.kit_id || item.model_id);
   }
 
   function round2(n) { return Math.round(n * 100) / 100; }
@@ -768,6 +770,11 @@
         ? '<span class="royalty-free-tag" title="0% creator royalty fee when paying with riverArk"><i></i>0% royalty &middot; riverArk</span>'
         : '<span class="creator-by-tag">by ' + escapeHtml(dHandle) + '</span>';
 
+      var hasDigitalStl = (Number(item.personal_download_usd || 0) > 0) || (Number(item.commercial_license_usd || 0) > 0);
+      var stlChipHtml = hasDigitalStl
+        ? '<button class="btn-stl-chip" data-buystl="' + escapeHtml(key) + '" type="button" title="Buy lifetime .STL download (Personal or Commercial)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v8.5m0 0L6.8 8.3M10 11.5l3.2-3.2"/><path d="M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>STL</button>'
+        : '';
+
       card.innerHTML =
         '<div class="thumb-stage' + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
           mediaHtml +
@@ -793,7 +800,8 @@
               priceSubTag +
             '</div>' +
             '<div class="product-actions">' +
-              '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">View Details</button>' +
+              stlChipHtml +
+              '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">View</button>' +
               '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
             '</div>' +
           '</div>' +
@@ -804,6 +812,14 @@
         state.selectedItemObj = item;
         state.activePartIndex = -1;
         switchTab('studio');
+      }
+      var buyStlBtn = card.querySelector('[data-buystl]');
+      if (buyStlBtn) {
+        buyStlBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          openLicenseCheckoutModal(item);
+        });
       }
       var sealBtn = card.querySelector('[data-open-verify]');
       if (sealBtn) {
@@ -1444,6 +1460,7 @@
     renderCategoryChips();
     renderMarketplaceGrid();
     renderCatalogStrip();
+    populatePackDesignSelect();
     if (state.activeTab === 'studio') {
       renderSelectedItem();
     }
@@ -1925,6 +1942,7 @@
     document.getElementById('checkoutBtn').textContent =
       (isKit ? 'Buy Kit - $' : 'Buy Now - $') + itemPriceFinal.toFixed(2) + ' USD';
 
+    renderPdpDigitalLicenseCard(item);
     renderPrinterSelector();
     refreshShippingStepSummary();
   }
@@ -2574,12 +2592,23 @@
     handleDesignerFiles(e.target.files);
   });
 
+  var desSellCb = document.getElementById('desSellDownloads');
+  if (desSellCb) {
+    desSellCb.addEventListener('change', function () {
+      var wrap = document.getElementById('desDownloadPriceInputs');
+      if (wrap) wrap.style.display = desSellCb.checked ? 'grid' : 'none';
+    });
+  }
+
   document.getElementById('designerForm').addEventListener('submit', async function (e) {
     e.preventDefault();
     if (!state.designerFiles.length) {
       toast('Attach at least one .STL file first.', 'err');
       return;
     }
+    var sellDl = Boolean(document.getElementById('desSellDownloads') && document.getElementById('desSellDownloads').checked);
+    var persUsd = sellDl ? (parseFloat((document.getElementById('desPersonalUsd') && document.getElementById('desPersonalUsd').value) || '0') || 0) : 0;
+    var commUsd = sellDl ? (parseFloat((document.getElementById('desCommercialUsd') && document.getElementById('desCommercialUsd').value) || '0') || 0) : 0;
     var payload = {
       publish_type: state.designerMode,
       name: document.getElementById('desName').value.trim(),
@@ -2592,6 +2621,8 @@
       license: document.getElementById('desLicense').value,
       designer_address: document.getElementById('desAddress').value.trim(),
       royalty_ada: parseFloat(document.getElementById('desRoyalty').value) || 0,
+      personal_download_usd: persUsd,
+      commercial_license_usd: commUsd,
       tags: document.getElementById('desTags').value.trim(),
       designer_icon_url: state.designerIconUrl || (state.authUser && state.authUser.badge_icon_url) || '',
     };
@@ -2628,18 +2659,84 @@
     }
   });
 
+  async function loadDesignerPayouts() {
+    if (!state.authUser) return;
+    try {
+      var res = await api('/api/designer/payouts');
+      var p = res.payouts || {};
+      var stEl = document.getElementById('desStripeId');
+      var curEl = document.getElementById('desCurrency');
+      var badgesEl = document.getElementById('desPayoutStatusBadges');
+      if (stEl && !stEl.value && p.designer_stripe_account_id) stEl.value = p.designer_stripe_account_id;
+      if (curEl && p.designer_currency) curEl.value = p.designer_currency;
+      if (badgesEl) {
+        var b = [];
+        if (p.has_riverark) b.push('<span class="badge green">riverArk Live</span>');
+        if (p.has_stripe) b.push('<span class="badge blue">Stripe Live</span>');
+        if (!b.length) b.push('<span class="badge">Sandbox Payouts</span>');
+        badgesEl.innerHTML = b.join('');
+      }
+    } catch (_) {}
+  }
+
+  var desPayoutFormEl = document.getElementById('desPayoutForm');
+  if (desPayoutFormEl) {
+    desPayoutFormEl.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      try {
+        await api('/api/designer/payouts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            designer_riverark_api_key: (document.getElementById('desRiverArkKey') && document.getElementById('desRiverArkKey').value.trim()) || '',
+            designer_stripe_account_id: (document.getElementById('desStripeId') && document.getElementById('desStripeId').value.trim()) || '',
+            designer_currency: (document.getElementById('desCurrency') && document.getElementById('desCurrency').value) || 'USD',
+          }),
+        });
+        toast('Creator payout accounts saved!', 'ok');
+        var raInp = document.getElementById('desRiverArkKey');
+        if (raInp) raInp.value = '';
+        loadDesignerPayouts();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+
   async function loadDesignerEarnings() {
+    loadDesignerPayouts();
     try {
       var data = await api('/api/designer/earnings');
       document.getElementById('desKpiTxs').textContent = String(data.total_cardano_txs || 0);
       document.getElementById('desKpiAda').textContent = (data.total_royalties_ada || 0).toFixed(1) + ' ADA';
+      var licKpi = document.getElementById('desKpiLicUsd');
+      if (licKpi) licKpi.textContent = '$' + Number(data.total_license_sales_usd || 0).toFixed(2);
       var wrap = document.getElementById('designerEarningsList');
       var list = data.earnings || [];
-      if (!list.length) {
-        wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">No completed shipments yet. Once shoppers order your published designs, every settled ADA payout appears here automatically.</div>';
+      var licSales = data.license_sales || [];
+      if (!list.length && !licSales.length) {
+        wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.83rem">No completed print royalties or .STL license sales yet.</div>';
         return;
       }
-      wrap.innerHTML = list.map(function (row) {
+      var html = '';
+      if (licSales.length) {
+        html += licSales.map(function (s) {
+          var tierLbl = s.license_tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime';
+          return (
+            '<div class="order-card" style="padding:12px 14px;margin-bottom:8px">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px">' +
+                '<div>' +
+                  '<strong>' + escapeHtml(s.item_name) + '</strong>' +
+                  '<div style="font-size:0.72rem;color:var(--text-3)">' + escapeHtml(tierLbl) + ' &middot; ' + escapeHtml(s.buyer_name || s.buyer_email || 'Buyer') + '</div>' +
+                '</div>' +
+                '<div style="text-align:right">' +
+                  '<span class="badge green num">$' + Number(s.price_usd || 0).toFixed(2) + ' ' + escapeHtml(s.currency || 'USD') + '</span>' +
+                  '<div style="font-size:0.7rem;color:var(--text-3);margin-top:3px">' + escapeHtml(s.payment_rail || 'riverark') + '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+      }
+      html += list.map(function (row) {
         return (
           '<div class="order-card" style="padding:12px 14px">' +
             '<div style="display:flex;justify-content:space-between;align-items:center">' +
@@ -2655,6 +2752,7 @@
           '</div>'
         );
       }).join('');
+      wrap.innerHTML = html;
     } catch (_) {}
   }
 
@@ -2904,6 +3002,7 @@
     if (state.authUser && isOperatorUnlocked()) {
       await loadOperatorAccount();
       await loadBountyPool();
+      loadMyLicenses();
     } else {
       state.operatorPrinters = [];
       state.operatorAccount = null;
@@ -3828,15 +3927,26 @@
     }
   }
 
-  document.getElementById('btnDesPickIcon').addEventListener('click', function () {
-    document.getElementById('desIconInput').click();
-  });
-  document.getElementById('desIconInput').addEventListener('change', function (e) {
-    if (e.target.files && e.target.files[0]) uploadCornerBadgeIcon(e.target.files[0]);
-  });
-  document.getElementById('btnUploadOpIcon').addEventListener('click', function () {
-    document.getElementById('opIconInput').click();
-  });
+  var btnDesPickIconEl = document.getElementById('btnDesPickIcon');
+  if (btnDesPickIconEl) {
+    btnDesPickIconEl.addEventListener('click', function () {
+      var inp = document.getElementById('desIconInput');
+      if (inp) inp.click();
+    });
+  }
+  var desIconInpEl = document.getElementById('desIconInput');
+  if (desIconInpEl) {
+    desIconInpEl.addEventListener('change', function (e) {
+      if (e.target.files && e.target.files[0]) uploadCornerBadgeIcon(e.target.files[0]);
+    });
+  }
+  var btnUpOpIconEl = document.getElementById('btnUploadOpIcon');
+  if (btnUpOpIconEl) {
+    btnUpOpIconEl.addEventListener('click', function () {
+      var inp = document.getElementById('opIconInput');
+      if (inp) inp.click();
+    });
+  }
   document.getElementById('opIconInput').addEventListener('change', function (e) {
     if (e.target.files && e.target.files[0]) uploadCornerBadgeIcon(e.target.files[0]);
   });
@@ -4865,6 +4975,516 @@
     renderAuthUI();
   }
 
+  // ---------------------------------------------------------------------------
+  // Lifetime Digital .STL Download Licensing (Personal & Commercial)
+  // ---------------------------------------------------------------------------
+
+  var pdpSelectedLicenseTier = 'personal';
+  var activeLicItem = null;
+  var activeLicTier = 'personal';
+  var activeLicOrder = null;
+  var licPollTimer = null;
+
+  function renderPdpDigitalLicenseCard(item) {
+    var box = document.getElementById('pdpDigitalLicenseBox');
+    var tiersWrap = document.getElementById('pdpLicenseTiers');
+    var buyLbl = document.getElementById('btnBuyStlLicenseLbl');
+    var ed = document.getElementById('pdpOwnerLicenseEditor');
+    if (!item) return;
+
+    var pUsd = Number(item.personal_download_usd || 0);
+    var cUsd = Number(item.commercial_license_usd || 0);
+    if (ed) {
+      var canEdit = Boolean(state.isAdmin || (state.authUser && item.designer_user_id && item.designer_user_id === state.authUser.user_id));
+      ed.style.display = canEdit ? 'block' : 'none';
+      if (canEdit) {
+        var ep = document.getElementById('pdpEditPersUsd');
+        var ec = document.getElementById('pdpEditCommUsd');
+        if (ep) ep.value = pUsd > 0 ? String(pUsd) : '';
+        if (ec) ec.value = cUsd > 0 ? String(cUsd) : '';
+      }
+    }
+
+    if (!box || !tiersWrap) return;
+    if (pUsd <= 0 && cUsd <= 0) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'flex';
+    if (pdpSelectedLicenseTier === 'personal' && pUsd <= 0) pdpSelectedLicenseTier = 'commercial';
+    if (pdpSelectedLicenseTier === 'commercial' && cUsd <= 0) pdpSelectedLicenseTier = 'personal';
+
+    var pills = [];
+    if (pUsd > 0) {
+      pills.push(
+        '<button type="button" class="stl-tier-pill' + (pdpSelectedLicenseTier === 'personal' ? ' active' : '') + '" data-pdp-lictier="personal">' +
+          '<strong>Personal Lifetime</strong>' +
+          '<span class="stl-tier-price num">$' + pUsd.toFixed(2) + '</span>' +
+          '<small>Non-commercial home printing</small>' +
+        '</button>'
+      );
+    }
+    if (cUsd > 0) {
+      pills.push(
+        '<button type="button" class="stl-tier-pill' + (pdpSelectedLicenseTier === 'commercial' ? ' active' : '') + '" data-pdp-lictier="commercial">' +
+          '<strong>Commercial Lifetime</strong>' +
+          '<span class="stl-tier-price num">$' + cUsd.toFixed(2) + '</span>' +
+          '<small>Maker / print shop sales rights</small>' +
+        '</button>'
+      );
+    }
+    tiersWrap.innerHTML = pills.join('');
+    tiersWrap.querySelectorAll('[data-pdp-lictier]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        pdpSelectedLicenseTier = btn.dataset.pdpLictier;
+        renderPdpDigitalLicenseCard(item);
+      });
+    });
+    var chosenPrice = pdpSelectedLicenseTier === 'commercial' ? cUsd : pUsd;
+    if (buyLbl) {
+      buyLbl.textContent = 'Buy ' + (pdpSelectedLicenseTier === 'commercial' ? 'Commercial' : 'Personal') + ' .STL - $' + chosenPrice.toFixed(2);
+    }
+  }
+
+  var btnBuyStlEl = document.getElementById('btnBuyStlLicense');
+  if (btnBuyStlEl) {
+    btnBuyStlEl.addEventListener('click', function () {
+      var item = currentItem();
+      if (item) openLicenseCheckoutModal(item, pdpSelectedLicenseTier);
+    });
+  }
+
+  var btnSavePdpLicEl = document.getElementById('btnSavePdpLicensePricing');
+  if (btnSavePdpLicEl) {
+    btnSavePdpLicEl.addEventListener('click', async function () {
+      var item = currentItem();
+      if (!item) return;
+      try {
+        var res = await api('/api/designs/license-pricing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            design_key: itemKey(item),
+            personal_download_usd: parseFloat((document.getElementById('pdpEditPersUsd') && document.getElementById('pdpEditPersUsd').value) || '0') || 0,
+            commercial_license_usd: parseFloat((document.getElementById('pdpEditCommUsd') && document.getElementById('pdpEditCommUsd').value) || '0') || 0,
+          }),
+        });
+        state.selectedItemObj = res.item;
+        invalidateCatalogCache();
+        renderPdpDigitalLicenseCard(res.item);
+        toast('Saved .STL download pricing!', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+
+  function stopLicPolling() {
+    if (licPollTimer) {
+      clearInterval(licPollTimer);
+      licPollTimer = null;
+    }
+  }
+
+  function closeLicenseCheckoutModal() {
+    stopLicPolling();
+    var m = document.getElementById('licenseCheckoutModal');
+    if (m) m.classList.remove('open');
+  }
+
+  function renderLicModalTierStep() {
+    if (!activeLicItem) return;
+    var pUsd = Number(activeLicItem.personal_download_usd || 0);
+    var cUsd = Number(activeLicItem.commercial_license_usd || 0);
+    if (activeLicTier === 'personal' && pUsd <= 0) activeLicTier = 'commercial';
+    if (activeLicTier === 'commercial' && cUsd <= 0) activeLicTier = 'personal';
+    var wrap = document.getElementById('licTierPicker');
+    var pills = [];
+    if (pUsd > 0) {
+      pills.push(
+        '<button type="button" class="stl-tier-pill' + (activeLicTier === 'personal' ? ' active' : '') + '" data-mod-lictier="personal">' +
+          '<strong>Personal Lifetime</strong>' +
+          '<span class="stl-tier-price num">$' + pUsd.toFixed(2) + '</span>' +
+          '<small>Non-commercial printing</small>' +
+        '</button>'
+      );
+    }
+    if (cUsd > 0) {
+      pills.push(
+        '<button type="button" class="stl-tier-pill' + (activeLicTier === 'commercial' ? ' active' : '') + '" data-mod-lictier="commercial">' +
+          '<strong>Commercial Lifetime</strong>' +
+          '<span class="stl-tier-price num">$' + cUsd.toFixed(2) + '</span>' +
+          '<small>Unlimited physical sales</small>' +
+        '</button>'
+      );
+    }
+    if (wrap) {
+      wrap.innerHTML = pills.join('');
+      wrap.querySelectorAll('[data-mod-lictier]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          activeLicTier = btn.dataset.modLictier;
+          renderLicModalTierStep();
+        });
+      });
+    }
+    var note = document.getElementById('licRightsNote');
+    if (note) {
+      note.innerHTML = activeLicTier === 'commercial'
+        ? '<strong>Commercial Maker Lifetime License:</strong> Perpetual rights to download and commercially print &amp; sell physical copies of this design. Includes a signed license certificate inside the .ZIP and permanent access in your panel.'
+        : '<strong>Personal Lifetime License:</strong> Perpetual rights to download and 3D print this design for personal, non-commercial use. Includes permanent download access in your panel.';
+    }
+  }
+
+  function showLicDoneStep(lic) {
+    stopLicPolling();
+    document.getElementById('licStepSelect').style.display = 'none';
+    document.getElementById('licStepPay').style.display = 'none';
+    document.getElementById('licStepDone').style.display = 'block';
+    var tierLbl = lic.license_tier === 'commercial' ? 'Commercial Maker Lifetime License' : 'Personal Lifetime License';
+    document.getElementById('licDoneMeta').innerHTML =
+      '<strong>' + escapeHtml(lic.item_name) + '</strong><br/>' +
+      escapeHtml(tierLbl) + ' &middot; ID <code class="mono">' + escapeHtml(lic.license_id) + '</code><br/>' +
+      'Saved permanently under <strong>My STL Licenses</strong> in your panel.';
+    var dl = document.getElementById('btnLicDownloadZip');
+    if (dl) dl.href = lic.download_url || '#';
+    loadMyLicenses();
+  }
+
+  function openLicenseCheckoutModal(item, preferredTier) {
+    if (!item) return;
+    stopLicPolling();
+    activeLicItem = item;
+    activeLicTier = preferredTier || (Number(item.personal_download_usd || 0) > 0 ? 'personal' : 'commercial');
+    activeLicOrder = null;
+
+    document.getElementById('licModalTitle').textContent = item.name;
+    document.getElementById('licModalSub').textContent =
+      'Direct payout to ' + (item.designer_handle || 'Designer') + ' · Lifetime .STL + certificate';
+    document.getElementById('licStepSelect').style.display = 'block';
+    document.getElementById('licStepPay').style.display = 'none';
+    document.getElementById('licStepDone').style.display = 'none';
+
+    var nInp = document.getElementById('licBuyerName');
+    var eInp = document.getElementById('licBuyerEmail');
+    if (nInp && state.authUser) nInp.value = state.authUser.display_name || '';
+    if (eInp && state.authUser) eInp.value = state.authUser.email || '';
+
+    renderLicModalTierStep();
+    document.getElementById('licenseCheckoutModal').classList.add('open');
+  }
+
+  var btnStartLicEl = document.getElementById('btnStartLicCheckout');
+  if (btnStartLicEl) {
+    btnStartLicEl.addEventListener('click', async function () {
+      if (!activeLicItem) return;
+      btnStartLicEl.disabled = true;
+      try {
+        var res = await api('/api/licenses/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            design_key: itemKey(activeLicItem),
+            license_tier: activeLicTier,
+            buyer_name: (document.getElementById('licBuyerName') && document.getElementById('licBuyerName').value.trim()) || '',
+            buyer_email: (document.getElementById('licBuyerEmail') && document.getElementById('licBuyerEmail').value.trim()) || '',
+          }),
+        });
+        activeLicOrder = res;
+        var lic = res.license;
+        var pay = res.payment || {};
+        var dr = pay.dual_rail || {};
+        document.getElementById('licStepSelect').style.display = 'none';
+        document.getElementById('licStepPay').style.display = 'block';
+        document.getElementById('licPayHeader').innerHTML =
+          '<span><strong>' + (lic.license_tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime') + '</strong></span>' +
+          '<strong class="num" style="color:#7dd3fc">$' + Number(lic.price_usd || 0).toFixed(2) + ' ' + escapeHtml(lic.currency || 'USD') + '</strong>';
+
+        if (pay.bolt11_qr && window.renderRiverArkQR) {
+          window.renderRiverArkQR(document.getElementById('licQrCanvas'), pay.bolt11_qr);
+        }
+        var ca = document.getElementById('btnLicCashApp');
+        var st = document.getElementById('btnLicStrike');
+        if (ca) ca.href = pay.cash_app_url || '#';
+        if (st) st.href = pay.strike_url || pay.lightning_url || '#';
+        var sbBtn = document.getElementById('btnLicConfirmSandbox');
+        if (sbBtn) sbBtn.style.display = pay.sandbox ? 'block' : 'none';
+        var cardNote = document.getElementById('licCardNote');
+        if (cardNote) {
+          cardNote.textContent = 'Card / Apple Pay total: $' + Number(dr.card_total_usd || lic.price_usd).toFixed(2) + ' ' + (lic.currency || 'USD') +
+            ' (settles directly to creator via Stripe Connect).';
+        }
+        var cardBtn = document.getElementById('btnLicPayCard');
+        if (cardBtn) cardBtn.textContent = 'Pay $' + Number(dr.card_total_usd || lic.price_usd).toFixed(2) + ' with Card / Apple Pay';
+
+        // Switch to riverArk tab by default
+        document.getElementById('btnLicRailRa').classList.add('active');
+        document.getElementById('btnLicRailCard').classList.remove('active');
+        document.getElementById('licRailRaBody').style.display = 'block';
+        document.getElementById('licRailCardBody').style.display = 'none';
+
+        // Poll for live riverArk payment settlement
+        stopLicPolling();
+        licPollTimer = setInterval(async function () {
+          if (!activeLicOrder || !activeLicOrder.license) return;
+          try {
+            var poll = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/status');
+            if (poll && poll.license && poll.license.payment_status === 'paid') {
+              showLicDoneStep(poll.license);
+            }
+          } catch (_) {}
+        }, 3000);
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btnStartLicEl.disabled = false;
+      }
+    });
+  }
+
+  var btnLicRailRa = document.getElementById('btnLicRailRa');
+  var btnLicRailCard = document.getElementById('btnLicRailCard');
+  if (btnLicRailRa && btnLicRailCard) {
+    btnLicRailRa.addEventListener('click', function () {
+      btnLicRailRa.classList.add('active');
+      btnLicRailCard.classList.remove('active');
+      document.getElementById('licRailRaBody').style.display = 'block';
+      document.getElementById('licRailCardBody').style.display = 'none';
+    });
+    btnLicRailCard.addEventListener('click', function () {
+      btnLicRailCard.classList.add('active');
+      btnLicRailRa.classList.remove('active');
+      document.getElementById('licRailCardBody').style.display = 'block';
+      document.getElementById('licRailRaBody').style.display = 'none';
+    });
+  }
+
+  var btnLicSb = document.getElementById('btnLicConfirmSandbox');
+  if (btnLicSb) {
+    btnLicSb.addEventListener('click', async function () {
+      if (!activeLicOrder || !activeLicOrder.license) return;
+      btnLicSb.disabled = true;
+      try {
+        var res = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/confirm-sandbox', { method: 'POST' });
+        showLicDoneStep(res.license);
+        toast('Lifetime .STL license unlocked!', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+      finally { btnLicSb.disabled = false; }
+    });
+  }
+
+  var btnLicCard = document.getElementById('btnLicPayCard');
+  if (btnLicCard) {
+    btnLicCard.addEventListener('click', async function () {
+      if (!activeLicOrder || !activeLicOrder.license) return;
+      btnLicCard.disabled = true;
+      try {
+        var res = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/pay-card', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method: 'card' }),
+        });
+        if (res.license && res.license.payment_status === 'paid') {
+          showLicDoneStep(res.license);
+          toast('Card payment complete! Download unlocked.', 'ok');
+        } else {
+          toast('Stripe PaymentIntent created. Complete card confirmation to unlock download.', 'ok');
+        }
+      } catch (err) { toast(err.message, 'err'); }
+      finally { btnLicCard.disabled = false; }
+    });
+  }
+
+  var btnCloseLic = document.getElementById('btnCloseLicModal');
+  if (btnCloseLic) btnCloseLic.addEventListener('click', closeLicenseCheckoutModal);
+  var licModalBackdrop = document.getElementById('licenseCheckoutModal');
+  if (licModalBackdrop) {
+    licModalBackdrop.addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) closeLicenseCheckoutModal();
+    });
+  }
+
+  function renderLicenseRowsHtml(list) {
+    if (!list || !list.length) {
+      return '<div style="padding:14px 0;color:#94a3b8;font-size:0.83rem">No lifetime .STL licenses purchased under this account yet.</div>';
+    }
+    return list.map(function (lic) {
+      var isComm = lic.license_tier === 'commercial';
+      return '<div class="my-lic-row">' +
+        '<div class="my-lic-info">' +
+          '<strong>' + escapeHtml(lic.item_name) + '</strong>' +
+          '<small><span class="badge ' + (isComm ? 'green' : 'blue') + '" style="margin-right:6px">' + (isComm ? 'Commercial Lifetime' : 'Personal Lifetime') + '</span>by ' + escapeHtml(lic.designer_handle || 'Designer') + ' &middot; ' + escapeHtml(lic.license_id) + '</small>' +
+        '</div>' +
+        '<a class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px;white-space:nowrap" href="' + escapeHtml(lic.download_url || '#') + '">Download .ZIP</a>' +
+      '</div>';
+    }).join('');
+  }
+
+  async function loadMyLicenses() {
+    if (!state.authUser) return [];
+    try {
+      var res = await api('/api/my-licenses');
+      var list = res.licenses || [];
+      var opCard = document.getElementById('opLicensedLibraryCard');
+      var opList = document.getElementById('opLicensedLibraryList');
+      var opCnt = document.getElementById('opLicCountBadge');
+      if (opCard && opList) {
+        opCard.style.display = list.length ? 'block' : 'none';
+        opList.innerHTML = renderLicenseRowsHtml(list);
+        if (opCnt) opCnt.textContent = list.length + (list.length === 1 ? ' License' : ' Licenses');
+      }
+      return list;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function openMyLicensesModal() {
+    closeAccountDropdown();
+    var modal = document.getElementById('myLicensesModal');
+    var listEl = document.getElementById('myLicensesList');
+    if (!modal || !listEl) return;
+    modal.classList.add('open');
+    listEl.innerHTML = '<div style="padding:14px 0;color:#94a3b8;font-size:0.83rem">Loading your licensed .STL files...</div>';
+    var list = await loadMyLicenses();
+    listEl.innerHTML = renderLicenseRowsHtml(list);
+  }
+
+  var btnCloseMyLic = document.getElementById('btnCloseMyLicModal');
+  if (btnCloseMyLic) {
+    btnCloseMyLic.addEventListener('click', function () {
+      document.getElementById('myLicensesModal').classList.remove('open');
+    });
+  }
+  var myLicBackdrop = document.getElementById('myLicensesModal');
+  if (myLicBackdrop) {
+    myLicBackdrop.addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) document.getElementById('myLicensesModal').classList.remove('open');
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Curated Design Packs (Creator Builder + Marketplace Shelf)
+  // ---------------------------------------------------------------------------
+
+  var selectedPackDesigns = [];
+
+  function populatePackDesignSelect() {
+    var sel = document.getElementById('desPackDesignSelect');
+    if (!sel) return;
+    var items = state.items || [];
+    if (!items.length) return;
+    sel.innerHTML = items.map(function (it) {
+      var k = itemKey(it);
+      return '<option value="' + escapeHtml(k) + '">' + escapeHtml(it.name) + ' (' + (it.item_type === 'kit' ? 'Kit' : 'Single') + ')</option>';
+    }).join('');
+  }
+
+  function renderPackDesignChips() {
+    var wrap = document.getElementById('desPackChips');
+    if (!wrap) return;
+    wrap.innerHTML = selectedPackDesigns.map(function (entry, idx) {
+      return '<span class="test-bed-chip">' + escapeHtml(entry.name) +
+        '<button type="button" data-rm-packidx="' + idx + '" aria-label="Remove">&times;</button></span>';
+    }).join('');
+    wrap.querySelectorAll('[data-rm-packidx]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        selectedPackDesigns.splice(parseInt(b.dataset.rmPackidx, 10), 1);
+        renderPackDesignChips();
+      });
+    });
+  }
+
+  var btnAddPackDes = document.getElementById('btnAddPackDesign');
+  if (btnAddPackDes) {
+    btnAddPackDes.addEventListener('click', function () {
+      var sel = document.getElementById('desPackDesignSelect');
+      if (!sel || !sel.value) return;
+      var val = sel.value;
+      if (selectedPackDesigns.some(function (x) { return x.key === val; })) return;
+      var opt = sel.options[sel.selectedIndex];
+      selectedPackDesigns.push({ key: val, name: opt ? opt.textContent : val });
+      renderPackDesignChips();
+    });
+  }
+
+  var desPackFormEl = document.getElementById('desPackForm');
+  if (desPackFormEl) {
+    desPackFormEl.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      if (selectedPackDesigns.length < 2) {
+        toast('Add at least 2 designs to create a Design Pack.', 'err');
+        return;
+      }
+      try {
+        await api('/api/design-packs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: document.getElementById('desPackName').value.trim(),
+            description: document.getElementById('desPackDesc').value.trim(),
+            design_keys: selectedPackDesigns.map(function (x) { return x.key; }),
+            personal_download_usd: parseFloat(document.getElementById('desPackPersUsd').value || '0') || 0,
+            commercial_license_usd: parseFloat(document.getElementById('desPackCommUsd').value || '0') || 0,
+          }),
+        });
+        toast('Design Pack published to Marketplace & Agent Catalog!', 'ok');
+        desPackFormEl.reset();
+        selectedPackDesigns = [];
+        renderPackDesignChips();
+        loadDesignPacks();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  }
+
+  async function loadDesignPacks() {
+    var shelf = document.getElementById('designPacksShelf');
+    if (!shelf) return;
+    try {
+      var res = await api('/api/design-packs');
+      var packs = res.packs || [];
+      if (!packs.length) {
+        shelf.style.display = 'none';
+        shelf.innerHTML = '';
+        return;
+      }
+      shelf.style.display = 'block';
+      shelf.innerHTML =
+        '<div class="design-packs-head">' +
+          '<h3>Lifetime .STL Design Packs</h3>' +
+          '<span class="badge blue">' + packs.length + (packs.length === 1 ? ' Pack' : ' Packs') + '</span>' +
+        '</div>' +
+        '<div class="design-packs-grid">' +
+          packs.map(function (pk, idx) {
+            var pUsd = Number(pk.personal_download_usd || 0);
+            var cUsd = Number(pk.commercial_license_usd || 0);
+            var minP = pUsd > 0 ? pUsd : cUsd;
+            return '<div class="design-pack-card">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+                '<span class="badge blue">DESIGN PACK &middot; ' + (pk.design_count || 0) + ' DESIGNS</span>' +
+                '<span style="font-size:0.7rem;color:#94a3b8">by ' + escapeHtml(pk.designer_handle || 'Designer') + '</span>' +
+              '</div>' +
+              '<h4>' + escapeHtml(pk.name) + '</h4>' +
+              '<p>' + escapeHtml(pk.description || (pk.design_names || []).join(', ')) + '</p>' +
+              '<div class="design-pack-foot">' +
+                '<div>' +
+                  '<strong class="num" style="font-size:1.02rem;color:#fff">From $' + minP.toFixed(2) + '</strong>' +
+                  '<div style="font-size:0.68rem;color:#7dd3fc">' + (pUsd > 0 ? 'Personal' : '') + (pUsd > 0 && cUsd > 0 ? ' &middot; ' : '') + (cUsd > 0 ? 'Commercial' : '') + '</div>' +
+                '</div>' +
+                '<button class="btn-stl-chip" type="button" data-buypack-idx="' + idx + '">' +
+                  '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v8.5m0 0L6.8 8.3M10 11.5l3.2-3.2"/><path d="M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>' +
+                  'Buy Pack .STL' +
+                '</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>';
+      shelf.querySelectorAll('[data-buypack-idx]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var pk = packs[parseInt(btn.dataset.buypackIdx, 10)];
+          if (pk) openLicenseCheckoutModal(pk);
+        });
+      });
+    } catch (_) {}
+  }
+
   async function openMyOrdersModal() {
     closeAccountDropdown();
     var modal = document.getElementById('myOrdersModal');
@@ -5137,6 +5757,8 @@
   });
 
   document.getElementById('btnMenuMyOrders').addEventListener('click', openMyOrdersModal);
+  var btnMenuMyLic = document.getElementById('btnMenuMyLicenses');
+  if (btnMenuMyLic) btnMenuMyLic.addEventListener('click', openMyLicensesModal);
   document.getElementById('btnMenuDesigner').addEventListener('click', function () {
     closeAccountDropdown();
     switchTab('designer');
@@ -5303,6 +5925,7 @@
   renderCartBadge();
   loadAuthSession().then(function () {
     loadCatalog();
+    loadDesignPacks();
     loadPrinters();
     restorePendingCheckout();
     try {

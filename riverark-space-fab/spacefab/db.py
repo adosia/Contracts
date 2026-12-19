@@ -332,6 +332,46 @@ CREATE TABLE IF NOT EXISTS test_print_claims (
     claimed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_test_print_claims_user ON test_print_claims(user_id);
+
+CREATE TABLE IF NOT EXISTS digital_licenses (
+    license_id TEXT PRIMARY KEY,
+    design_key TEXT NOT NULL,
+    item_type TEXT NOT NULL DEFAULT 'single',
+    item_name TEXT NOT NULL,
+    license_tier TEXT NOT NULL,
+    price_usd REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    designer_user_id TEXT NOT NULL DEFAULT '',
+    designer_handle TEXT NOT NULL DEFAULT '',
+    buyer_user_id TEXT NOT NULL DEFAULT '',
+    buyer_email TEXT NOT NULL DEFAULT '',
+    buyer_name TEXT NOT NULL DEFAULT '',
+    payment_rail TEXT NOT NULL DEFAULT 'riverark',
+    payment_status TEXT NOT NULL DEFAULT 'pending',
+    invoice_ref TEXT NOT NULL DEFAULT '',
+    payment_qr_data TEXT NOT NULL DEFAULT '',
+    stripe_payment_intent_id TEXT NOT NULL DEFAULT '',
+    download_token TEXT NOT NULL DEFAULT '',
+    downloads_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    paid_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_digital_licenses_buyer ON digital_licenses(buyer_user_id);
+CREATE INDEX IF NOT EXISTS idx_digital_licenses_designer ON digital_licenses(designer_user_id);
+
+CREATE TABLE IF NOT EXISTS design_packs (
+    pack_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'Design Packs',
+    designer_user_id TEXT NOT NULL,
+    designer_handle TEXT NOT NULL DEFAULT 'Community Designer',
+    design_keys_json TEXT NOT NULL DEFAULT '[]',
+    personal_download_usd REAL NOT NULL DEFAULT 0.0,
+    commercial_license_usd REAL NOT NULL DEFAULT 0.0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_design_packs_designer ON design_packs(designer_user_id);
 """
 
 
@@ -430,6 +470,10 @@ class SpaceFabDB:
                 "users",
                 {
                     "badge_icon_url": "TEXT NOT NULL DEFAULT ''",
+                    "designer_stripe_account_id": "TEXT NOT NULL DEFAULT ''",
+                    "designer_riverark_api_key": "TEXT NOT NULL DEFAULT ''",
+                    "designer_riverark_base_url": "TEXT NOT NULL DEFAULT 'https://ark.riverark.io'",
+                    "designer_currency": "TEXT NOT NULL DEFAULT 'USD'",
                 },
             )
 
@@ -3207,3 +3251,290 @@ class SpaceFabDB:
             "pool": self.get_bounty_pool_summary(uid),
             "account": self.get_operator_account(uid),
         }
+
+    # ------------------------------------------------------------------
+    # Designer Direct Payouts & Lifetime Digital .STL Licenses
+    # ------------------------------------------------------------------
+
+    def get_designer_payouts(self, user_id: str, include_secrets: bool = False) -> Dict[str, Any]:
+        uid = str(user_id or "").strip()
+        if not uid:
+            return {
+                "user_id": "",
+                "designer_stripe_account_id": "",
+                "has_stripe": False,
+                "has_riverark": False,
+                "designer_riverark_base_url": "https://ark.riverark.io",
+                "designer_currency": "USD",
+            }
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT user_id, default_designer_handle, cardano_address,
+                       designer_stripe_account_id, designer_riverark_api_key,
+                       designer_riverark_base_url, designer_currency
+                FROM users WHERE user_id = ?
+                """,
+                (uid,),
+            ).fetchone()
+        if not row:
+            return {
+                "user_id": uid,
+                "designer_stripe_account_id": "",
+                "has_stripe": False,
+                "has_riverark": False,
+                "designer_riverark_base_url": "https://ark.riverark.io",
+                "designer_currency": "USD",
+            }
+        ra_key = str(row["designer_riverark_api_key"] or "").strip()
+        st_id = str(row["designer_stripe_account_id"] or "").strip()
+        out: Dict[str, Any] = {
+            "user_id": uid,
+            "default_designer_handle": str(row["default_designer_handle"] or ""),
+            "cardano_address": str(row["cardano_address"] or ""),
+            "designer_stripe_account_id": st_id,
+            "has_stripe": bool(st_id),
+            "has_riverark": bool(ra_key),
+            "designer_riverark_base_url": str(row["designer_riverark_base_url"] or "https://ark.riverark.io"),
+            "designer_currency": normalize_shop_currency(row["designer_currency"]),
+        }
+        if include_secrets:
+            out["designer_riverark_api_key"] = ra_key
+        return out
+
+    def update_designer_payouts(self, user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise ValueError("Designer user_id is required.")
+        st_id = str(data.get("designer_stripe_account_id") or "").strip()[:64]
+        ra_key = str(data.get("designer_riverark_api_key") or "").strip()[:128]
+        ra_base = str(data.get("designer_riverark_base_url") or "https://ark.riverark.io").strip()[:160]
+        cur = normalize_shop_currency(data.get("designer_currency", "USD"))
+        clear_ra = bool(data.get("clear_riverark_key"))
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT designer_riverark_api_key FROM users WHERE user_id = ?", (uid,)
+            ).fetchone()
+            if not existing:
+                raise KeyError("User account not found.")
+            keep_ra = "" if clear_ra else (ra_key if ra_key else str(existing["designer_riverark_api_key"] or ""))
+            conn.execute(
+                """
+                UPDATE users
+                SET designer_stripe_account_id = ?,
+                    designer_riverark_api_key = ?,
+                    designer_riverark_base_url = ?,
+                    designer_currency = ?
+                WHERE user_id = ?
+                """,
+                (st_id, keep_ra, ra_base or "https://ark.riverark.io", cur, uid),
+            )
+        return self.get_designer_payouts(uid, include_secrets=False)
+
+    def create_digital_license(self, rec: Dict[str, Any]) -> Dict[str, Any]:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO digital_licenses (
+                    license_id, design_key, item_type, item_name, license_tier,
+                    price_usd, currency, designer_user_id, designer_handle,
+                    buyer_user_id, buyer_email, buyer_name,
+                    payment_rail, payment_status, invoice_ref, payment_qr_data,
+                    stripe_payment_intent_id, download_token, downloads_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    str(rec["license_id"]),
+                    str(rec["design_key"]),
+                    str(rec.get("item_type") or "single"),
+                    str(rec.get("item_name") or ""),
+                    str(rec["license_tier"]),
+                    round(float(rec["price_usd"]), 2),
+                    normalize_shop_currency(rec.get("currency", "USD")),
+                    str(rec.get("designer_user_id") or ""),
+                    str(rec.get("designer_handle") or "Community Designer"),
+                    str(rec.get("buyer_user_id") or ""),
+                    str(rec.get("buyer_email") or ""),
+                    str(rec.get("buyer_name") or ""),
+                    str(rec.get("payment_rail") or "riverark"),
+                    str(rec.get("payment_status") or "pending"),
+                    str(rec.get("invoice_ref") or ""),
+                    str(rec.get("payment_qr_data") or ""),
+                    str(rec.get("stripe_payment_intent_id") or ""),
+                    str(rec.get("download_token") or ""),
+                    now,
+                ),
+            )
+        return self.get_digital_license(str(rec["license_id"]))  # type: ignore[return-value]
+
+    def get_digital_license(self, license_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM digital_licenses WHERE license_id = ?", (str(license_id),)
+            ).fetchone()
+        return dict(r) if r else None
+
+    def mark_digital_license_paid(
+        self,
+        license_id: str,
+        payment_rail: Optional[str] = None,
+        stripe_payment_intent_id: str = "",
+    ) -> Dict[str, Any]:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM digital_licenses WHERE license_id = ?", (str(license_id),)
+            ).fetchone()
+            if not row:
+                raise KeyError(f"License not found: {license_id}")
+            rail = payment_rail or str(row["payment_rail"] or "riverark")
+            pi = stripe_payment_intent_id or str(row["stripe_payment_intent_id"] or "")
+            paid_at = int(row["paid_at"] or now)
+            conn.execute(
+                """
+                UPDATE digital_licenses
+                SET payment_status = 'paid',
+                    payment_rail = ?,
+                    stripe_payment_intent_id = ?,
+                    paid_at = ?
+                WHERE license_id = ?
+                """,
+                (rail, pi, paid_at, str(license_id)),
+            )
+        return self.get_digital_license(str(license_id))  # type: ignore[return-value]
+
+    def increment_license_download(self, license_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE digital_licenses SET downloads_count = downloads_count + 1 WHERE license_id = ?",
+                (str(license_id),),
+            )
+
+    def list_buyer_licenses(self, user_id: str) -> List[Dict[str, Any]]:
+        uid = str(user_id or "").strip()
+        if not uid:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM digital_licenses
+                WHERE buyer_user_id = ? AND payment_status = 'paid'
+                ORDER BY paid_at DESC, created_at DESC
+                LIMIT 100
+                """,
+                (uid,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_designer_license_sales(self, user_id: str = "") -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if user_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM digital_licenses
+                    WHERE designer_user_id = ? AND payment_status = 'paid'
+                    ORDER BY paid_at DESC
+                    LIMIT 100
+                    """,
+                    (str(user_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM digital_licenses
+                    WHERE payment_status = 'paid'
+                    ORDER BY paid_at DESC
+                    LIMIT 100
+                    """
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_design_pack(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        import re as _re
+
+        uid = str(data.get("designer_user_id") or "").strip()
+        name = str(data.get("name") or "").strip()[:100]
+        if not uid:
+            raise ValueError("Sign in as a designer to create a design pack.")
+        if not name:
+            raise ValueError("Design pack name is required.")
+        raw_keys = data.get("design_keys") or []
+        keys = [str(k).strip() for k in raw_keys if str(k).strip()]
+        # Deduplicate preserving order
+        seen = set()
+        uniq_keys = []
+        for k in keys:
+            if k not in seen:
+                seen.add(k)
+                uniq_keys.append(k)
+        if len(uniq_keys) < 2:
+            raise ValueError("Select at least 2 designs to create a Design Pack.")
+        p_usd = round(max(0.0, float(data.get("personal_download_usd") or 0.0)), 2)
+        c_usd = round(max(0.0, float(data.get("commercial_license_usd") or 0.0)), 2)
+        if p_usd <= 0.0 and c_usd <= 0.0:
+            raise ValueError("Set a Personal or Commercial lifetime price for the Design Pack.")
+
+        slug = _re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:36] or "pack"
+        now = int(time.time())
+        pack_id = f"{slug}-{now % 100000}"
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO design_packs (
+                    pack_id, name, description, category,
+                    designer_user_id, designer_handle, design_keys_json,
+                    personal_download_usd, commercial_license_usd, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pack_id,
+                    name,
+                    str(data.get("description") or "").strip()[:400],
+                    str(data.get("category") or "Design Packs").strip()[:60],
+                    uid,
+                    str(data.get("designer_handle") or "Community Designer").strip()[:60],
+                    json.dumps(uniq_keys),
+                    p_usd,
+                    c_usd,
+                    now,
+                ),
+            )
+        return self.get_design_pack(pack_id)  # type: ignore[return-value]
+
+    def get_design_pack(self, pack_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            r = conn.execute("SELECT * FROM design_packs WHERE pack_id = ?", (str(pack_id),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        try:
+            d["design_keys"] = json.loads(d.pop("design_keys_json", "[]") or "[]")
+        except Exception:
+            d["design_keys"] = []
+        d["item_type"] = "pack"
+        d["design_key"] = f"pack:{d['pack_id']}"
+        return d
+
+    def list_design_packs(self, designer_user_id: str = "") -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if designer_user_id:
+                rows = conn.execute(
+                    "SELECT * FROM design_packs WHERE designer_user_id = ? ORDER BY created_at DESC LIMIT 100",
+                    (str(designer_user_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM design_packs ORDER BY created_at DESC LIMIT 100"
+                ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["design_keys"] = json.loads(d.pop("design_keys_json", "[]") or "[]")
+            except Exception:
+                d["design_keys"] = []
+            d["item_type"] = "pack"
+            d["design_key"] = f"pack:{d['pack_id']}"
+            out.append(d)
+        return out

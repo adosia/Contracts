@@ -7,6 +7,10 @@
   <meta name="description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs manufactured on demand by bonded 3D print makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="theme-color" content="#0b0f17" />
   <link rel="canonical" href="__PUBLIC_ORIGIN__/" />
+  <link rel="alternate" type="text/markdown" title="Agent Catalog Guide" href="__PUBLIC_ORIGIN__/llms.txt" />
+  <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"WebSite","name":"Adosia Space Fab","url":"__PUBLIC_ORIGIN__/","description":"On-demand 3D printed hardware, multi-part kits, and lifetime .STL design packs.","potentialAction":{"@type":"SearchAction","target":"__PUBLIC_ORIGIN__/api/agent/catalog?q={search_term_string}","query-input":"required name=search_term_string"}}
+  </script>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png" />
@@ -28,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261218g" />
+  <link rel="stylesheet" href="/styles.css?v=20261219a" />
 </head>
 <body>
   <header class="topbar">
@@ -90,6 +94,7 @@
               <div id="acctDdRoles" class="acct-dd-roles"></div>
             </div>
             <button id="btnMenuMyOrders" class="acct-dd-item" type="button">My Orders</button>
+            <button id="btnMenuMyLicenses" class="acct-dd-item" type="button">My STL Licenses</button>
             <button id="btnMenuDesigner" class="acct-dd-item" type="button">Designer Studio</button>
             <button id="btnMenuOperator" class="acct-dd-item" type="button">Operator Portal</button>
             <button id="btnMenuWallet" class="acct-dd-item" type="button">Cardano Wallet</button>
@@ -219,6 +224,7 @@
         </div>
       </div>
 
+      <div id="designPacksShelf" class="design-packs-shelf" style="display:none"></div>
       <div id="marketGrid" class="market-grid"></div>
       <div id="marketPagination" class="pagination-bar"></div>
     </section>
@@ -468,9 +474,51 @@
               Buy Now - $0.00 USD
             </button>
             <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add to Cart
+              + Add Print to Cart
             </button>
           </div>
+
+          <!-- Sleek Lifetime Digital .STL Download Card (shown when creator offers downloads) -->
+          <div id="pdpDigitalLicenseBox" class="stl-dl-card" style="display:none">
+            <div class="stl-dl-head">
+              <div class="stl-dl-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+                  <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+                </svg>
+              </div>
+              <div style="flex:1;min-width:0">
+                <div class="stl-dl-title">Buy Lifetime .STL Files</div>
+                <div class="stl-dl-sub">Direct from creator &middot; Instant .ZIP + license certificate</div>
+              </div>
+            </div>
+            <div id="pdpLicenseTiers" class="stl-dl-tiers"></div>
+            <button id="btnBuyStlLicense" class="stl-dl-cta" type="button">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5"/><path d="M4 14.5v1A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-1"/></svg>
+              <span id="btnBuyStlLicenseLbl">Buy .STL Download</span>
+            </button>
+          </div>
+
+          <!-- Owner / Admin Quick Pricing Drawer (hidden for normal shoppers) -->
+          <details id="pdpOwnerLicenseEditor" class="pdp-drawer" style="display:none">
+            <summary class="pdp-drawer-sum">
+              <span class="pdp-drawer-title">Creator: Set .STL Download Prices</span>
+              <span class="pdp-drawer-val">Personal &amp; Commercial</span>
+            </summary>
+            <div class="pdp-drawer-body">
+              <div class="field-grid">
+                <div>
+                  <label class="f-lbl" for="pdpEditPersUsd">Personal Lifetime ($)</label>
+                  <input id="pdpEditPersUsd" type="number" min="0" step="0.5" placeholder="0 = off" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="pdpEditCommUsd">Commercial Lifetime ($)</label>
+                  <input id="pdpEditCommUsd" type="number" min="0" step="1" placeholder="0 = off" />
+                </div>
+              </div>
+              <button id="btnSavePdpLicensePricing" class="btn btn-secondary btn-sm" style="width:100%;margin-top:8px" type="button">Save .STL Download Pricing</button>
+            </div>
+          </details>
 
           <!-- Advanced Print Settings (shows layer specs, infill strength & supports) -->
           <details id="pdpAdvancedDrawer" class="pdp-drawer pdp-advanced-drawer">
@@ -584,8 +632,8 @@
           <p class="des-sub">Upload watertight 3D models or multi-part kits and earn automatic ADA royalties every time a maker prints and ships your design.</p>
         </div>
         <div class="seg-group des-mode-seg" id="designerModeSeg">
-          <button class="seg-btn active" data-dmode="single" type="button">Single Part</button>
-          <button class="seg-btn" data-dmode="kit" type="button">Multi-Part Kit</button>
+          <button class="seg-btn active" data-dmode="single" type="button">Individual Design</button>
+          <button class="seg-btn" data-dmode="kit" type="button">Kit / Design Pack</button>
         </div>
       </div>
 
@@ -656,11 +704,11 @@
               </div>
             </div>
 
-            <!-- Step 3: Royalty Payout -->
+            <!-- Step 3: Royalty & Digital .STL Download Pricing -->
             <div class="des-step">
               <div class="des-step-head">
                 <span class="des-step-num">3</span>
-                <span class="des-step-lbl">Royalty Payout (Cardano)</span>
+                <span class="des-step-lbl">Royalties &amp; Lifetime .STL Downloads</span>
               </div>
               <div class="field-grid">
                 <div class="field-full">
@@ -675,13 +723,21 @@
                   <label class="f-lbl" for="desHandle">Creator Handle</label>
                   <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
                 </div>
-                <div class="field-full">
-                  <label class="f-lbl">Thumbnail Corner Badge Icon (optional - shown in bottom-right of your design cards)</label>
-                  <div class="icon-upload-row">
-                    <div id="desIconPreview" class="icon-preview-circle"><span>?</span></div>
-                    <input id="desIconInput" type="file" accept=".png,.jpg,.jpeg,.webp" style="display:none" />
-                    <button id="btnDesPickIcon" class="btn btn-secondary btn-sm" type="button">Upload Corner Icon</button>
-                    <span id="desIconStatus" class="icon-upload-status">PNG, JPG, or WebP (max 1 MB)</span>
+              </div>
+
+              <div class="des-stl-pricing-box">
+                <label class="shop-free-ship-toggle">
+                  <input id="desSellDownloads" type="checkbox" />
+                  <span><strong>Sell Lifetime .STL Downloads</strong> (direct to your riverArk / Stripe account)</span>
+                </label>
+                <div id="desDownloadPriceInputs" class="field-grid" style="display:none;margin-top:10px">
+                  <div>
+                    <label class="f-lbl" for="desPersonalUsd">Personal (Non-Commercial) Lifetime ($)</label>
+                    <input id="desPersonalUsd" type="number" min="0" max="500" step="0.5" placeholder="e.g. 4.99 (0 = off)" />
+                  </div>
+                  <div>
+                    <label class="f-lbl" for="desCommercialUsd">Commercial (Operator / Maker) Lifetime ($)</label>
+                    <input id="desCommercialUsd" type="number" min="0" max="2000" step="1" placeholder="e.g. 29.00 (0 = off)" />
                   </div>
                 </div>
               </div>
@@ -723,20 +779,101 @@
 
         <div style="display:flex;flex-direction:column;gap:20px">
           <div class="panel">
-            <div class="panel-head">
+            <div class="panel-head" style="margin-bottom:12px">
               <div>
-                <h2>Creator Royalties</h2>
-                <p>Live ADA payouts settled directly to designers whenever a print ships.</p>
+                <h2>Creator Payout Accounts</h2>
+                <p>Direct USD &amp; Bitcoin settlement when shoppers or makers buy your .STL licenses.</p>
+              </div>
+              <div id="desPayoutStatusBadges" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+            </div>
+            <form id="desPayoutForm">
+              <div class="field-grid">
+                <div class="field-full">
+                  <label class="f-lbl" for="desRiverArkKey">riverArk Merchant API Key (Verified Cash App &amp; Bitcoin / Strike)</label>
+                  <input id="desRiverArkKey" type="password" placeholder="16-char key from ark.riverark.io (blank = Sandbox)" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desStripeId">Stripe Connect Account ID</label>
+                  <input id="desStripeId" type="text" placeholder="acct_1... (Card / Apple Pay)" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desCurrency">Currency</label>
+                  <select id="desCurrency">
+                    <option value="USD" selected>USD ($)</option>
+                    <option value="EUR">EUR (&euro;)</option>
+                    <option value="GBP">GBP (&pound;)</option>
+                    <option value="CAD">CAD (CA$)</option>
+                    <option value="AUD">AUD (A$)</option>
+                    <option value="CHF">CHF</option>
+                    <option value="JPY">JPY (&yen;)</option>
+                  </select>
+                </div>
+              </div>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end">
+                <button class="btn btn-secondary btn-sm" type="submit">Save Payout Accounts</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head" style="margin-bottom:12px">
+              <div>
+                <h2>Create a Design Pack</h2>
+                <p>Bundle 2+ published designs into one lifetime .STL download pack.</p>
               </div>
             </div>
-            <div class="ops-kpi-strip" style="grid-template-columns:1fr 1fr;margin-bottom:14px">
+            <form id="desPackForm">
+              <div class="field-grid">
+                <div class="field-full">
+                  <label class="f-lbl" for="desPackName">Pack Title</label>
+                  <input id="desPackName" type="text" placeholder="e.g. Complete Workshop Pegboard Bundle" required />
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl" for="desPackDesc">Short Description</label>
+                  <input id="desPackDesc" type="text" placeholder="What buyers &amp; print shops get in this pack..." />
+                </div>
+                <div class="field-full">
+                  <label class="f-lbl">Add Designs to Pack (min 2)</label>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <select id="desPackDesignSelect" style="flex:1"></select>
+                    <button id="btnAddPackDesign" class="btn btn-secondary btn-sm" type="button" style="white-space:nowrap">+ Add</button>
+                  </div>
+                  <div id="desPackChips" class="test-bed-chips" style="margin-top:8px"></div>
+                </div>
+                <div>
+                  <label class="f-lbl" for="desPackPersUsd">Personal Lifetime ($)</label>
+                  <input id="desPackPersUsd" type="number" min="0" step="0.5" placeholder="e.g. 14.99" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desPackCommUsd">Commercial Lifetime ($)</label>
+                  <input id="desPackCommUsd" type="number" min="0" step="1" placeholder="e.g. 59.00" />
+                </div>
+              </div>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end">
+                <button class="btn btn-cta btn-sm" style="width:auto;padding:9px 18px" type="submit">Publish Design Pack</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Creator Earnings</h2>
+                <p>Live ADA print royalties and direct lifetime .STL license sales.</p>
+              </div>
+            </div>
+            <div class="ops-kpi-strip" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px">
               <div class="kpi-card">
                 <span class="kpi-label">SHIPPED PRINTS</span>
                 <strong id="desKpiTxs" class="kpi-val num blue">0</strong>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">ROYALTIES SETTLED</span>
+                <span class="kpi-label">ADA ROYALTIES</span>
                 <strong id="desKpiAda" class="kpi-val num green">0 ADA</strong>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">STL LICENSES</span>
+                <strong id="desKpiLicUsd" class="kpi-val num green">$0.00</strong>
               </div>
             </div>
             <div id="designerEarningsList"></div>
@@ -1216,6 +1353,18 @@
           <div id="fleetList" class="fleet-grid"></div>
         </div>
       </div>
+
+      <!-- 4. LICENSED .STL DOWNLOAD LIBRARY (shown automatically when operator owns purchased licenses) -->
+      <div id="opLicensedLibraryCard" class="panel shop-card" style="display:none">
+        <div class="panel-head" style="margin-bottom:12px">
+          <div>
+            <h2>Licensed .STL Library</h2>
+            <p>Lifetime .STL designs you have purchased for personal or commercial shop printing.</p>
+          </div>
+          <span id="opLicCountBadge" class="badge green">0 Licenses</span>
+        </div>
+        <div id="opLicensedLibraryList" class="my-lic-list"></div>
+      </div>
       </div>
 
       <!-- Admin-Only Koios/Kupo Bond Sync & CLI Token (hidden from regular operators) -->
@@ -1623,9 +1772,85 @@
     </div>
   </div>
 
+  <!-- SLEEK DIGITAL .STL LIFETIME LICENSE CHECKOUT MODAL -->
+  <div id="licenseCheckoutModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="licModalTitle">
+    <div class="wallet-sheet lic-sheet">
+      <div class="wallet-sheet-head">
+        <div>
+          <h3 id="licModalTitle">Buy Lifetime .STL License</h3>
+          <p id="licModalSub">Direct payout to designer &middot; Instant download</p>
+        </div>
+        <button id="btnCloseLicModal" class="wallet-close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="licStepSelect">
+        <div id="licTierPicker" class="stl-dl-tiers" style="margin-bottom:12px"></div>
+        <div id="licRightsNote" class="lic-rights-note"></div>
+        <div class="field-grid" style="margin:12px 0">
+          <div>
+            <label class="f-lbl" for="licBuyerName">Licensee Name</label>
+            <input id="licBuyerName" type="text" placeholder="Your name or print shop" />
+          </div>
+          <div>
+            <label class="f-lbl" for="licBuyerEmail">Email (for receipt)</label>
+            <input id="licBuyerEmail" type="email" placeholder="you@example.com" />
+          </div>
+        </div>
+        <button id="btnStartLicCheckout" class="btn btn-cta" type="button">Continue to Payment</button>
+      </div>
+
+      <div id="licStepPay" style="display:none">
+        <div id="licPayHeader" class="lic-pay-head"></div>
+        <div class="lic-rail-tabs">
+          <button id="btnLicRailRa" class="lic-rail-btn active" type="button">riverArk (Cash App &amp; Bitcoin)</button>
+          <button id="btnLicRailCard" class="lic-rail-btn" type="button">Card / Apple Pay</button>
+        </div>
+
+        <div id="licRailRaBody">
+          <div class="lic-qr-wrap">
+            <canvas id="licQrCanvas" width="180" height="180"></canvas>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <a id="btnLicCashApp" class="btn btn-green btn-sm" style="flex:1;text-align:center" href="#" target="_blank" rel="noopener">Verified Cash App</a>
+            <a id="btnLicStrike" class="btn btn-secondary btn-sm" style="flex:1;text-align:center" href="#" target="_blank" rel="noopener">Strike / BTC</a>
+          </div>
+          <button id="btnLicConfirmSandbox" class="btn btn-cta btn-sm" style="width:100%;margin-top:10px;display:none" type="button">Confirm Sandbox Payment (Unlock Download)</button>
+        </div>
+
+        <div id="licRailCardBody" style="display:none">
+          <p id="licCardNote" style="font-size:0.8rem;color:#94a3b8;margin:8px 0 12px"></p>
+          <button id="btnLicPayCard" class="btn btn-cta" type="button">Pay with Card / Apple Pay</button>
+        </div>
+      </div>
+
+      <div id="licStepDone" style="display:none">
+        <div class="lic-done-box">
+          <div class="lic-done-check">&#10003;</div>
+          <h4>Lifetime License Unlocked</h4>
+          <p id="licDoneMeta"></p>
+          <a id="btnLicDownloadZip" class="btn btn-cta" style="display:inline-flex;justify-content:center;width:100%;margin-top:10px" href="#">Download .STL Bundle + License (.ZIP)</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MY LIFETIME STL LICENSES MODAL -->
+  <div id="myLicensesModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="myLicModalTitle">
+    <div class="wallet-sheet lic-sheet">
+      <div class="wallet-sheet-head">
+        <div>
+          <h3 id="myLicModalTitle">My Lifetime .STL Licenses</h3>
+          <p>Re-download your licensed .STL files and certificates anytime.</p>
+        </div>
+        <button id="btnCloseMyLicModal" class="wallet-close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="myLicensesList" class="my-lic-list"></div>
+    </div>
+  </div>
+
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261218g"></script>
-  <script src="/app.js?v=20261218g"></script>
+  <script type="module" src="/cardano-tx.js?v=20261219a"></script>
+  <script src="/app.js?v=20261219a"></script>
 </body>
 </html>

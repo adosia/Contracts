@@ -10,12 +10,14 @@ Supports thousands of STL models and multi-part kits instantaneously via:
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import struct
 import time
+import zipfile
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -186,6 +188,9 @@ class ModelStats:
             or ("/assets/riverark-mark.png" if out["is_ra_official"] else "")
         )
         out["license"] = str(meta.get("license") or "MIT Open Hardware")
+        out["designer_user_id"] = str(meta.get("designer_user_id") or "")
+        out["personal_download_usd"] = round(max(0.0, float(meta.get("personal_download_usd") or 0.0)), 2)
+        out["commercial_license_usd"] = round(max(0.0, float(meta.get("commercial_license_usd") or 0.0)), 2)
         guards = infer_safety_guardrails(
             self.name,
             f"{out['tagline']} {out['description']}",
@@ -766,6 +771,9 @@ class ModelCatalog:
                 or ("/assets/riverark-mark.png" if bool(meta.get("is_ra_official", True)) else "")
             ),
             "license": str(meta.get("license") or "MIT Open Hardware"),
+            "designer_user_id": str(meta.get("designer_user_id") or ""),
+            "personal_download_usd": round(max(0.0, float(meta.get("personal_download_usd") or 0.0)), 2),
+            "commercial_license_usd": round(max(0.0, float(meta.get("commercial_license_usd") or 0.0)), 2),
         }
         self._kit_cache[ckey] = (st.st_mtime, base)
         return base
@@ -1224,6 +1232,9 @@ class ModelCatalog:
         is_ra_official: bool = False,
         license_name: str = "MIT Open Hardware",
         designer_icon_url: str = "",
+        designer_user_id: str = "",
+        personal_download_usd: float = 0.0,
+        commercial_license_usd: float = 0.0,
     ) -> Dict[str, Any]:
         preflight = validate_stl_preflight(stl_bytes, filename)
         slug = sanitize_slug(name or Path(filename).stem)
@@ -1243,7 +1254,10 @@ class ModelCatalog:
             "designer_handle": (designer_handle or "").strip() or (DEFAULT_RA_DESIGNER_HANDLE if is_ra_official else "Community Designer"),
             "designer_address": addr,
             "designer_pkh": derive_pkh_from_address(addr),
+            "designer_user_id": (designer_user_id or "").strip(),
             "royalty_ada": round(max(0.0, float(royalty_ada)), 2),
+            "personal_download_usd": round(max(0.0, float(personal_download_usd or 0.0)), 2),
+            "commercial_license_usd": round(max(0.0, float(commercial_license_usd or 0.0)), 2),
             "is_ra_official": bool(is_ra_official),
             "designer_icon_url": (designer_icon_url or "").strip(),
             "license": license_name.strip() or "MIT Open Hardware",
@@ -1272,6 +1286,9 @@ class ModelCatalog:
         is_ra_official: bool = False,
         license_name: str = "MIT Open Hardware",
         designer_icon_url: str = "",
+        designer_user_id: str = "",
+        personal_download_usd: float = 0.0,
+        commercial_license_usd: float = 0.0,
     ) -> Dict[str, Any]:
         if not parts:
             raise ValueError("A kit requires at least one STL part.")
@@ -1313,7 +1330,10 @@ class ModelCatalog:
             "designer_handle": (designer_handle or "").strip() or (DEFAULT_RA_DESIGNER_HANDLE if is_ra_official else "Community Designer"),
             "designer_address": addr,
             "designer_pkh": derive_pkh_from_address(addr),
+            "designer_user_id": (designer_user_id or "").strip(),
             "royalty_ada": round(max(0.0, float(royalty_ada)), 2),
+            "personal_download_usd": round(max(0.0, float(personal_download_usd or 0.0)), 2),
+            "commercial_license_usd": round(max(0.0, float(commercial_license_usd or 0.0)), 2),
             "is_ra_official": bool(is_ra_official),
             "designer_icon_url": (designer_icon_url or "").strip(),
             "license": license_name.strip() or "MIT Open Hardware",
@@ -1364,6 +1384,168 @@ class ModelCatalog:
         if not str(target).startswith(str(root)) or not target.is_file():
             raise FileNotFoundError(f"Icon not found: {clean}")
         return target
+
+    def resolve_design_for_license(self, design_key: str) -> Dict[str, Any]:
+        """Resolve a single:<id> or kit:<id> design key to its full catalog record."""
+        key = str(design_key or "").strip()
+        if key.startswith("kit:"):
+            return self.get_kit(key[4:])
+        if key.startswith("single:"):
+            return self.get_single_item(key[7:])
+        try:
+            return self.get_kit(key)
+        except Exception:
+            return self.get_single_item(key)
+
+    def build_license_download_zip(self, design_key: str, license_rec: Dict[str, Any]) -> Tuple[str, bytes]:
+        """Build a ZIP archive containing the licensed STL(s) + Lifetime License Certificate."""
+        item = self.resolve_design_for_license(design_key)
+        tier = str(license_rec.get("license_tier") or "personal").lower()
+        is_commercial = tier == "commercial"
+        rights_text = (
+            "COMMERCIAL MAKER LIFETIME LICENSE:\n"
+            "- Grants the licensee perpetual, non-exclusive rights to 3D print and sell physical copies\n"
+            "  of this design worldwide via Adosia Space Fab, local shops, or direct fulfillment.\n"
+            "- Redistribution or resale of the digital .STL source files remains prohibited.\n"
+            if is_commercial
+            else
+            "PERSONAL (NON-COMMERCIAL) LIFETIME LICENSE:\n"
+            "- Grants the licensee perpetual rights to download and 3D print this design for personal,\n"
+            "  non-commercial use only.\n"
+            "- Commercial sale of prints or redistribution of the digital .STL files is prohibited.\n"
+        )
+        cert = (
+            "========================================================================\n"
+            "ADOSIA SPACE FAB - LIFETIME DIGITAL STL LICENSE CERTIFICATE\n"
+            "========================================================================\n"
+            f"License ID:    {license_rec.get('license_id')}\n"
+            f"License Tier:  {'Commercial Lifetime (Operator / Maker)' if is_commercial else 'Personal Lifetime (Non-Commercial)'}\n"
+            f"Design:        {item.get('name')} ({design_key})\n"
+            f"Designer:      {license_rec.get('designer_handle') or item.get('designer_handle')}\n"
+            f"Licensee:      {license_rec.get('buyer_name') or license_rec.get('buyer_email') or 'Verified Buyer'}\n"
+            f"Amount Paid:   {license_rec.get('price_usd')} {license_rec.get('currency', 'USD')} via {license_rec.get('payment_rail')}\n"
+            f"Issued At:     {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(int(license_rec.get('paid_at') or time.time())))}\n"
+            "------------------------------------------------------------------------\n"
+            f"{rights_text}"
+            "========================================================================\n"
+        )
+
+        buf = io.BytesIO()
+        slug = sanitize_slug(str(item.get("kit_id") or item.get("model_id") or "design"))
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("ADOSIA_LIFETIME_LICENSE.txt", cert.encode("utf-8"))
+            if item.get("item_type") == "kit":
+                kit_id = str(item["kit_id"])
+                for p in item.get("parts") or []:
+                    fname = str(p.get("filename") or "")
+                    if not fname:
+                        continue
+                    p_path = self.get_kit_part_path(kit_id, fname)
+                    qty = max(1, int(p.get("quantity") or 1))
+                    arc_name = f"stls/{qty}x_{fname}" if qty > 1 else f"stls/{fname}"
+                    zf.writestr(arc_name, p_path.read_bytes())
+            else:
+                stl_path = self.get_model_path(str(item["model_id"]))
+                zf.writestr(f"stls/{stl_path.name}", stl_path.read_bytes())
+        return f"adosia-{slug}-{tier}-license.zip", buf.getvalue()
+
+    def build_pack_download_zip(self, pack_rec: Dict[str, Any], license_rec: Dict[str, Any]) -> Tuple[str, bytes]:
+        """Build a ZIP archive containing ALL STLs from every design in a Design Pack + License Certificate."""
+        tier = str(license_rec.get("license_tier") or "personal").lower()
+        is_commercial = tier == "commercial"
+        design_keys = list(pack_rec.get("design_keys") or [])
+        rights_text = (
+            "COMMERCIAL MAKER LIFETIME DESIGN PACK LICENSE:\n"
+            "- Perpetual, non-exclusive rights to 3D print and sell physical copies of every design in this pack.\n"
+            "- Redistribution or resale of the digital .STL source files remains prohibited.\n"
+            if is_commercial
+            else
+            "PERSONAL (NON-COMMERCIAL) LIFETIME DESIGN PACK LICENSE:\n"
+            "- Perpetual rights to download and 3D print every design in this pack for personal use only.\n"
+            "- Commercial sale of prints or redistribution of the digital .STL files is prohibited.\n"
+        )
+        included_lines: List[str] = []
+        buf = io.BytesIO()
+        slug = sanitize_slug(str(pack_rec.get("pack_id") or pack_rec.get("name") or "pack"))
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for dkey in design_keys:
+                try:
+                    item = self.resolve_design_for_license(str(dkey))
+                except Exception:
+                    continue
+                folder = sanitize_slug(str(item.get("kit_id") or item.get("model_id") or dkey))
+                included_lines.append(f"- {item.get('name')} ({dkey})")
+                if item.get("item_type") == "kit":
+                    kit_id = str(item["kit_id"])
+                    for p in item.get("parts") or []:
+                        fname = str(p.get("filename") or "")
+                        if not fname:
+                            continue
+                        p_path = self.get_kit_part_path(kit_id, fname)
+                        qty = max(1, int(p.get("quantity") or 1))
+                        arc = f"{folder}/{qty}x_{fname}" if qty > 1 else f"{folder}/{fname}"
+                        zf.writestr(arc, p_path.read_bytes())
+                else:
+                    stl_path = self.get_model_path(str(item["model_id"]))
+                    zf.writestr(f"{folder}/{stl_path.name}", stl_path.read_bytes())
+            cert = (
+                "========================================================================\n"
+                "ADOSIA SPACE FAB - LIFETIME DESIGN PACK LICENSE CERTIFICATE\n"
+                "========================================================================\n"
+                f"License ID:    {license_rec.get('license_id')}\n"
+                f"Design Pack:   {pack_rec.get('name')} (pack:{pack_rec.get('pack_id')})\n"
+                f"License Tier:  {'Commercial Lifetime (Operator / Maker)' if is_commercial else 'Personal Lifetime (Non-Commercial)'}\n"
+                f"Designer:      {license_rec.get('designer_handle') or pack_rec.get('designer_handle')}\n"
+                f"Licensee:      {license_rec.get('buyer_name') or license_rec.get('buyer_email') or 'Verified Buyer'}\n"
+                f"Amount Paid:   {license_rec.get('price_usd')} {license_rec.get('currency', 'USD')} via {license_rec.get('payment_rail')}\n"
+                f"Issued At:     {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(int(license_rec.get('paid_at') or time.time())))}\n"
+                "------------------------------------------------------------------------\n"
+                "Included Designs:\n"
+                + ("\n".join(included_lines) or "- (see pack folders)")
+                + "\n------------------------------------------------------------------------\n"
+                + rights_text
+                + "========================================================================\n"
+            )
+            zf.writestr("ADOSIA_LIFETIME_LICENSE.txt", cert.encode("utf-8"))
+        return f"adosia-pack-{slug}-{tier}-license.zip", buf.getvalue()
+
+    def update_design_license_pricing(
+        self,
+        design_key: str,
+        *,
+        personal_download_usd: float = 0.0,
+        commercial_license_usd: float = 0.0,
+        designer_user_id: str = "",
+    ) -> Dict[str, Any]:
+        """Persist digital .STL download pricing on a kit manifest or standalone .meta.json."""
+        key = str(design_key or "").strip()
+        p_usd = round(max(0.0, float(personal_download_usd or 0.0)), 2)
+        c_usd = round(max(0.0, float(commercial_license_usd or 0.0)), 2)
+        if key.startswith("kit:"):
+            kit_id = key[4:]
+            m_path = self.models_dir / "kits" / kit_id / "kit.json"
+            if not m_path.is_file():
+                raise FileNotFoundError(f"Kit manifest not found: {kit_id}")
+            data = json.loads(m_path.read_text(encoding="utf-8"))
+            data["personal_download_usd"] = p_usd
+            data["commercial_license_usd"] = c_usd
+            if designer_user_id and not data.get("designer_user_id"):
+                data["designer_user_id"] = designer_user_id
+            m_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            self._kit_cache.pop(str(m_path), None)
+            self._invalidate_catalog_caches()
+            return self.get_kit(kit_id)
+        model_id = key[7:] if key.startswith("single:") else key
+        stl_path = self.get_model_path(model_id)
+        meta_path = stl_path.with_suffix(".meta.json")
+        data = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        data["personal_download_usd"] = p_usd
+        data["commercial_license_usd"] = c_usd
+        if designer_user_id and not data.get("designer_user_id"):
+            data["designer_user_id"] = designer_user_id
+        meta_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self._invalidate_catalog_caches()
+        return self.get_single_item(model_id)
 
 
 # ---------------------------------------------------------------------------

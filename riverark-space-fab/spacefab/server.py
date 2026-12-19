@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import threading
 import time
@@ -2004,6 +2005,187 @@ class SpaceFabApp:
             },
         }
 
+    # ------------------------------------------------------------------
+    # Direct-to-Designer Lifetime Digital .STL License Checkout
+    # ------------------------------------------------------------------
+
+    def _designer_riverark_client(self, payouts: Dict[str, Any]):
+        ra_key = str(payouts.get("designer_riverark_api_key") or "").strip()
+        if ra_key:
+            return RiverArkClient(
+                api_key=ra_key,
+                base_url=str(payouts.get("designer_riverark_base_url") or "https://ark.riverark.io"),
+            ), False
+        return self.sandbox_riverark, True
+
+    def create_license_checkout(
+        self,
+        *,
+        design_key: str,
+        license_tier: str,
+        buyer_user: Optional[Dict[str, Any]] = None,
+        buyer_name: str = "",
+        buyer_email: str = "",
+    ) -> Dict[str, Any]:
+        tier = str(license_tier or "personal").strip().lower()
+        if tier not in ("personal", "commercial"):
+            raise ValueError("License tier must be 'personal' or 'commercial'.")
+        if str(design_key or "").startswith("pack:"):
+            pack_id = str(design_key)[5:].strip()
+            pack = self.db.get_design_pack(pack_id)
+            if not pack:
+                raise KeyError(f"Design pack not found: {pack_id}")
+            item = pack
+        else:
+            item = self.catalog.resolve_design_for_license(design_key)
+        price_usd = float(
+            item.get("commercial_license_usd") if tier == "commercial" else item.get("personal_download_usd")
+        or 0.0)
+        if price_usd <= 0.0:
+            raise ValueError(f"Designer has not enabled {tier} .STL downloads for this design.")
+
+        designer_uid = str(item.get("designer_user_id") or "").strip()
+        payouts = self.db.get_designer_payouts(designer_uid, include_secrets=True) if designer_uid else {}
+        currency = str(payouts.get("designer_currency") or "USD").upper()
+        dual = compute_dual_rail_pricing(price_usd)
+
+        lic_id = f"LIC-{int(time.time())}-{secrets.token_hex(3).upper()}"
+        dl_token = secrets.token_urlsafe(24)
+        client, is_sandbox = self._designer_riverark_client(payouts)
+        ra_usd = float(dual["riverark_total_usd"])
+        inv_resp = client.create_invoice(
+            machine_id=f"DESIGNER-{designer_uid or 'STL'}"[:64],
+            trade_no=lic_id,
+            items=[
+                {
+                    "name": f"Adosia {tier.title()} STL License: {item.get('name', design_key)}"[:96],
+                    "amount": ra_usd,
+                }
+            ],
+            currency="USD",
+        )
+        inv = inv_resp.get("data") if isinstance(inv_resp.get("data"), dict) else (inv_resp.get("invoice") if isinstance(inv_resp.get("invoice"), dict) else inv_resp)
+        meta = inv.get("metadata") if isinstance(inv.get("metadata"), dict) else {}
+        bolt11 = str(meta.get("bolt11_invoice") or inv.get("payment_qr_data") or inv.get("bolt11") or "")
+        provider_id = str(inv.get("provider_invoice_id") or "")
+        invoice_ref = str(inv.get("reference") or inv.get("invoice_ref") or lic_id)
+
+        rec = self.db.create_digital_license(
+            {
+                "license_id": lic_id,
+                "design_key": design_key,
+                "item_type": str(item.get("item_type") or "single"),
+                "item_name": str(item.get("name") or design_key),
+                "license_tier": tier,
+                "price_usd": price_usd,
+                "currency": currency,
+                "designer_user_id": designer_uid,
+                "designer_handle": str(item.get("designer_handle") or "Community Designer"),
+                "buyer_user_id": str((buyer_user or {}).get("user_id") or ""),
+                "buyer_email": str(buyer_email or (buyer_user or {}).get("email") or "").strip(),
+                "buyer_name": str(buyer_name or (buyer_user or {}).get("display_name") or "").strip(),
+                "payment_rail": "riverark",
+                "payment_status": "pending",
+                "invoice_ref": invoice_ref,
+                "payment_qr_data": bolt11,
+                "download_token": dl_token,
+            }
+        )
+        return self._format_license_checkout_payload(rec, payouts, is_sandbox=is_sandbox, provider_id=provider_id)
+
+    def _format_license_checkout_payload(
+        self,
+        rec: Dict[str, Any],
+        payouts: Optional[Dict[str, Any]] = None,
+        *,
+        is_sandbox: Optional[bool] = None,
+        provider_id: str = "",
+    ) -> Dict[str, Any]:
+        p = payouts if payouts is not None else self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
+        bolt11 = str(rec.get("payment_qr_data") or "")
+        if is_sandbox is None:
+            is_sandbox = not bool(str(p.get("designer_riverark_api_key") or "").strip())
+        dual = compute_dual_rail_pricing(float(rec.get("price_usd") or 0.0))
+        is_paid = rec.get("payment_status") == "paid"
+        download_url = (
+            f"/api/licenses/{rec['license_id']}/download?token={rec['download_token']}"
+            if is_paid
+            else ""
+        )
+        safe_rec = {k: v for k, v in rec.items() if k != "download_token"}
+        safe_rec["download_url"] = download_url
+        return {
+            "license": safe_rec,
+            "payment": {
+                "bolt11": bolt11,
+                "bolt11_qr": bolt11.upper(),
+                "sandbox": bool(is_sandbox),
+                "cash_app_url": f"https://cash.app/launch/lightning/{bolt11}" if bolt11 else "",
+                "strike_url": f"https://strike.me/pay/{provider_id}" if provider_id else "",
+                "lightning_url": f"lightning:{bolt11}" if bolt11 else "",
+                "card_enabled": True,
+                "stripe_live": bool(os.environ.get("STRIPE_SECRET_KEY", "").strip() and p.get("designer_stripe_account_id")),
+                "designer_has_riverark": bool(p.get("has_riverark")),
+                "designer_has_stripe": bool(p.get("has_stripe")),
+                "dual_rail": dual,
+            },
+        }
+
+    def pay_license_with_card(self, license_id: str, card_method: str = "card") -> Dict[str, Any]:
+        rec = self.db.get_digital_license(license_id)
+        if not rec:
+            raise KeyError(f"License not found: {license_id}")
+        if rec["payment_status"] == "paid":
+            return self._format_license_checkout_payload(rec)
+        payouts = self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
+        dual = compute_dual_rail_pricing(float(rec["price_usd"]))
+        card_total = float(dual["card_total_usd"])
+        app_fee = round(float(rec["price_usd"]) * DEFAULT_PLATFORM_FEE_PCT, 2)
+        stripe = get_stripe_client(stripe_account_id=str(payouts.get("designer_stripe_account_id") or ""))
+        intent = stripe.create_payment_intent(
+            amount_usd=card_total,
+            order_id=license_id,
+            description=f"Adosia {rec['license_tier'].title()} STL License: {rec['item_name']}",
+            application_fee_usd=app_fee,
+            currency=str(rec.get("currency") or "USD").lower(),
+        )
+        if intent.get("status") == "succeeded":
+            rec = self.db.mark_digital_license_paid(
+                license_id,
+                payment_rail=f"stripe_{card_method}",
+                stripe_payment_intent_id=str(intent.get("payment_intent_id") or ""),
+            )
+        payload = self._format_license_checkout_payload(rec, payouts)
+        payload["stripe_intent"] = intent
+        return payload
+
+    def confirm_sandbox_license(self, license_id: str) -> Dict[str, Any]:
+        rec = self.db.get_digital_license(license_id)
+        if not rec:
+            raise KeyError(f"License not found: {license_id}")
+        payouts = self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
+        if str(payouts.get("designer_riverark_api_key") or "").strip():
+            raise ValueError("Sandbox confirm is disabled when the designer has a live riverArk key.")
+        rec = self.db.mark_digital_license_paid(license_id, payment_rail="riverark")
+        return self._format_license_checkout_payload(rec, payouts, is_sandbox=True)
+
+    def poll_license_status(self, license_id: str) -> Dict[str, Any]:
+        rec = self.db.get_digital_license(license_id)
+        if not rec:
+            raise KeyError(f"License not found: {license_id}")
+        payouts = self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
+        if rec["payment_status"] != "paid" and rec.get("invoice_ref"):
+            client, is_sandbox = self._designer_riverark_client(payouts)
+            if not is_sandbox:
+                try:
+                    st = client.get_invoice_status(str(rec["invoice_ref"]))
+                    st_data = st.get("data") if isinstance(st.get("data"), dict) else st
+                    if str(st_data.get("status") or "").lower() in ("paid", "settled", "completed"):
+                        rec = self.db.mark_digital_license_paid(license_id, payment_rail="riverark")
+                except Exception:
+                    pass
+        return self._format_license_checkout_payload(rec, payouts)
+
 
 def make_handler(app: SpaceFabApp):
     class Handler(BaseHTTPRequestHandler):
@@ -2669,15 +2851,297 @@ def make_handler(app: SpaceFabApp):
                     )
                     return
 
+                if path == "/llms.txt":
+                    origin = self._request_origin().rstrip("/")
+                    probe = app.catalog.list_marketplace_items(page=1, page_size=1)
+                    packs = app.db.list_design_packs()
+                    cats = [c.get("name") for c in (probe.get("categories") or [])[:40] if c.get("name")]
+                    md = (
+                        "# Adosia Space Fab - Agent-Discoverable 3D Manufacturing & STL License Catalog\n\n"
+                        f"> On-demand 3D printed hardware, multi-part kits, and lifetime .STL design packs ({probe.get('catalog_total_count', 0)} catalog items + {len(packs)} curated design packs).\n\n"
+                        "## Agent Discovery APIs (No Auth Required for Read/Search)\n"
+                        f"- Search & Filter Catalog JSON: `{origin}/api/agent/catalog?q=<query>&category=<cat>&type=all|kit|single|pack&material=PETG|PLA|ABS|ASA|TPU&downloadable=0|1&max_price=<usd>&page=1&page_size=25`\n"
+                        f"- Curated Design Packs JSON: `{origin}/api/design-packs`\n"
+                        f"- Live Pricing & Material Catalog API: `{origin}/api/catalog?q=<query>&page=1&page_size=24`\n"
+                        f"- Agent Manifest: `{origin}/.well-known/ai-plugin.json`\n\n"
+                        "## Ordering & Licensing Endpoints\n"
+                        f"- Quote Multi-Item Print Cart: `POST {origin}/api/cart/quote`\n"
+                        f"- Create Physical Print Order (Card / Apple Pay or riverArk Verified Cash App & Bitcoin): `POST {origin}/api/orders`\n"
+                        f"- Purchase Lifetime Digital .STL License (Personal Non-Commercial or Commercial Maker): `POST {origin}/api/licenses/checkout` with `{{\"design_key\": \"kit:...\" | \"single:...\" | \"pack:...\", \"license_tier\": \"personal\" | \"commercial\"}}`\n\n"
+                        "## Verification Levels\n"
+                        "- Silver Check (CAD_CHECKED): Automated watertight geometry & printability audit passed.\n"
+                        "- Green Check (PRINT_TESTED): Physically test-printed and photo-verified by a bonded maker.\n"
+                        "- Gold Check (VERIFIED): Bench-tested plus 3+ verified buyer deliveries averaging 4.0+ stars.\n\n"
+                        "## Top Categories\n"
+                        + "\n".join(f"- {c}" for c in cats)
+                        + "\n"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Content-Length", str(len(md)))
+                    self.end_headers()
+                    if not getattr(self, "_is_head_request", False):
+                        self.wfile.write(md)
+                    return
+
+                if path == "/.well-known/ai-plugin.json":
+                    origin = self._request_origin().rstrip("/")
+                    self._send_json(
+                        200,
+                        {
+                            "schema_version": "v1",
+                            "name_for_human": "Adosia Space Fab",
+                            "name_for_model": "adosia_space_fab",
+                            "description_for_human": "Search thousands of watertight 3D printable hardware parts, multi-part kits, and lifetime .STL design packs.",
+                            "description_for_model": "Search and quote on-demand 3D printed parts, multi-part kits, and purchasable lifetime personal/commercial .STL downloads and design packs. Use GET /api/agent/catalog with query parameters q, category, type (all|kit|single|pack), material, downloadable (1 for STL licenses), and max_price.",
+                            "auth": {"type": "none"},
+                            "api": {
+                                "type": "rest",
+                                "catalog_endpoint": f"{origin}/api/agent/catalog",
+                                "design_packs_endpoint": f"{origin}/api/design-packs",
+                                "license_checkout_endpoint": f"{origin}/api/licenses/checkout",
+                                "llms_txt": f"{origin}/llms.txt",
+                            },
+                            "logo_url": f"{origin}/assets/icon-192.png",
+                            "legal_info_url": f"{origin}/",
+                        },
+                        extra_headers=[("Access-Control-Allow-Origin", "*")],
+                    )
+                    return
+
+                if path == "/sitemap.xml":
+                    origin = self._request_origin().rstrip("/")
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>\n'
+                        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                        f'  <url><loc>{origin}/</loc></url>\n'
+                        f'  <url><loc>{origin}/llms.txt</loc></url>\n'
+                        f'  <url><loc>{origin}/api/agent/catalog</loc></url>\n'
+                        f'  <url><loc>{origin}/api/design-packs</loc></url>\n'
+                        '</urlset>\n'
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "application/xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.end_headers()
+                    if not getattr(self, "_is_head_request", False):
+                        self.wfile.write(xml)
+                    return
+
+                if path == "/api/design-packs":
+                    packs = app.db.list_design_packs()
+                    enriched_packs = []
+                    for pk in packs:
+                        thumbs = []
+                        names = []
+                        for dk in (pk.get("design_keys") or [])[:4]:
+                            try:
+                                it = app.catalog.resolve_design_for_license(str(dk))
+                                names.append(str(it.get("name") or dk))
+                                if it.get("thumb_url"):
+                                    thumbs.append(str(it["thumb_url"]))
+                            except Exception:
+                                names.append(str(dk))
+                        pk_copy = dict(pk)
+                        pk_copy["design_names"] = names
+                        pk_copy["design_count"] = len(pk.get("design_keys") or [])
+                        pk_copy["preview_thumbs"] = thumbs
+                        enriched_packs.append(pk_copy)
+                    self._send_json(
+                        200,
+                        {"packs": enriched_packs, "count": len(enriched_packs)},
+                        extra_headers=[("Access-Control-Allow-Origin", "*")],
+                    )
+                    return
+
+                if path == "/api/agent/catalog":
+                    origin = self._request_origin().rstrip("/")
+                    q_text = (qs.get("q") or [""])[0].strip()
+                    cat_filter = (qs.get("category") or [""])[0].strip()
+                    item_type = (qs.get("type") or ["all"])[0].strip().lower()
+                    material = (qs.get("material") or ["PETG"])[0].strip().upper()
+                    dl_only = (qs.get("downloadable") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+                    max_price_raw = (qs.get("max_price") or [""])[0].strip()
+                    max_price = float(max_price_raw) if max_price_raw else None
+                    page = max(1, int((qs.get("page") or ["1"])[0] or "1"))
+                    page_size = max(1, min(100, int((qs.get("page_size") or ["25"])[0] or "25")))
+
+                    results: List[Dict[str, Any]] = []
+                    # Include curated Design Packs when type is all or pack
+                    if item_type in ("all", "pack"):
+                        for pk in app.db.list_design_packs():
+                            hay = f"{pk['name']} {pk.get('description','')} {pk.get('category','')} {pk.get('designer_handle','')}".lower()
+                            if q_text and q_text.lower() not in hay:
+                                continue
+                            if cat_filter and cat_filter.lower() != str(pk.get("category") or "").lower():
+                                continue
+                            p_usd = float(pk.get("personal_download_usd") or 0.0)
+                            c_usd = float(pk.get("commercial_license_usd") or 0.0)
+                            if max_price is not None and min([x for x in (p_usd, c_usd) if x > 0] or [999999.0]) > max_price:
+                                continue
+                            results.append(
+                                {
+                                    "design_key": f"pack:{pk['pack_id']}",
+                                    "item_type": "pack",
+                                    "name": pk["name"],
+                                    "category": pk.get("category") or "Design Packs",
+                                    "description": pk.get("description") or "",
+                                    "included_design_keys": pk.get("design_keys") or [],
+                                    "designer": {"handle": pk.get("designer_handle") or "Community Designer", "royalty_free_with_riverark": False},
+                                    "digital_license": {
+                                        "available": True,
+                                        "personal_lifetime_usd": p_usd,
+                                        "commercial_lifetime_usd": c_usd,
+                                        "checkout_endpoint": f"{origin}/api/licenses/checkout",
+                                    },
+                                }
+                            )
+
+                    total_matching = len(results)
+                    if item_type != "pack":
+                        cat_res = app.catalog.list_marketplace_items(
+                            material=material,
+                            search=q_text,
+                            category=cat_filter,
+                            item_type=item_type if item_type in ("kit", "single") else "all",
+                            max_price=max_price,
+                            page=page,
+                            page_size=page_size,
+                        )
+                        total_matching = int(cat_res.get("filtered_total_count") or 0) + len(results)
+                        for it in cat_res.get("items") or []:
+                            p_usd = float(it.get("personal_download_usd") or 0.0)
+                            c_usd = float(it.get("commercial_license_usd") or 0.0)
+                            if dl_only and p_usd <= 0.0 and c_usd <= 0.0:
+                                continue
+                            dkey = f"kit:{it['kit_id']}" if it.get("item_type") == "kit" else f"single:{it['model_id']}"
+                            q_obj = it.get("quote") or {}
+                            ver = it.get("verification") or {}
+                            tier_raw = str(ver.get("tier") or "CAD_CHECKED")
+                            badge = "gold" if tier_raw == "VERIFIED" else ("green" if tier_raw == "PRINT_TESTED" else "silver")
+                            d_handle = str(it.get("designer_handle") or "RiverArk Official")
+                            results.append(
+                                {
+                                    "design_key": dkey,
+                                    "item_type": it.get("item_type") or "single",
+                                    "name": it.get("name") or "",
+                                    "category": it.get("category") or "",
+                                    "tagline": it.get("tagline") or "",
+                                    "description": it.get("description") or "",
+                                    "tags": it.get("tags") or [],
+                                    "verification": {"tier": tier_raw, "badge": badge},
+                                    "designer": {
+                                        "handle": d_handle,
+                                        "royalty_free_with_riverark": "riverark" in d_handle.lower(),
+                                    },
+                                    "physical_print": {
+                                        "price_usd": q_obj.get("item_price_usd", q_obj.get("subtotal_usd")),
+                                        "material": q_obj.get("material", material),
+                                        "required_materials": it.get("required_materials") or [],
+                                        "grams": q_obj.get("filament_grams"),
+                                        "dimensions_mm": [it.get("size_x_mm"), it.get("size_y_mm"), it.get("size_z_mm")],
+                                        "url": f"{origin}/",
+                                    },
+                                    "digital_license": {
+                                        "available": bool(p_usd > 0.0 or c_usd > 0.0),
+                                        "personal_lifetime_usd": p_usd,
+                                        "commercial_lifetime_usd": c_usd,
+                                        "checkout_endpoint": f"{origin}/api/licenses/checkout",
+                                    },
+                                }
+                            )
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "provider": "Adosia Space Fab",
+                            "llms_txt": f"{origin}/llms.txt",
+                            "page": page,
+                            "page_size": page_size,
+                            "total_matching": total_matching,
+                            "items": results,
+                        },
+                        extra_headers=[("Access-Control-Allow-Origin", "*")],
+                    )
+                    return
+
+                if path == "/api/designer/payouts":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    self._send_json(200, {"payouts": app.db.get_designer_payouts(user["user_id"], include_secrets=False)})
+                    return
+
+                if path == "/api/my-licenses":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    rows = app.db.list_buyer_licenses(user["user_id"])
+                    out_rows = []
+                    for r in rows:
+                        item_r = {k: v for k, v in r.items() if k != "download_token"}
+                        item_r["download_url"] = f"/api/licenses/{r['license_id']}/download?token={r['download_token']}"
+                        out_rows.append(item_r)
+                    self._send_json(200, {"licenses": out_rows})
+                    return
+
+                m_lic_st = re.match(r"^/api/licenses/([^/]+)/status$", path)
+                if m_lic_st:
+                    self._send_json(200, app.poll_license_status(m_lic_st.group(1)))
+                    return
+
+                m_lic_dl = re.match(r"^/api/licenses/([^/]+)/download$", path)
+                if m_lic_dl:
+                    lic_id = m_lic_dl.group(1)
+                    rec = app.db.get_digital_license(lic_id)
+                    if not rec or rec.get("payment_status") != "paid":
+                        self._send_json(402, {"error": "Paid lifetime license required before downloading."})
+                        return
+                    tok = (qs.get("token") or [""])[0].strip()
+                    user = self._current_user()
+                    owns_lic = bool(user and rec.get("buyer_user_id") and user["user_id"] == rec["buyer_user_id"])
+                    token_ok = bool(tok and rec.get("download_token") and secrets.compare_digest(tok, str(rec["download_token"])))
+                    if not (owns_lic or token_ok or self._is_admin()):
+                        self._send_json(403, {"error": "Invalid or missing license download token."})
+                        return
+                    dkey = str(rec["design_key"])
+                    if dkey.startswith("pack:"):
+                        pack_rec = app.db.get_design_pack(dkey[5:].strip())
+                        if not pack_rec:
+                            self._send_json(404, {"error": "Design pack no longer exists."})
+                            return
+                        zip_name, zip_bytes = app.catalog.build_pack_download_zip(pack_rec, rec)
+                    else:
+                        zip_name, zip_bytes = app.catalog.build_license_download_zip(dkey, rec)
+                    app.db.increment_license_download(lic_id)
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{zip_name}"')
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                    return
+
                 if path == "/api/designer/earnings":
+                    user = self._current_user()
                     earnings = app.db.list_designer_earnings()
                     atts = app.db.list_attestations()
+                    lic_sales = app.db.list_designer_license_sales(user["user_id"] if user and not self._is_admin() else "")
+                    safe_sales = [{k: v for k, v in s.items() if k != "download_token"} for s in lic_sales]
                     self._send_json(
                         200,
                         {
                             "earnings": earnings,
                             "total_cardano_txs": len(atts),
                             "total_royalties_ada": round(sum(e["total_royalty_ada"] for e in earnings), 2),
+                            "license_sales": safe_sales,
+                            "total_license_sales_count": len(safe_sales),
+                            "total_license_sales_usd": round(sum(float(s.get("price_usd") or 0.0) for s in safe_sales), 2),
                         },
                     )
                     return
@@ -3122,6 +3586,9 @@ def make_handler(app: SpaceFabApp):
                             is_ra_official=allow_ra_official,
                             license_name=str(body.get("license") or "MIT Open Hardware"),
                             designer_icon_url=str(body.get("designer_icon_url") or ""),
+                            designer_user_id=str(user["user_id"]) if user else "",
+                            personal_download_usd=float(body.get("personal_download_usd") or 0.0),
+                            commercial_license_usd=float(body.get("commercial_license_usd") or 0.0),
                         )
                     else:
                         stl_bytes = base64.b64decode(str(body.get("stl_base64") or ""))
@@ -3140,11 +3607,110 @@ def make_handler(app: SpaceFabApp):
                             is_ra_official=allow_ra_official,
                             license_name=str(body.get("license") or "MIT Open Hardware"),
                             designer_icon_url=str(body.get("designer_icon_url") or ""),
+                            designer_user_id=str(user["user_id"]) if user else "",
+                            personal_download_usd=float(body.get("personal_download_usd") or 0.0),
+                            commercial_license_usd=float(body.get("commercial_license_usd") or 0.0),
                         )
                     self._send_json(201, {"item": item})
                     return
 
                 # Operator / Admin routes (protected when ADOSIA_ADMIN_TOKEN is configured)
+                if path == "/api/design-packs":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    pack = app.db.create_design_pack(
+                        {
+                            "name": body.get("name"),
+                            "description": body.get("description") or "",
+                            "category": body.get("category") or "Design Packs",
+                            "designer_user_id": user["user_id"],
+                            "designer_handle": str(body.get("designer_handle") or user.get("default_designer_handle") or user.get("display_name") or "Community Designer"),
+                            "design_keys": body.get("design_keys") or [],
+                            "personal_download_usd": body.get("personal_download_usd") or 0.0,
+                            "commercial_license_usd": body.get("commercial_license_usd") or 0.0,
+                        }
+                    )
+                    self._send_json(201, {"pack": pack})
+                    return
+
+                if path == "/api/designer/payouts":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    ping_result = None
+                    if body.get("designer_riverark_api_key"):
+                        ra_base = str(body.get("designer_riverark_base_url") or "https://ark.riverark.io").strip()
+                        validate_outbound_url(ra_base, allow_private_lan=False)
+                        client = RiverArkClient(api_key=str(body["designer_riverark_api_key"]).strip(), base_url=ra_base)
+                        ping_result = client.verify_abilities()
+                        if not ping_result["ok"]:
+                            self._send_json(
+                                400,
+                                {
+                                    "error": "riverArk API key is missing required abilities.",
+                                    "missing_abilities": ping_result["missing"],
+                                },
+                            )
+                            return
+                    payouts = app.db.update_designer_payouts(user["user_id"], body)
+                    self._send_json(200, {"payouts": payouts, "riverark_ping": ping_result})
+                    return
+
+                if path == "/api/designs/license-pricing":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    dkey = str(body.get("design_key") or "").strip()
+                    if not dkey:
+                        self._send_json(400, {"error": "design_key is required."})
+                        return
+                    cur_item = app.catalog.resolve_design_for_license(dkey)
+                    owner_uid = str(cur_item.get("designer_user_id") or "")
+                    if not (self._is_admin() or (owner_uid and owner_uid == user["user_id"])):
+                        self._send_json(403, {"error": "Only the design creator or admin can update .STL download pricing."})
+                        return
+                    updated = app.catalog.update_design_license_pricing(
+                        dkey,
+                        personal_download_usd=float(body.get("personal_download_usd") or 0.0),
+                        commercial_license_usd=float(body.get("commercial_license_usd") or 0.0),
+                        designer_user_id=owner_uid or user["user_id"],
+                    )
+                    self._send_json(200, {"item": updated})
+                    return
+
+                if path == "/api/licenses/checkout":
+                    body = self._read_json()
+                    user = self._current_user()
+                    res = app.create_license_checkout(
+                        design_key=str(body.get("design_key") or "").strip(),
+                        license_tier=str(body.get("license_tier") or "personal").strip().lower(),
+                        buyer_user=user,
+                        buyer_name=str(body.get("buyer_name") or ""),
+                        buyer_email=str(body.get("buyer_email") or ""),
+                    )
+                    self._send_json(201, res)
+                    return
+
+                m_lic_card = re.match(r"^/api/licenses/([^/]+)/pay-card$", path)
+                if m_lic_card:
+                    body = self._read_json()
+                    res = app.pay_license_with_card(
+                        m_lic_card.group(1),
+                        card_method=str(body.get("method") or "card"),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                m_lic_sb = re.match(r"^/api/licenses/([^/]+)/confirm-sandbox$", path)
+                if m_lic_sb:
+                    res = app.confirm_sandbox_license(m_lic_sb.group(1))
+                    self._send_json(200, res)
+                    return
+
                 if path == "/api/cardano/sync":
                     if not self._require_operator():
                         return
