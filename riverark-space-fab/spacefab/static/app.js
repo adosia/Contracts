@@ -1694,12 +1694,10 @@
       qAlert.innerHTML = '<strong>Quarantined for CAD Revision (v' + (ver.revision_version || 1) + '):</strong> ' +
         escapeHtml(ver.quarantine_reason || 'Tolerance/fit defect flagged.') +
         ' Ordering is paused until a fixed v2 STL is verified (operator bonds unaffected).';
-      if (betaPill) betaPill.style.display = 'none';
       coBtn.disabled = true; coBtn.style.opacity = '0.45';
       addCartBtn.disabled = true; addCartBtn.style.opacity = '0.45';
     } else {
       qAlert.style.display = 'none';
-      if (betaPill) betaPill.style.display = (ver.tier === 'CAD_CHECKED') ? 'block' : 'none';
       coBtn.disabled = false; coBtn.style.opacity = '1';
       addCartBtn.disabled = false; addCartBtn.style.opacity = '1';
     }
