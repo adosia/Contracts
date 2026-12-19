@@ -105,11 +105,17 @@ async function initConnectedLucid(preferredWalletKey) {
   }
   const validator = { type: 'PlutusV3', script: bp.bond_validator_cbor };
   const policyId = bp.policy_id || validatorToScriptHash(validator);
-  // Preserve the operator's OWN staking credential so bonded ADA earns native staking rewards!
+  // Split payment & staking credentials:
+  // Payment = Plutus V3 validator script (100% non-custodial principal)
+  // Staking = Adosia protocol staking key hash (delegated to Adosia stake pool & Conway dReps)
+  const protocolStakeHash = String(bp.protocol_stake_key_hash || '').trim();
+  const protocolStakeCred = protocolStakeHash
+    ? { type: 'Key', hash: protocolStakeHash }
+    : undefined;
   const operatorBondAddr = credentialToAddress(
     bp.network,
     { type: 'Script', hash: policyId },
-    details.stakeCredential
+    protocolStakeCred
   );
 
   return {
@@ -126,6 +132,23 @@ async function initConnectedLucid(preferredWalletKey) {
     details,
     operatorBondAddr,
   };
+}
+
+async function findOwnBondUtxo(lucid, Data, operatorBondAddr, operatorPkh) {
+  const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
+  const targetPkh = String(operatorPkh || '').toLowerCase();
+  for (const u of scriptUtxos) {
+    if (!u || !u.datum) continue;
+    try {
+      const d = Data.from(u.datum);
+      if (d && Array.isArray(d.fields) && String(d.fields[0] || '').toLowerCase() === targetPkh) {
+        return u;
+      }
+    } catch (_) {
+      // Ignore unrelated datums at the shared script address
+    }
+  }
+  return null;
 }
 
 function encodePrinterDatum(Data, Constr, fromText, d) {
@@ -164,9 +187,8 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
   const bondLovelace = BigInt(adaVal) * 1_000_000n;
   const pkh = details.paymentCredential.hash;
 
-  // Check if operator already has a live bond UTxO at their staking-preserved script address
-  const existingUtxos = await lucid.utxosAt(operatorBondAddr);
-  const existing = existingUtxos.find((u) => u.datum);
+  // Check if THIS operator already has a live bond UTxO at the shared protocol-staked script address
+  const existing = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
 
   if (existing && existing.datum) {
     // TopUp existing account bond on-chain
@@ -275,10 +297,9 @@ async function requestCooldownOnChain({ walletKey }) {
   const { bp, lucid, Constr, Data, validator, details, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
 
-  const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
-  const target = scriptUtxos.find((u) => u.datum);
+  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
   if (!target || !target.datum) {
-    throw new Error('No live bond UTxO found at ' + operatorBondAddr + ' on ' + bp.network + '.');
+    throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
   }
   const d = Data.from(target.datum);
   const fields = [...d.fields];
@@ -325,10 +346,9 @@ async function withdrawBondOnChain({ walletKey }) {
   const { bp, lucid, Constr, Data, validator, details, walletAddr, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
 
-  const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
-  const target = scriptUtxos.find((u) => u.datum);
+  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
   if (!target || !target.datum) {
-    throw new Error('No live bond UTxO found at ' + operatorBondAddr + ' on ' + bp.network + '.');
+    throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
   }
   const d = Data.from(target.datum);
   const fields = [...d.fields];

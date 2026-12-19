@@ -184,6 +184,48 @@
     if (activeOpSub === 'qc' && typeof loadBountyPool === 'function') loadBountyPool();
   }
 
+  var DEFAULT_PAGE_TITLE = 'Adosia Space Fab - Decentralized 3D Manufacturing & Kit Procurement';
+  var _suppressUrlSync = false;
+
+  function productUrlForItem(item) {
+    if (!item) return '/';
+    if (item.item_type === 'kit' && item.kit_id) {
+      return '/p/kit/' + encodeURIComponent(item.kit_id);
+    }
+    if (item.item_type === 'pack' && item.pack_id) {
+      return '/p/pack/' + encodeURIComponent(item.pack_id);
+    }
+    if (item.model_id) {
+      return '/p/single/' + encodeURIComponent(item.model_id);
+    }
+    return '/';
+  }
+
+  function syncBrowserUrlForProduct(item, useReplace) {
+    if (_suppressUrlSync || !window.history || !window.history.pushState) return;
+    try {
+      var target = productUrlForItem(item);
+      if (target && target !== '/' && window.location.pathname !== target) {
+        if (useReplace) window.history.replaceState({ p: target }, '', target);
+        else window.history.pushState({ p: target }, '', target);
+      }
+      if (item && item.name) {
+        document.title = item.name + ' - 3D Printed On-Demand | Adosia Space Fab';
+      }
+    } catch (_) {}
+  }
+
+  function syncBrowserUrlHome(useReplace) {
+    if (_suppressUrlSync || !window.history || !window.history.pushState) return;
+    try {
+      if (window.location.pathname.indexOf('/p/') === 0) {
+        if (useReplace) window.history.replaceState({}, '', '/');
+        else window.history.pushState({}, '', '/');
+      }
+      document.title = DEFAULT_PAGE_TITLE;
+    } catch (_) {}
+  }
+
   function switchTab(tabId, opSub) {
     state.activeTab = tabId;
     var isOp = (tabId === 'orders' || tabId === 'fleet');
@@ -223,7 +265,11 @@
     if (tabId === 'studio') {
       renderCatalogStrip();
       renderSelectedItem(true);
+      var curIt = currentItem();
+      if (curIt) syncBrowserUrlForProduct(curIt, false);
       setTimeout(function () { viewer.render(); }, 30);
+    } else if (tabId === 'marketplace') {
+      syncBrowserUrlHome(false);
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -1602,6 +1648,7 @@
           state.activePartIndex = -1;
           renderCatalogStrip();
           renderSelectedItem(true);
+          syncBrowserUrlForProduct(item, false);
           window.scrollTo({ top: 0, behavior: 'instant' });
         }
       });
@@ -5929,6 +5976,48 @@
     }
   }
 
+  async function openProductFromPath(pathname, replaceMode) {
+    var m = String(pathname || '').match(/^\/p\/(kit|single|pack)\/([^/?#]+)/);
+    if (!m) return false;
+    var kind = m[1];
+    var slug = decodeURIComponent(m[2]);
+    try {
+      var res = await api('/api/item/' + kind + '/' + encodeURIComponent(slug));
+      if (!res || !res.item) return false;
+      if (kind === 'pack') {
+        openLicenseCheckoutModal(Object.assign({ item_type: 'pack', pack_id: res.slug || slug }, res.item));
+        return true;
+      }
+      var it = res.item;
+      if (it.quote && it.quote.material) {
+        state.material = it.quote.material;
+        syncMaterialButtons();
+      }
+      state.selectedKey = itemKey(it);
+      state.selectedItemObj = it;
+      state.activePartIndex = -1;
+      _suppressUrlSync = true;
+      switchTab('studio');
+      _suppressUrlSync = false;
+      syncBrowserUrlForProduct(it, !!replaceMode);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  window.addEventListener('popstate', function () {
+    var p = window.location.pathname || '/';
+    if (p.indexOf('/p/') === 0) {
+      openProductFromPath(p, true);
+    } else if (state.activeTab === 'studio') {
+      _suppressUrlSync = true;
+      switchTab('marketplace');
+      _suppressUrlSync = false;
+      document.title = DEFAULT_PAGE_TITLE;
+    }
+  });
+
   // Boot
   initFloatingTooltips();
   renderSwatches();
@@ -5936,11 +6025,40 @@
   updateSlicerSummary();
   renderCartBadge();
   loadAuthSession().then(function () {
+    try {
+      var params0 = new URLSearchParams(window.location.search);
+      var reqCat = params0.get('category');
+      if (reqCat) state.categoryFilter = reqCat;
+    } catch (_) {}
     loadCatalog();
     loadDesignPacks();
     loadPrinters();
     restorePendingCheckout();
     try {
+      var initProd = window.__ADOSIA_INITIAL_PRODUCT__;
+      if (initProd && initProd.item) {
+        if (initProd.kind === 'pack') {
+          openLicenseCheckoutModal(Object.assign({ item_type: 'pack', pack_id: initProd.slug }, initProd.item));
+        } else {
+          var pItem = initProd.item;
+          if (pItem.quote && pItem.quote.material) {
+            state.material = pItem.quote.material;
+            syncMaterialButtons();
+          }
+          state.selectedKey = itemKey(pItem);
+          state.selectedItemObj = pItem;
+          state.activePartIndex = -1;
+          _suppressUrlSync = true;
+          switchTab('studio');
+          _suppressUrlSync = false;
+          if (pItem.name) document.title = pItem.name + ' - 3D Printed On-Demand | Adosia Space Fab';
+        }
+        return;
+      }
+      if (window.location.pathname && window.location.pathname.indexOf('/p/') === 0) {
+        openProductFromPath(window.location.pathname, true);
+        return;
+      }
       var params = new URLSearchParams(window.location.search);
       var reqTab = params.get('tab');
       if (reqTab && ['marketplace', 'studio', 'verification', 'custom-stl', 'designer', 'orders', 'fleet'].indexOf(reqTab) !== -1) {

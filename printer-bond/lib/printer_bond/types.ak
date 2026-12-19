@@ -23,6 +23,10 @@ pub type BondParams {
   min_bond_lovelace: Int,
   /// Mandatory cooldown duration (milliseconds) before an operator can withdraw.
   cooldown_ms: Int,
+  /// 28-byte Cardano staking verification key hash controlled by Adosia.
+  /// Separates spending custody (non-custodial Plutus V3 script) from staking
+  /// delegation (Adosia stake pool & Conway dReps). Empty (#"") uses enterprise script address.
+  protocol_stake_key_hash: VerificationKeyHash,
 }
 
 /// Lifecycle state of a registered 3D printer operator.
@@ -37,9 +41,11 @@ pub type PrinterStatus {
 
 /// Inline datum stored on the CIP-68 (100) Reference NFT UTxO.
 ///
-/// Because the operator attaches their own staking credential to the script
-/// address, bonded ADA continues earning native Cardano staking rewards while
-/// backing instant riverArk USD orders.
+/// Payment and staking credentials are split at the script address: spending
+/// custody stays 100% non-custodial under the Plutus V3 validator (operator can
+/// reclaim 100% of principal after cooldown), while the staking credential is
+/// fixed to Adosia's `protocol_stake_key_hash` so bonded ADA delegates to
+/// Adosia's stake pool and Conway dReps.
 pub type PrinterDatum {
   /// Operator's payment verification key hash (immutable after mint).
   operator_pkh: VerificationKeyHash,

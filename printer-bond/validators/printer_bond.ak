@@ -18,8 +18,22 @@ use printer_bond/types.{
   shipment_royalty_message, slash_message, user_token_name,
 }
 
+/// Expected staking credential enforced on every bond UTxO.
+/// When `protocol_stake_key_hash` is a 28-byte Cardano staking key hash,
+/// payment custody stays locked in the Plutus V3 script while staking rewards
+/// and Conway governance power delegate to Adosia's stake pool & dReps.
+fn expected_protocol_stake_cred(
+  protocol_stake_key_hash: VerificationKeyHash,
+) -> Option<address.StakeCredential> {
+  if bytearray.length(protocol_stake_key_hash) == 28 {
+    Some(address.Inline(address.VerificationKey(protocol_stake_key_hash)))
+  } else {
+    None
+  }
+}
+
 /// Find the single continuing output back to the exact same script address
-/// (preserving the operator's staking credential) carrying the same (100) Ref NFT.
+/// (preserving Adosia's protocol staking credential) carrying the same (100) Ref NFT.
 fn find_continuing_bond_output(
   outputs: List<Output>,
   own_address: Address,
@@ -92,11 +106,11 @@ fn tx_lower_bound_ms(tx: Transaction) -> Int {
 
 /// Adosia v2 ADA Printer Bond & CIP-68 Reputation Validator (Plutus V3).
 ///
-/// Buyers pay USD via riverArk (Bitcoin Lightning -> Operator's Strike USD account)
+/// Buyers pay USD via Card/Apple Pay or riverArk (Verified Cash App & Bitcoin)
 /// with zero Cardano UX friction and zero MTLs. 3D printer operators lock a
-/// yield-earning ADA bond at this validator (keeping their own staking credential)
-/// paired with a portable CIP-68 Reputation NFT so buyers and routers can trust
-/// instant, non-refundable USD print orders.
+/// non-custodial ADA bond at this validator (split payment script credential +
+/// Adosia protocol staking credential delegated to Adosia's pool & dReps)
+/// paired with a portable CIP-68 Reputation NFT.
 validator printer_bond(params: BondParams) {
   /// Mint a unique CIP-68 (100) Reference NFT + (222) User NFT pair when a 3D
   /// printer operator registers and locks their initial ADA bond.
@@ -121,12 +135,19 @@ validator printer_bond(params: BondParams) {
       ) == 1 && quantity_of(self.mint, policy_id, usr_name) == 1
 
     // 3. The (100) Reference NFT must be locked at THIS validator script address
-    //    (with whatever staking credential the operator attaches to earn yield).
+    //    paired with Adosia's protocol staking credential (`params.protocol_stake_key_hash`).
+    let expected_addr =
+      Address {
+        payment_credential: Script(policy_id),
+        stake_credential: expected_protocol_stake_cred(
+          params.protocol_stake_key_hash,
+        ),
+      }
     let ref_outputs =
       list.filter(
         self.outputs,
         fn(out) {
-          out.address.payment_credential == Script(policy_id) && quantity_of(
+          out.address == expected_addr && quantity_of(
             out.value,
             policy_id,
             ref_name,
@@ -163,6 +184,9 @@ validator printer_bond(params: BondParams) {
     expect Some(datum) = datum_opt
     expect Some(own_input) = find_input(self.inputs, own_ref)
     expect Script(own_policy) = own_input.output.address.payment_credential
+    let expected_stake =
+      expected_protocol_stake_cred(params.protocol_stake_key_hash)
+    expect own_input.output.address.stake_credential == expected_stake
 
     // Disallow spending multiple script UTxOs from this validator in one tx
     // to prevent double-satisfaction across printers.
@@ -479,7 +503,7 @@ const test_oracle_vkey: ByteArray =
 const test_operator_pkh: ByteArray =
   #"11111111111111111111111111111111111111111111111111111111"
 
-const test_operator_stake: ByteArray =
+const test_protocol_stake: ByteArray =
   #"22222222222222222222222222222222222222222222222222222222"
 
 const test_attacker_stake: ByteArray =
@@ -518,6 +542,7 @@ fn test_params() -> BondParams {
     oracle_vkey: test_oracle_vkey,
     min_bond_lovelace: 200_000_000,
     cooldown_ms: 604_800_000,
+    protocol_stake_key_hash: test_protocol_stake,
   }
 }
 
@@ -525,7 +550,7 @@ fn test_script_addr() -> Address {
   Address {
     payment_credential: Script(test_policy_id),
     stake_credential: Some(
-      address.Inline(address.VerificationKey(test_operator_stake)),
+      address.Inline(address.VerificationKey(test_protocol_stake)),
     ),
   }
 }
@@ -654,6 +679,104 @@ test register_printer_rejects_underfunded_bond() fail {
         },
       ],
       outputs: [make_bond_output(test_script_addr(), datum, 102_000_000)],
+      mint: minted,
+      extra_signatories: [test_operator_pkh],
+    }
+
+  printer_bond.mint(
+    test_params(),
+    RegisterPrinter { seed_utxo: seed },
+    test_policy_id,
+    tx,
+  )
+}
+
+test register_printer_rejects_wrong_stake_credential() fail {
+  let seed = test_seed_ref()
+  let datum = base_datum()
+  let minted =
+    assets.from_asset(test_policy_id, test_ref_name(), 1)
+      |> assets.add(test_policy_id, test_usr_name(), 1)
+  let wrong_stake_addr =
+    Address {
+      payment_credential: Script(test_policy_id),
+      stake_credential: Some(
+        address.Inline(address.VerificationKey(test_attacker_stake)),
+      ),
+    }
+
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [
+        Input {
+          output_reference: seed,
+          output: Output {
+            address: address.from_verification_key(test_operator_pkh),
+            value: assets.from_lovelace(600_000_000),
+            datum: transaction.NoDatum,
+            reference_script: None,
+          },
+        },
+      ],
+      outputs: [
+        make_bond_output(wrong_stake_addr, datum, 502_000_000),
+        Output {
+          address: address.from_verification_key(test_operator_pkh),
+          value: assets.from_lovelace(2_000_000)
+            |> assets.add(test_policy_id, test_usr_name(), 1),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
+      mint: minted,
+      extra_signatories: [test_operator_pkh],
+    }
+
+  printer_bond.mint(
+    test_params(),
+    RegisterPrinter { seed_utxo: seed },
+    test_policy_id,
+    tx,
+  )
+}
+
+test register_printer_rejects_missing_stake_credential() fail {
+  let seed = test_seed_ref()
+  let datum = base_datum()
+  let minted =
+    assets.from_asset(test_policy_id, test_ref_name(), 1)
+      |> assets.add(test_policy_id, test_usr_name(), 1)
+  let unstaked_addr =
+    Address {
+      payment_credential: Script(test_policy_id),
+      stake_credential: None,
+    }
+
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [
+        Input {
+          output_reference: seed,
+          output: Output {
+            address: address.from_verification_key(test_operator_pkh),
+            value: assets.from_lovelace(600_000_000),
+            datum: transaction.NoDatum,
+            reference_script: None,
+          },
+        },
+      ],
+      outputs: [
+        make_bond_output(unstaked_addr, datum, 502_000_000),
+        Output {
+          address: address.from_verification_key(test_operator_pkh),
+          value: assets.from_lovelace(2_000_000)
+            |> assets.add(test_policy_id, test_usr_name(), 1),
+          datum: transaction.NoDatum,
+          reference_script: None,
+        },
+      ],
       mint: minted,
       extra_signatories: [test_operator_pkh],
     }

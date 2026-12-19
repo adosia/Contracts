@@ -22,7 +22,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote as url_quote, unquote as url_unquote, urlparse
 
 from .auth import AuthManager, OAUTH_STATE_COOKIE_NAME
 from .cardano_bond import (
@@ -33,6 +33,7 @@ from .cardano_bond import (
     fetch_bond_utxos,
     hash32,
 )
+from .cardano_cbor import derive_base_script_address, extract_stake_key_hash
 from .db import SpaceFabDB, compute_slash_multiplier, estimate_transit_hours
 from .printer_bridge import dispatch_print_job, test_printer_connection
 from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
@@ -2187,6 +2188,317 @@ class SpaceFabApp:
         return self._format_license_checkout_payload(rec, payouts)
 
 
+_SITEMAP_CACHE: Dict[str, Tuple[Tuple[str, int, int], bytes]] = {}
+_SITEMAP_LOCK = threading.Lock()
+
+
+def _safe_json_for_script(obj: Any) -> str:
+    """Serialize JSON safely for inline <script> tags without breaking HTML parsing."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def render_seo_product_html(
+    base_html: str,
+    origin: str,
+    kind: str,
+    slug: str,
+    item: Dict[str, Any],
+    verification: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    """Server-render SEO/AEO meta tags, Schema.org Product+FAQ JSON-LD, and initial hydration payload."""
+    origin_clean = origin.rstrip("/")
+    canonical = f"{origin_clean}/p/{kind}/{url_quote(slug, safe='')}"
+    name = str(item.get("name") or slug).strip()
+    category = str(item.get("category") or ("Design Packs" if kind == "pack" else "3D Printed Parts")).strip()
+    tagline = str(item.get("tagline") or "").strip()
+    desc_raw = str(item.get("description") or tagline or "").strip()
+
+    is_pack = kind == "pack"
+    is_kit = kind == "kit"
+    q_obj = item.get("quote") or {}
+    mat = str(q_obj.get("material") or item.get("recommended_material") or "PETG").strip()
+    grams = q_obj.get("filament_grams")
+    price_usd = q_obj.get("item_price_usd", q_obj.get("subtotal_usd"))
+    p_usd = float(item.get("personal_download_usd") or 0.0)
+    c_usd = float(item.get("commercial_license_usd") or 0.0)
+    req_mats = item.get("required_materials") or []
+    parts = item.get("parts") or []
+    part_count = int(item.get("part_count") or len(parts) or 1)
+    total_pieces = int(item.get("total_pieces") or part_count or 1)
+    designer_handle = str(item.get("designer_handle") or "RiverArk Official").strip()
+    ver = verification or item.get("verification") or {}
+    ver_tier = str(ver.get("tier") or "CAD_CHECKED")
+    ver_label = (
+        "Verified (Bench Tested & Community Rated)"
+        if ver_tier == "VERIFIED"
+        else ("Print Tested by Bonded Maker" if ver_tier == "PRINT_TESTED" else "Watertight CAD Checked")
+    )
+
+    thumb_rel = str(item.get("thumb_url") or "").strip()
+    if not thumb_rel and is_pack:
+        thumbs = item.get("preview_thumbs") or []
+        if thumbs:
+            thumb_rel = str(thumbs[0])
+    if thumb_rel.startswith("http://") or thumb_rel.startswith("https://"):
+        og_image = thumb_rel
+        og_img_type = "image/png" if thumb_rel.lower().endswith(".png") else "image/jpeg"
+    elif thumb_rel:
+        og_image = f"{origin_clean}{thumb_rel if thumb_rel.startswith('/') else '/' + thumb_rel}"
+        og_img_type = "image/png" if thumb_rel.lower().endswith(".png") else "image/jpeg"
+    else:
+        og_image = f"{origin_clean}/assets/og-share.jpg?v=2"
+        og_img_type = "image/jpeg"
+
+    if is_pack:
+        low_dl = min([x for x in (p_usd, c_usd) if x > 0] or [0.0])
+        pack_cnt = len(item.get("design_keys") or [])
+        pack_summary = desc_raw or f"Curated {pack_cnt}-design .STL pack in {category}."
+        title_txt = f"{name} - Lifetime .STL Design Pack | Adosia Space Fab"
+        meta_desc = (
+            f"{pack_summary} "
+            f"Instant lifetime digital .STL download from ${low_dl:.2f} USD."
+        ).strip()
+        og_price = f"{low_dl:.2f}" if low_dl > 0 else ""
+    else:
+        stl_suffix = " & Lifetime .STL" if (p_usd > 0 or c_usd > 0) else ""
+        title_txt = f"{name} - 3D Printed in {mat}{stl_suffix} | Adosia Space Fab"
+        spec_bits = []
+        if is_kit:
+            spec_bits.append(f"{total_pieces}-piece kit")
+        if grams:
+            spec_bits.append(f"{mat} ({grams}g)")
+        if price_usd is not None:
+            spec_bits.append(f"from ${float(price_usd):.2f} USD")
+        spec_str = ", ".join(spec_bits)
+        base_summary = desc_raw or f"Watertight {name} in {category}, 3D printed on demand by bonded makers."
+        meta_desc = f"{base_summary} ({spec_str})." if spec_str else base_summary
+        og_price = f"{float(price_usd):.2f}" if price_usd is not None else ""
+
+    if len(meta_desc) > 165:
+        meta_desc = meta_desc[:162].rstrip(" ,.;:") + "..."
+
+    offers: List[Dict[str, Any]] = []
+    if not is_pack and price_usd is not None:
+        offers.append(
+            {
+                "@type": "Offer",
+                "name": f"On-Demand 3D Print ({mat})",
+                "price": f"{float(price_usd):.2f}",
+                "priceCurrency": "USD",
+                "availability": "https://schema.org/InStock",
+                "itemCondition": "https://schema.org/NewCondition",
+                "url": canonical,
+                "seller": {"@type": "Organization", "name": "Adosia Space Fab Bonded Makers"},
+            }
+        )
+    if p_usd > 0:
+        offers.append(
+            {
+                "@type": "Offer",
+                "name": "Lifetime Personal .STL Download (Non-Commercial)",
+                "price": f"{p_usd:.2f}",
+                "priceCurrency": "USD",
+                "availability": "https://schema.org/InStock",
+                "url": canonical,
+                "seller": {"@type": "Organization", "name": designer_handle},
+            }
+        )
+    if c_usd > 0:
+        offers.append(
+            {
+                "@type": "Offer",
+                "name": "Lifetime Commercial Maker .STL License",
+                "price": f"{c_usd:.2f}",
+                "priceCurrency": "USD",
+                "availability": "https://schema.org/InStock",
+                "url": canonical,
+                "seller": {"@type": "Organization", "name": designer_handle},
+            }
+        )
+
+    add_props: List[Dict[str, Any]] = [
+        {"@type": "PropertyValue", "name": "Verification Level", "value": ver_label},
+        {"@type": "PropertyValue", "name": "Designer", "value": designer_handle},
+    ]
+    if not is_pack:
+        dx = item.get("size_x_mm")
+        dy = item.get("size_y_mm")
+        dz = item.get("size_z_mm")
+        if dx and dy and dz:
+            add_props.append({"@type": "PropertyValue", "name": "Dimensions (mm)", "value": f"{dx} x {dy} x {dz} mm"})
+        if is_kit:
+            add_props.append({"@type": "PropertyValue", "name": "Parts Included", "value": f"{part_count} STLs ({total_pieces} pieces)"})
+        if req_mats:
+            add_props.append({"@type": "PropertyValue", "name": "Required Materials", "value": ", ".join(req_mats)})
+
+    product_ld: Dict[str, Any] = {
+        "@type": "Product",
+        "name": name,
+        "description": desc_raw or meta_desc,
+        "sku": f"{kind}:{slug}",
+        "category": category,
+        "image": [og_image],
+        "url": canonical,
+        "brand": {"@type": "Brand", "name": "Adosia Space Fab"},
+        "additionalProperty": add_props,
+    }
+    if not is_pack:
+        product_ld["material"] = mat
+        if grams:
+            product_ld["weight"] = {"@type": "QuantitativeValue", "value": float(grams), "unitCode": "GRM"}
+    if len(offers) == 1:
+        product_ld["offers"] = offers[0]
+    elif len(offers) > 1:
+        product_ld["offers"] = offers
+
+    faq_entities: List[Dict[str, Any]] = []
+    if is_pack:
+        faq_entities.append(
+            {
+                "@type": "Question",
+                "name": f"What is included in the {name} design pack?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": f"The {name} pack includes {len(item.get('design_keys') or [])} verified watertight .STL designs with an instant ZIP download and signed Lifetime License Certificate.",
+                },
+            }
+        )
+    else:
+        mat_ans = (
+            f"{name} requires {', '.join(req_mats)} for heat or outdoor durability and defaults to {mat} ({grams or 0}g)."
+            if req_mats
+            else f"{name} is recommended in {mat} ({grams or 0}g) and can be customized across PLA, PETG, ABS, ASA, or TPU."
+        )
+        faq_entities.append(
+            {
+                "@type": "Question",
+                "name": f"What material is {name} 3D printed in?",
+                "acceptedAnswer": {"@type": "Answer", "text": mat_ans},
+            }
+        )
+        faq_entities.append(
+            {
+                "@type": "Question",
+                "name": f"How is {name} manufactured and shipped?",
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": f"{name} is 3D printed on demand by a regionally matched, ADA-bonded maker on Adosia Space Fab and shipped directly with tracked delivery. Pay with Card / Apple Pay or riverArk (Verified Cash App & Bitcoin).",
+                },
+            }
+        )
+        if p_usd > 0 or c_usd > 0:
+            dl_parts = []
+            if p_usd > 0:
+                dl_parts.append(f"Personal Lifetime license (${p_usd:.2f} USD)")
+            if c_usd > 0:
+                dl_parts.append(f"Commercial Maker Lifetime license (${c_usd:.2f} USD)")
+            faq_entities.append(
+                {
+                    "@type": "Question",
+                    "name": f"Can I buy and download the .STL files for {name}?",
+                    "acceptedAnswer": {
+                        "@type": "Answer",
+                        "text": f"Yes. Instant ZIP downloads with a signed Lifetime License Certificate are available directly from {designer_handle}: " + " and ".join(dl_parts) + ".",
+                    },
+                }
+            )
+
+    graph_ld = {
+        "@context": "https://schema.org",
+        "@graph": [
+            product_ld,
+            {
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1, "name": "Adosia Space Fab", "item": f"{origin_clean}/"},
+                    {"@type": "ListItem", "position": 2, "name": category, "item": f"{origin_clean}/?category={url_quote(category)}"},
+                    {"@type": "ListItem", "position": 3, "name": name, "item": canonical},
+                ],
+            },
+            {
+                "@type": "FAQPage",
+                "mainEntity": faq_entities,
+            },
+        ],
+    }
+
+    esc_title = html.escape(title_txt, quote=True)
+    esc_desc = html.escape(meta_desc, quote=True)
+    esc_name = html.escape(name, quote=True)
+    esc_canon = html.escape(canonical, quote=True)
+    esc_img = html.escape(og_image, quote=True)
+
+    page = base_html.replace("__PUBLIC_ORIGIN__", origin_clean)
+    page = re.sub(r"<title>.*?</title>", f"<title>{esc_title}</title>", page, count=1, flags=re.S)
+    page = re.sub(
+        r'<meta name="description" content="[^"]*"\s*/?>',
+        f'<meta name="description" content="{esc_desc}" />',
+        page,
+        count=1,
+    )
+    page = re.sub(
+        r'<link rel="canonical" href="[^"]*"\s*/?>',
+        f'<link rel="canonical" href="{esc_canon}" />',
+        page,
+        count=1,
+    )
+    page = re.sub(r'<meta property="og:type" content="[^"]*"\s*/?>', '<meta property="og:type" content="product" />', page, count=1)
+    page = re.sub(r'<meta property="og:title" content="[^"]*"\s*/?>', f'<meta property="og:title" content="{esc_title}" />', page, count=1)
+    page = re.sub(r'<meta property="og:description" content="[^"]*"\s*/?>', f'<meta property="og:description" content="{esc_desc}" />', page, count=1)
+    page = re.sub(r'<meta property="og:url" content="[^"]*"\s*/?>', f'<meta property="og:url" content="{esc_canon}" />', page, count=1)
+    page = re.sub(r'<meta property="og:image" content="[^"]*"\s*/?>', f'<meta property="og:image" content="{esc_img}" />', page, count=1)
+    page = re.sub(r'<meta property="og:image:secure_url" content="[^"]*"\s*/?>', f'<meta property="og:image:secure_url" content="{esc_img}" />', page, count=1)
+    page = re.sub(r'<meta property="og:image:type" content="[^"]*"\s*/?>', f'<meta property="og:image:type" content="{og_img_type}" />', page, count=1)
+    page = re.sub(r'<meta property="og:image:alt" content="[^"]*"\s*/?>', f'<meta property="og:image:alt" content="{esc_name} - Adosia Space Fab" />', page, count=1)
+    page = re.sub(r'<meta name="twitter:url" content="[^"]*"\s*/?>', f'<meta name="twitter:url" content="{esc_canon}" />', page, count=1)
+    page = re.sub(r'<meta name="twitter:title" content="[^"]*"\s*/?>', f'<meta name="twitter:title" content="{esc_title}" />', page, count=1)
+    page = re.sub(r'<meta name="twitter:description" content="[^"]*"\s*/?>', f'<meta name="twitter:description" content="{esc_desc}" />', page, count=1)
+    page = re.sub(r'<meta name="twitter:image" content="[^"]*"\s*/?>', f'<meta name="twitter:image" content="{esc_img}" />', page, count=1)
+    page = re.sub(r'<meta name="twitter:image:alt" content="[^"]*"\s*/?>', f'<meta name="twitter:image:alt" content="{esc_name} - Adosia Space Fab" />', page, count=1)
+
+    extra_meta = ""
+    if og_price:
+        extra_meta = (
+            f'  <meta property="product:price:amount" content="{html.escape(og_price, quote=True)}" />\n'
+            '  <meta property="product:price:currency" content="USD" />\n'
+        )
+    boot_payload = {
+        "kind": kind,
+        "slug": slug,
+        "design_key": f"{kind}:{slug}",
+        "item": dict(item, verification=ver),
+    }
+    head_inject = (
+        f'{extra_meta}'
+        f'  <script type="application/ld+json">{_safe_json_for_script(graph_ld)}</script>\n'
+        f'  <script>window.__ADOSIA_INITIAL_PRODUCT__={_safe_json_for_script(boot_payload)};</script>\n'
+        "</head>"
+    )
+    page = page.replace("</head>", head_inject, 1)
+
+    # Semantic <noscript> summary for HTML-only crawlers & AEO parsers
+    parts_li = ""
+    if is_kit and parts:
+        parts_li = "<ul>" + "".join(
+            f"<li>{html.escape(str(p.get('label') or p.get('filename') or 'Part'))} (x{int(p.get('quantity') or 1)})</li>"
+            for p in parts[:20]
+        ) + "</ul>"
+    noscript_block = (
+        "<noscript><article style=\"max-width:860px;margin:24px auto;padding:20px;color:#f1f5f9;font-family:system-ui,sans-serif\">"
+        f"<h1>{esc_name}</h1>"
+        f"<p><strong>Category:</strong> {html.escape(category)} | <strong>Designer:</strong> {html.escape(designer_handle)} | <strong>Status:</strong> {html.escape(ver_label)}</p>"
+        f"<p>{html.escape(desc_raw or meta_desc)}</p>"
+        + (f"<p><strong>Starting Print Price:</strong> ${float(price_usd):.2f} USD in {html.escape(mat)} ({grams}g)</p>" if (not is_pack and price_usd is not None) else "")
+        + (f"<p><strong>Personal Lifetime .STL Download:</strong> ${p_usd:.2f} USD</p>" if p_usd > 0 else "")
+        + (f"<p><strong>Commercial Maker Lifetime .STL License:</strong> ${c_usd:.2f} USD</p>" if c_usd > 0 else "")
+        + parts_li
+        + f"<p><a href=\"{origin_clean}/\">Browse all 3D printable hardware on Adosia Space Fab</a></p>"
+        "</article></noscript>"
+    )
+    page = page.replace("<body>", "<body>\n" + noscript_block, 1)
+    return page.encode("utf-8")
+
+
 def make_handler(app: SpaceFabApp):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -2823,11 +3135,33 @@ def make_handler(app: SpaceFabApp):
                             },
                         )
                         return
+                    manifest_params = manifest.get("params") or {}
+                    raw_stake_param = (
+                        os.environ.get("ADOSIA_PROTOCOL_STAKE_KEY_HASH")
+                        or os.environ.get("ADOSIA_PROTOCOL_STAKE_ADDRESS")
+                        or manifest_params.get("protocol_stake_key_hash")
+                        or manifest_params.get("protocol_stake_address")
+                        or ""
+                    ).strip()
+                    protocol_stake_key_hash = ""
+                    if raw_stake_param:
+                        try:
+                            protocol_stake_key_hash = extract_stake_key_hash(raw_stake_param)
+                        except Exception:
+                            protocol_stake_key_hash = ""
+                    policy_id_val = str(manifest.get("policy_id") or "")
                     default_bond_addr = (
                         manifest.get("mainnet_address")
                         if net == "mainnet"
                         else manifest.get("preprod_address")
                     ) or ""
+                    if policy_id_val and protocol_stake_key_hash:
+                        try:
+                            default_bond_addr = derive_base_script_address(
+                                policy_id_val, protocol_stake_key_hash, mainnet=(net == "mainnet")
+                            )
+                        except Exception:
+                            pass
                     bond_addr = (os.environ.get("ADOSIA_BOND_SCRIPT_ADDRESS") or default_bond_addr).strip()
                     bounty_addr = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or bond_addr).strip()
                     self._send_json(
@@ -2839,16 +3173,34 @@ def make_handler(app: SpaceFabApp):
                             "koios_url": koios_url,
                             "explorer_tx_prefix": explorer_prefix,
                             "plutus_version": "PlutusV3",
-                            "policy_id": str(manifest.get("policy_id") or ""),
+                            "policy_id": policy_id_val,
                             "bond_script_address": bond_addr,
                             "bounty_pool_address": bounty_addr,
                             "bond_validator_cbor": bond_cbor,
-                            "min_bond_lovelace": int((manifest.get("params") or {}).get("min_bond_lovelace") or 200_000_000),
-                            "cooldown_ms": int((manifest.get("params") or {}).get("cooldown_ms") or 604_800_000),
-                            "oracle_vkey": str((manifest.get("params") or {}).get("oracle_vkey") or app.oracle.vkey_hex),
+                            "protocol_stake_key_hash": protocol_stake_key_hash,
+                            "staking_mode": "protocol_delegated" if protocol_stake_key_hash else "enterprise_unstaked",
+                            "min_bond_lovelace": int(manifest_params.get("min_bond_lovelace") or 200_000_000),
+                            "cooldown_ms": int(manifest_params.get("cooldown_ms") or 604_800_000),
+                            "oracle_vkey": str(manifest_params.get("oracle_vkey") or app.oracle.vkey_hex),
                             "ready": bool(bond_cbor and bond_addr),
                         },
                     )
+                    return
+
+                if path == "/robots.txt":
+                    origin = self._request_origin().rstrip("/")
+                    txt = (
+                        "User-agent: *\n"
+                        "Allow: /\n"
+                        f"Sitemap: {origin}/sitemap.xml\n"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(txt)))
+                    self.end_headers()
+                    if not getattr(self, "_is_head_request", False):
+                        self.wfile.write(txt)
                     return
 
                 if path == "/llms.txt":
@@ -2868,6 +3220,8 @@ def make_handler(app: SpaceFabApp):
                         f"- Search & Filter Catalog JSON: `{origin}/api/agent/catalog?q=<query>&category=<cat>&type=all|kit|single|pack&material=PETG|PLA|ABS|ASA|TPU&downloadable=0|1&max_price=<usd>&page=1&page_size=25`\n"
                         f"- Curated Design Packs JSON: `{origin}/api/design-packs`\n"
                         f"- Live Pricing & Material Catalog API: `{origin}/api/catalog?q=<query>&page=1&page_size=24`\n"
+                        f"- Canonical Product Pages (Schema.org Product + FAQPage JSON-LD): `{origin}/p/kit/<kit_id>`, `{origin}/p/single/<model_id>`, `{origin}/p/pack/<pack_id>`\n"
+                        f"- Full XML Sitemap: `{origin}/sitemap.xml`\n"
                         f"- Agent Manifest: `{origin}/.well-known/ai-plugin.json`\n\n"
                         "## Ordering & Licensing Endpoints\n"
                         f"- Quote Multi-Item Print Cart: `POST {origin}/api/cart/quote`\n"
@@ -2908,6 +3262,7 @@ def make_handler(app: SpaceFabApp):
                                 "design_packs_endpoint": f"{origin}/api/design-packs",
                                 "license_checkout_endpoint": f"{origin}/api/licenses/checkout",
                                 "llms_txt": f"{origin}/llms.txt",
+                                "sitemap_xml": f"{origin}/sitemap.xml",
                             },
                             "logo_url": f"{origin}/assets/icon-192.png",
                             "legal_info_url": f"{origin}/",
@@ -2918,15 +3273,39 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/sitemap.xml":
                     origin = self._request_origin().rstrip("/")
-                    xml = (
-                        '<?xml version="1.0" encoding="UTF-8"?>\n'
-                        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-                        f'  <url><loc>{origin}/</loc></url>\n'
-                        f'  <url><loc>{origin}/llms.txt</loc></url>\n'
-                        f'  <url><loc>{origin}/api/agent/catalog</loc></url>\n'
-                        f'  <url><loc>{origin}/api/design-packs</loc></url>\n'
-                        '</urlset>\n'
-                    ).encode("utf-8")
+                    kits_all = app.catalog.list_kits()
+                    models_all = app.catalog.list_models()
+                    packs_all = app.db.list_design_packs()
+                    cache_sig = (origin, len(kits_all) + len(models_all), len(packs_all))
+                    with _SITEMAP_LOCK:
+                        cached = _SITEMAP_CACHE.get(origin)
+                    if cached and cached[0] == cache_sig:
+                        xml = cached[1]
+                    else:
+                        lines = [
+                            '<?xml version="1.0" encoding="UTF-8"?>',
+                            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+                            f'  <url><loc>{html.escape(origin)}/</loc><priority>1.0</priority></url>',
+                            f'  <url><loc>{html.escape(origin)}/llms.txt</loc><priority>0.6</priority></url>',
+                            f'  <url><loc>{html.escape(origin)}/api/agent/catalog</loc><priority>0.6</priority></url>',
+                            f'  <url><loc>{html.escape(origin)}/api/design-packs</loc><priority>0.6</priority></url>',
+                        ]
+                        for pk in packs_all:
+                            pid = url_quote(str(pk.get("pack_id") or ""), safe="")
+                            if pid:
+                                lines.append(f'  <url><loc>{html.escape(origin)}/p/pack/{pid}</loc><priority>0.85</priority></url>')
+                        for kt in kits_all:
+                            kid = url_quote(str(kt.get("kit_id") or ""), safe="")
+                            if kid:
+                                lines.append(f'  <url><loc>{html.escape(origin)}/p/kit/{kid}</loc><priority>0.85</priority></url>')
+                        for md in models_all:
+                            mid = url_quote(str(md.get("model_id") or ""), safe="")
+                            if mid:
+                                lines.append(f'  <url><loc>{html.escape(origin)}/p/single/{mid}</loc><priority>0.75</priority></url>')
+                        lines.append("</urlset>\n")
+                        xml = "\n".join(lines).encode("utf-8")
+                        with _SITEMAP_LOCK:
+                            _SITEMAP_CACHE[origin] = (cache_sig, xml)
                     self.send_response(200)
                     self._send_security_headers()
                     self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -2935,6 +3314,92 @@ def make_handler(app: SpaceFabApp):
                     if not getattr(self, "_is_head_request", False):
                         self.wfile.write(xml)
                     return
+
+                if path.startswith("/api/item/"):
+                    parts_seg = [p for p in path.split("/") if p]
+                    if len(parts_seg) == 4 and parts_seg[2] in ("kit", "single", "pack"):
+                        kind = parts_seg[2]
+                        slug = url_unquote(parts_seg[3])
+                        req_mat = (qs.get("material") or [""])[0].strip().upper()
+                        try:
+                            if kind == "kit":
+                                item = app.catalog.get_kit(slug)
+                                rec_mat = req_mat or str(item.get("recommended_material") or "PETG")
+                                if rec_mat != (item.get("quote") or {}).get("material"):
+                                    item = app.catalog.get_kit(slug, material=rec_mat)
+                                ver = app.db.get_design_reviews(f"kit:{item['kit_id']}")["verification"]
+                                item["verification"] = ver
+                                self._send_json(200, {"kind": "kit", "slug": item["kit_id"], "item": item}, extra_headers=[("Access-Control-Allow-Origin", "*")])
+                                return
+                            if kind == "single":
+                                item = app.catalog.get_single_item(slug)
+                                rec_mat = req_mat or str(item.get("recommended_material") or "PETG")
+                                if rec_mat != (item.get("quote") or {}).get("material"):
+                                    item = app.catalog.get_single_item(slug, material=rec_mat)
+                                ver = app.db.get_design_reviews(f"single:{item['model_id']}")["verification"]
+                                item["verification"] = ver
+                                self._send_json(200, {"kind": "single", "slug": item["model_id"], "item": item}, extra_headers=[("Access-Control-Allow-Origin", "*")])
+                                return
+                            pk = app.db.get_design_pack(slug)
+                            if not pk:
+                                raise FileNotFoundError(f"Pack not found: {slug}")
+                            self._send_json(200, {"kind": "pack", "slug": pk["pack_id"], "item": pk}, extra_headers=[("Access-Control-Allow-Origin", "*")])
+                            return
+                        except FileNotFoundError:
+                            self._send_json(404, {"error": "Product not found"})
+                            return
+
+                if path.startswith("/p/"):
+                    parts_seg = [p for p in path.split("/") if p]
+                    if len(parts_seg) == 3 and parts_seg[1] in ("kit", "single", "pack"):
+                        kind = parts_seg[1]
+                        slug = url_unquote(parts_seg[2])
+                        origin = self._request_origin().rstrip("/")
+                        try:
+                            ver = None
+                            if kind == "kit":
+                                item = app.catalog.get_kit(slug)
+                                rec_mat = str(item.get("recommended_material") or "PETG")
+                                if rec_mat != (item.get("quote") or {}).get("material"):
+                                    item = app.catalog.get_kit(slug, material=rec_mat)
+                                slug = str(item.get("kit_id") or slug)
+                                ver = app.db.get_design_reviews(f"kit:{slug}")["verification"]
+                            elif kind == "single":
+                                item = app.catalog.get_single_item(slug)
+                                rec_mat = str(item.get("recommended_material") or "PETG")
+                                if rec_mat != (item.get("quote") or {}).get("material"):
+                                    item = app.catalog.get_single_item(slug, material=rec_mat)
+                                slug = str(item.get("model_id") or slug)
+                                ver = app.db.get_design_reviews(f"single:{slug}")["verification"]
+                            else:
+                                pk = app.db.get_design_pack(slug)
+                                if not pk:
+                                    raise FileNotFoundError(f"Pack not found: {slug}")
+                                thumbs = []
+                                names = []
+                                for dk in (pk.get("design_keys") or [])[:4]:
+                                    try:
+                                        sub_it = app.catalog.resolve_design_for_license(str(dk))
+                                        names.append(str(sub_it.get("name") or dk))
+                                        if sub_it.get("thumb_url"):
+                                            thumbs.append(str(sub_it["thumb_url"]))
+                                    except Exception:
+                                        names.append(str(dk))
+                                item = dict(pk, preview_thumbs=thumbs, design_names=names, design_count=len(pk.get("design_keys") or []))
+                                slug = str(pk["pack_id"])
+                            base_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+                            page_bytes = render_seo_product_html(base_html, origin, kind, slug, item, verification=ver)
+                            self.send_response(HTTPStatus.OK)
+                            self._send_security_headers()
+                            self.send_header("Content-Type", "text/html; charset=utf-8")
+                            self.send_header("Content-Length", str(len(page_bytes)))
+                            self.end_headers()
+                            if not getattr(self, "_is_head_request", False):
+                                self.wfile.write(page_bytes)
+                            return
+                        except FileNotFoundError:
+                            self.send_error(HTTPStatus.NOT_FOUND)
+                            return
 
                 if path == "/api/design-packs":
                     packs = app.db.list_design_packs()
@@ -2987,6 +3452,7 @@ def make_handler(app: SpaceFabApp):
                             c_usd = float(pk.get("commercial_license_usd") or 0.0)
                             if max_price is not None and min([x for x in (p_usd, c_usd) if x > 0] or [999999.0]) > max_price:
                                 continue
+                            pack_url = f"{origin}/p/pack/{url_quote(str(pk['pack_id']), safe='')}"
                             results.append(
                                 {
                                     "design_key": f"pack:{pk['pack_id']}",
@@ -2994,12 +3460,14 @@ def make_handler(app: SpaceFabApp):
                                     "name": pk["name"],
                                     "category": pk.get("category") or "Design Packs",
                                     "description": pk.get("description") or "",
+                                    "url": pack_url,
                                     "included_design_keys": pk.get("design_keys") or [],
                                     "designer": {"handle": pk.get("designer_handle") or "Community Designer", "royalty_free_with_riverark": False},
                                     "digital_license": {
                                         "available": True,
                                         "personal_lifetime_usd": p_usd,
                                         "commercial_lifetime_usd": c_usd,
+                                        "url": pack_url,
                                         "checkout_endpoint": f"{origin}/api/licenses/checkout",
                                     },
                                 }
@@ -3016,13 +3484,16 @@ def make_handler(app: SpaceFabApp):
                             page=page,
                             page_size=page_size,
                         )
-                        total_matching = int(cat_res.get("filtered_total_count") or cat_res.get("total") or 0) + len(results)
+                        total_matching = int(cat_res.get("total_count") or cat_res.get("filtered_total_count") or cat_res.get("total") or 0) + len(results)
                         for it in cat_res.get("items") or []:
                             p_usd = float(it.get("personal_download_usd") or 0.0)
                             c_usd = float(it.get("commercial_license_usd") or 0.0)
                             if dl_only and p_usd <= 0.0 and c_usd <= 0.0:
                                 continue
-                            dkey = f"kit:{it['kit_id']}" if it.get("item_type") == "kit" else f"single:{it['model_id']}"
+                            is_kit_it = it.get("item_type") == "kit"
+                            slug_val = str(it["kit_id"] if is_kit_it else it["model_id"])
+                            dkey = f"kit:{slug_val}" if is_kit_it else f"single:{slug_val}"
+                            item_url = f"{origin}/p/{'kit' if is_kit_it else 'single'}/{url_quote(slug_val, safe='')}"
                             q_obj = it.get("quote") or {}
                             ver = it.get("verification") or {}
                             tier_raw = str(ver.get("tier") or "CAD_CHECKED")
@@ -3037,6 +3508,7 @@ def make_handler(app: SpaceFabApp):
                                     "tagline": it.get("tagline") or "",
                                     "description": it.get("description") or "",
                                     "tags": it.get("tags") or [],
+                                    "url": item_url,
                                     "verification": {"tier": tier_raw, "badge": badge},
                                     "designer": {
                                         "handle": d_handle,
@@ -3048,12 +3520,13 @@ def make_handler(app: SpaceFabApp):
                                         "required_materials": it.get("required_materials") or [],
                                         "grams": q_obj.get("filament_grams"),
                                         "dimensions_mm": [it.get("size_x_mm"), it.get("size_y_mm"), it.get("size_z_mm")],
-                                        "url": f"{origin}/",
+                                        "url": item_url,
                                     },
                                     "digital_license": {
                                         "available": bool(p_usd > 0.0 or c_usd > 0.0),
                                         "personal_lifetime_usd": p_usd,
                                         "commercial_lifetime_usd": c_usd,
+                                        "url": item_url,
                                         "checkout_endpoint": f"{origin}/api/licenses/checkout",
                                     },
                                 }
