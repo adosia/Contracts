@@ -20,10 +20,10 @@ let _blueprintCache = null;
 
 async function loadCryptoLibs() {
   if (!_lucidMod) {
-    _lucidMod = await import('https://esm.sh/@lucid-evolution/lucid@0.4.29?bundle');
+    _lucidMod = await import('https://esm.sh/@lucid-evolution/lucid@0.8.9');
   }
   if (!_blake2bFn) {
-    const hashMod = await import('https://esm.sh/@noble/hashes@1.6.1/blake2b?bundle');
+    const hashMod = await import('https://esm.sh/@noble/hashes@1.6.1/blake2b');
     _blake2bFn = hashMod.blake2b;
   }
   return { lucidMod: _lucidMod, blake2b: _blake2bFn };
@@ -253,7 +253,7 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
   const datum = encodePrinterDatum(Data, Constr, fromText, {
     operatorPkh: pkh,
     machineId: String(accountId || 'ADOSIA-SHOP-01').slice(0, 32),
-    regionCode: String(regionCode || 'US-EAST').slice(0, 16),
+    regionCode: String(regionCode || 'US-EAST').slice(0, 64),
     bondLovelace,
     jobsCompleted: 0n,
     jobsMissed: 0n,

@@ -2937,7 +2937,6 @@
 
     // Populate Shop Profile form
     var fShop = document.getElementById('opShopName');
-    var fReg = document.getElementById('opShopRegion');
     var fZip = document.getElementById('opShopZip');
     var fCur = document.getElementById('opShopCurrency');
     var fFsOn = document.getElementById('opFreeShipEnabled');
@@ -2947,7 +2946,15 @@
     var fSla = document.getElementById('opShopSla');
     var fStripe = document.getElementById('opStripeId');
     if (fShop && !fShop.value && acct.shop_name) fShop.value = acct.shop_name;
-    if (fReg && acct.region_code) fReg.value = acct.region_code;
+    var acctRegs = Array.isArray(acct.regions) && acct.regions.length
+      ? acct.regions
+      : String(acct.region_code || 'US-EAST').split(',').map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+    var regWrap = document.getElementById('opShopRegions');
+    if (regWrap && acctRegs.length) {
+      regWrap.querySelectorAll('input[name="region_opt"]').forEach(function (cb) {
+        cb.checked = acctRegs.indexOf(String(cb.value).toUpperCase()) !== -1;
+      });
+    }
     if (fZip && !fZip.value && acct.postal_code) fZip.value = acct.postal_code;
     if (fCur && acct.shop_currency) fCur.value = acct.shop_currency;
     if (fFsLbl) fFsLbl.textContent = (fCur && fCur.value) || acct.shop_currency || 'USD';
@@ -3267,7 +3274,7 @@
           '<div>' +
             '<strong style="font-size:0.96rem">' + escapeHtml(p.display_name) + '</strong>' +
             '<div style="font-size:0.76rem;color:var(--text-3);margin-top:2px">' +
-              escapeHtml(p.printer_model || '3D Printer') + ' &middot; ' + escapeHtml(drvLbl) + ' &middot; ' + (p.jobs_completed || 0) + ' ships' +
+              escapeHtml(p.printer_model || '3D Printer') + ' &middot; ' + escapeHtml((p.regions && p.regions.length ? p.regions : [p.region_code || 'US-EAST']).join(', ')) + ' &middot; ' + escapeHtml(drvLbl) + ' &middot; ' + (p.jobs_completed || 0) + ' ships' +
             '</div>' +
           '</div>' +
           '<div style="display:flex;gap:6px;align-items:center">' +
@@ -3401,13 +3408,45 @@
       if (th) th.disabled = !opFreeShipCb.checked;
     });
   }
+  function getSelectedShopRegions() {
+    var out = [];
+    var wrap = document.getElementById('opShopRegions');
+    if (wrap) {
+      wrap.querySelectorAll('input[name="region_opt"]:checked').forEach(function (cb) {
+        out.push(cb.value);
+      });
+    }
+    return out;
+  }
+
+  var btnAllUs = document.getElementById('btnShopRegionsAllUs');
+  if (btnAllUs) {
+    btnAllUs.addEventListener('click', function () {
+      var wrap = document.getElementById('opShopRegions');
+      if (!wrap) return;
+      ['US-EAST', 'US-CENTRAL', 'US-WEST'].forEach(function (code) {
+        var cb = wrap.querySelector('input[name="region_opt"][value="' + code + '"]');
+        if (cb) cb.checked = true;
+      });
+    });
+  }
+
   var opProfForm = document.getElementById('opProfileForm');
   if (opProfForm) {
     opProfForm.addEventListener('submit', async function (e) {
       e.preventDefault();
       var fd = new FormData(opProfForm);
       var body = {};
-      fd.forEach(function (v, k) { body[k] = v; });
+      fd.forEach(function (v, k) {
+        if (k !== 'region_opt') body[k] = v;
+      });
+      var selRegs = getSelectedShopRegions();
+      if (!selRegs.length) {
+        toast('Select at least one shipping region.', 'err');
+        return;
+      }
+      body.regions = selRegs;
+      body.region_code = selRegs.join(',');
       if (body.price_multiplier) body.price_multiplier = parseFloat(body.price_multiplier);
       if (body.turnaround_hours) body.turnaround_hours = parseInt(body.turnaround_hours, 10);
       var fsCb = document.getElementById('opFreeShipEnabled');
@@ -3596,7 +3635,8 @@
     }
     var acct = state.operatorAccount || {};
     var accountId = (acct.shop_name || (state.authUser && state.authUser.user_id) || 'ADOSIA-SHOP').toUpperCase().replace(/[^A-Z0-9-]+/g, '-').slice(0, 24);
-    var regionCode = acct.region_code || (document.getElementById('opShopRegion') && document.getElementById('opShopRegion').value) || 'US-EAST';
+    var shopRegs = getSelectedShopRegions();
+    var regionCode = acct.region_code || (shopRegs.length ? shopRegs.join(',') : 'US-EAST');
     if (btnLockOnChain) btnLockOnChain.disabled = true;
     if (rec) {
       rec.className = 'hw-status show';
@@ -3787,11 +3827,17 @@
       var fd = new FormData(printerFormEl);
       var body = { printer_driver: 'manual' };
       var mats = [];
+      var pRegs = [];
       fd.forEach(function (v, k) {
         if (k === 'mat_opt') mats.push(v);
+        else if (k === 'printer_region_opt') pRegs.push(v);
         else body[k] = v;
       });
       body.supported_materials = mats;
+      if (pRegs.length) {
+        body.regions = pRegs;
+        body.region_code = pRegs.join(',');
+      }
       try {
         var res = await api('/api/printers', {
           method: 'POST',

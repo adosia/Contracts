@@ -84,20 +84,64 @@ def compute_slash_multiplier(price_multiplier: float, turnaround_hours: int) -> 
     return round(mult, 2)
 
 
-def estimate_transit_hours(
-    printer_region: str,
-    printer_postal: str,
-    buyer_region: str,
-    buyer_zip: str = "",
-) -> int:
-    """Estimate carrier transit hours from region and postal prefix proximity."""
-    p_reg = str(printer_region or "US-EAST").strip().upper()
-    p_pref = p_reg.split("-")[0]
-    b_pref = str(buyer_region or "US").strip().upper().split("-")[0]
-    p_zip = "".join(ch for ch in str(printer_postal or "").upper() if ch.isalnum())
-    b_zip = "".join(ch for ch in str(buyer_zip or "").upper() if ch.isalnum())
+VALID_REGIONS = (
+    "US-EAST",
+    "US-CENTRAL",
+    "US-WEST",
+    "CA",
+    "UK",
+    "EU-WEST",
+    "EU-CENTRAL",
+    "AU",
+    "GLOBAL",
+)
 
-    if b_pref == "ANY":
+
+def normalize_regions(raw: Any, fallback: str = "US-EAST") -> Tuple[str, List[str]]:
+    """Normalize a single region, comma-separated regions, or list of regions."""
+    parts: List[str] = []
+    if isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            for sub in str(item or "").split(","):
+                tok = sub.strip().upper()
+                if tok:
+                    parts.append(tok)
+    elif isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        tok = str(item or "").strip().upper()
+                        if tok:
+                            parts.append(tok)
+            except Exception:
+                parts = [s.strip().upper() for s in stripped.split(",") if s.strip()]
+        else:
+            parts = [s.strip().upper() for s in stripped.split(",") if s.strip()]
+    out: List[str] = []
+    seen = set()
+    for p in parts:
+        clean = "".join(ch for ch in p if ch.isalnum() or ch == "-")[:16]
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    if not out:
+        fb = [s.strip().upper() for s in str(fallback or "US-EAST").split(",") if s.strip()]
+        out = fb or ["US-EAST"]
+    csv_val = ",".join(out)[:120]
+    return csv_val, out
+
+
+def _single_region_transit_hours(
+    p_reg: str,
+    p_zip: str,
+    b_pref: str,
+    b_zip: str,
+) -> int:
+    p_pref = str(p_reg or "US-EAST").strip().upper().split("-")[0]
+    if b_pref == "ANY" or p_pref in ("GLOBAL", "ANY"):
         return 48
     if p_pref == b_pref:
         if p_zip and b_zip and p_zip[:2] == b_zip[:2]:
@@ -110,6 +154,20 @@ def estimate_transit_hours(
     if {p_pref, b_pref} <= {"US", "CA"}:
         return 84      # Cross-border US <-> Canada
     return 120         # Intercontinental transit
+
+
+def estimate_transit_hours(
+    printer_region: str,
+    printer_postal: str,
+    buyer_region: str,
+    buyer_zip: str = "",
+) -> int:
+    """Estimate carrier transit hours across one or multiple printer shipping regions."""
+    _, regions = normalize_regions(printer_region)
+    b_pref = str(buyer_region or "US").strip().upper().split("-")[0]
+    p_zip = "".join(ch for ch in str(printer_postal or "").upper() if ch.isalnum())
+    b_zip = "".join(ch for ch in str(buyer_zip or "").upper() if ch.isalnum())
+    return min(_single_region_transit_hours(r, p_zip, b_pref, b_zip) for r in regions)
 
 
 def normalize_supported_materials(raw: Any, allow_default: bool = True) -> List[str]:
@@ -615,6 +673,9 @@ class SpaceFabDB:
         d["price_multiplier"] = clamp_price_multiplier(d.get("price_multiplier", 1.0))
         d["turnaround_hours"] = clamp_turnaround_hours(d.get("turnaround_hours", 48))
         d["postal_code"] = str(d.get("postal_code") or "").strip().upper()
+        reg_csv, reg_list = normalize_regions(d.get("region_code"))
+        d["region_code"] = reg_csv
+        d["regions"] = reg_list
         d["slash_multiplier"] = compute_slash_multiplier(d["price_multiplier"], d["turnaround_hours"])
         d["has_live_riverark_key"] = has_live_key
         d["has_bambu_access_code"] = has_bambu_code
@@ -743,9 +804,10 @@ class SpaceFabDB:
         if not display_name:
             shop_prefix = (acct.get("shop_name") or "").strip() if acct else ""
             display_name = f"{shop_prefix} - {printer_model}" if shop_prefix else printer_model
-        region_code = str(
-            data.get("region_code") or (acct.get("region_code") if acct else "") or "US-EAST"
-        ).strip().upper()
+        region_code, _ = normalize_regions(
+            data.get("regions") or data.get("region_code"),
+            fallback=(acct.get("region_code") if acct else "US-EAST") or "US-EAST",
+        )
         operator_pkh = str(
             data.get("operator_pkh") or (acct.get("operator_pkh") if acct else "") or ("0" * 56)
         ).strip()
@@ -2624,10 +2686,12 @@ class SpaceFabDB:
             else (raw_status if raw_status in ("Cooldown", "Retired") else "Unbonded")
         )
 
+        acct_region_csv, acct_regions = normalize_regions(acct.get("region_code") or "US-EAST")
         return {
             "user_id": uid,
             "shop_name": str(acct.get("shop_name") or ""),
-            "region_code": str(acct.get("region_code") or "US-EAST"),
+            "region_code": acct_region_csv,
+            "regions": acct_regions,
             "postal_code": str(acct.get("postal_code") or ""),
             "badge_icon_url": str(u.get("badge_icon_url") or ""),
             "cardano_address": str(acct.get("cardano_address") or u.get("cardano_address") or ""),
@@ -2687,7 +2751,7 @@ class SpaceFabDB:
         shop_name = str(data.get("shop_name") or "").strip()[:80]
         if not shop_name:
             raise ValueError("Shop / studio name is required.")
-        region_code = str(data.get("region_code") or "US-EAST").strip().upper()[:24]
+        region_code, _ = normalize_regions(data.get("regions") or data.get("region_code") or "US-EAST")
         postal_code = str(data.get("postal_code") or "").strip().upper()[:16]
         if not postal_code:
             raise ValueError("Postal / ZIP code is required for shipping distance estimates.")
