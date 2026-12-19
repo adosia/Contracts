@@ -1663,8 +1663,13 @@
         b.classList.toggle('active', b.dataset.mat === state.material);
       });
       if (safetyNote) {
-        safetyNote.style.display = 'block';
-        safetyNote.textContent = 'Material Safety Lock: This design requires ' + reqMats.join(' or ') + ' for heat/outdoor durability.';
+        safetyNote.style.display = 'inline-flex';
+        safetyNote.innerHTML =
+          '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<rect x="4" y="9" width="12" height="8" rx="2"/>' +
+            '<path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>' +
+          '</svg>' +
+          '<span>Requires <strong>' + escapeHtml(reqMats.join(', ')) + '</strong></span>';
       }
     } else {
       document.querySelectorAll('#materialSeg .seg-btn').forEach(function (b) {
@@ -5842,7 +5847,16 @@
       if (activeBtn && activeBtn !== btn) activeBtn.classList.remove('active');
       activeBtn = btn;
       btn.classList.add('active');
-      pop.textContent = text;
+      var lines = String(text).split('\n').filter(function (l) { return l.trim().length > 0; });
+      pop.innerHTML = lines.map(function (line) {
+        var idx = line.indexOf(':');
+        if (idx > 0 && idx < 28) {
+          var head = line.slice(0, idx).trim();
+          var rest = line.slice(idx + 1).trim();
+          return '<div class="tip-line"><strong class="tip-hd">' + escapeHtml(head) + ':</strong> ' + escapeHtml(rest) + '</div>';
+        }
+        return '<div class="tip-line">' + escapeHtml(line) + '</div>';
+      }).join('');
       pop.classList.add('show');
 
       var rect = btn.getBoundingClientRect();

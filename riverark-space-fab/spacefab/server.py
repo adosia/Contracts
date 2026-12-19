@@ -2855,7 +2855,12 @@ def make_handler(app: SpaceFabApp):
                     origin = self._request_origin().rstrip("/")
                     probe = app.catalog.search_catalog(page=1, page_size=1)
                     packs = app.db.list_design_packs()
-                    cats = [c.get("name") for c in (probe.get("categories") or [])[:40] if c.get("name")]
+                    raw_cats = probe.get("categories") or []
+                    cats = [
+                        str(c.get("name") if isinstance(c, dict) else c)
+                        for c in raw_cats[:40]
+                        if (c.get("name") if isinstance(c, dict) else c)
+                    ]
                     md = (
                         "# Adosia Space Fab - Agent-Discoverable 3D Manufacturing & STL License Catalog\n\n"
                         f"> On-demand 3D printed hardware, multi-part kits, and lifetime .STL design packs ({probe.get('catalog_total_count', 0)} catalog items + {len(packs)} curated design packs).\n\n"
@@ -3011,7 +3016,7 @@ def make_handler(app: SpaceFabApp):
                             page=page,
                             page_size=page_size,
                         )
-                        total_matching = int(cat_res.get("filtered_total_count") or 0) + len(results)
+                        total_matching = int(cat_res.get("filtered_total_count") or cat_res.get("total") or 0) + len(results)
                         for it in cat_res.get("items") or []:
                             p_usd = float(it.get("personal_download_usd") or 0.0)
                             c_usd = float(it.get("commercial_license_usd") or 0.0)

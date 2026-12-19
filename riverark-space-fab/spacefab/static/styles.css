@@ -4290,24 +4290,47 @@ details.co-adv-drawer {
 .floating-tip-pop {
   position: fixed;
   z-index: 260;
-  max-width: 280px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  background: rgba(15, 18, 28, 0.98);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(249, 115, 22, 0.12);
-  color: #e2e8f0;
-  font-size: 0.75rem;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: rgba(13, 17, 27, 0.98);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.72);
+  color: #cbd5e1;
+  font-size: 0.77rem;
   line-height: 1.5;
-  white-space: pre-line;
   pointer-events: none;
   opacity: 0;
   transform: translateY(4px);
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
+.floating-tip-pop .tip-line + .tip-line {
+  margin-top: 5px;
+}
+.floating-tip-pop .tip-hd {
+  color: #ffffff;
+  font-weight: 780;
+}
 .floating-tip-pop.show {
   opacity: 1;
   transform: translateY(0);
+}
+.safety-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 0;
+  background: transparent !important;
+  border: none !important;
+  font-size: 0.74rem;
+  color: #94a3b8 !important;
+}
+.safety-note svg {
+  width: 13px;
+  height: 13px;
+  color: #7dd3fc;
+  flex: 0 0 auto;
 }
 
 .fit-check-row {
