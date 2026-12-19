@@ -2853,7 +2853,7 @@ def make_handler(app: SpaceFabApp):
 
                 if path == "/llms.txt":
                     origin = self._request_origin().rstrip("/")
-                    probe = app.catalog.list_marketplace_items(page=1, page_size=1)
+                    probe = app.catalog.search_catalog(page=1, page_size=1)
                     packs = app.db.list_design_packs()
                     cats = [c.get("name") for c in (probe.get("categories") or [])[:40] if c.get("name")]
                     md = (
@@ -3002,11 +3002,11 @@ def make_handler(app: SpaceFabApp):
 
                     total_matching = len(results)
                     if item_type != "pack":
-                        cat_res = app.catalog.list_marketplace_items(
-                            material=material,
-                            search=q_text,
+                        cat_res = app.catalog.search_catalog(
+                            q=q_text,
                             category=cat_filter,
                             item_type=item_type if item_type in ("kit", "single") else "all",
+                            material=material,
                             max_price=max_price,
                             page=page,
                             page_size=page_size,
