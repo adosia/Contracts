@@ -85,19 +85,27 @@ def compute_slash_multiplier(price_multiplier: float, turnaround_hours: int) -> 
 
 
 VALID_REGIONS = (
-    "US-EAST",
-    "US-CENTRAL",
-    "US-WEST",
+    "US",
+    "PR",
     "CA",
     "UK",
-    "EU-WEST",
-    "EU-CENTRAL",
+    "EU",
     "AU",
     "GLOBAL",
 )
 
+_LEGACY_REGION_MAP = {
+    "US-EAST": "US",
+    "US-CENTRAL": "US",
+    "US-WEST": "US",
+    "USA": "US",
+    "PUERTO-RICO": "PR",
+    "EU-WEST": "EU",
+    "EU-CENTRAL": "EU",
+}
 
-def normalize_regions(raw: Any, fallback: str = "US-EAST") -> Tuple[str, List[str]]:
+
+def normalize_regions(raw: Any, fallback: str = "US") -> Tuple[str, List[str]]:
     """Normalize a single region, comma-separated regions, or list of regions."""
     parts: List[str] = []
     if isinstance(raw, (list, tuple, set)):
@@ -124,12 +132,13 @@ def normalize_regions(raw: Any, fallback: str = "US-EAST") -> Tuple[str, List[st
     seen = set()
     for p in parts:
         clean = "".join(ch for ch in p if ch.isalnum() or ch == "-")[:16]
+        clean = _LEGACY_REGION_MAP.get(clean, clean)
         if clean and clean not in seen:
             seen.add(clean)
             out.append(clean)
     if not out:
-        fb = [s.strip().upper() for s in str(fallback or "US-EAST").split(",") if s.strip()]
-        out = fb or ["US-EAST"]
+        fb = [_LEGACY_REGION_MAP.get(s.strip().upper(), s.strip().upper()) for s in str(fallback or "US").split(",") if s.strip()]
+        out = list(dict.fromkeys(fb)) or ["US"]
     csv_val = ",".join(out)[:120]
     return csv_val, out
 
@@ -140,7 +149,7 @@ def _single_region_transit_hours(
     b_pref: str,
     b_zip: str,
 ) -> int:
-    p_pref = str(p_reg or "US-EAST").strip().upper().split("-")[0]
+    p_pref = str(p_reg or "US").strip().upper().split("-")[0]
     if b_pref == "ANY" or p_pref in ("GLOBAL", "ANY"):
         return 48
     if p_pref == b_pref:
@@ -149,10 +158,12 @@ def _single_region_transit_hours(
         if p_zip and b_zip and p_zip[:1] == b_zip[:1]:
             return 36  # Same regional hub
         return 48      # Domestic standard ground
+    if {p_pref, b_pref} <= {"US", "PR"}:
+        return 60      # USPS domestic US mainland <-> Puerto Rico
     if {p_pref, b_pref} <= {"EU", "UK"}:
         return 72      # Cross-channel EU <-> UK
-    if {p_pref, b_pref} <= {"US", "CA"}:
-        return 84      # Cross-border US <-> Canada
+    if {p_pref, b_pref} <= {"US", "CA", "PR"}:
+        return 84      # Cross-border North America
     return 120         # Intercontinental transit
 
 

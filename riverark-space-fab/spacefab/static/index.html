@@ -1161,18 +1161,13 @@
           </div>
 
           <div style="margin-top:12px">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-              <label class="f-lbl" style="margin:0">Shipping Regions Served (select all that apply)</label>
-              <button type="button" id="btnShopRegionsAllUs" class="btn-link-muted" style="font-size:0.72rem">Select All US</button>
-            </div>
+            <label class="f-lbl" style="margin-bottom:6px">Shipping Regions Served (select all that apply)</label>
             <div class="mat-checks-row" id="opShopRegions">
-              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="US-EAST" checked /><span>US East</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="US-CENTRAL" /><span>US Central</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="US-WEST" /><span>US West</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="US" checked /><span>United States</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="PR" /><span>Puerto Rico</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="CA" /><span>Canada</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="UK" /><span>UK</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="EU-WEST" /><span>EU West</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="EU-CENTRAL" /><span>EU Central</span></label>
+              <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="EU" /><span>Europe (EU)</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="AU" /><span>AU / NZ</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="region_opt" value="GLOBAL" /><span>Worldwide</span></label>
             </div>
@@ -1338,21 +1333,6 @@
             </div>
           </div>
 
-          <div style="margin-top:10px">
-            <label class="f-lbl" style="margin-bottom:6px">Regions Served (optional - inherits Shop Profile if none selected)</label>
-            <div class="mat-checks-row" id="printerRegRegions">
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="US-EAST" /><span>US East</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="US-CENTRAL" /><span>US Central</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="US-WEST" /><span>US West</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="CA" /><span>Canada</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="UK" /><span>UK</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="EU-WEST" /><span>EU West</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="EU-CENTRAL" /><span>EU Central</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="AU" /><span>AU / NZ</span></label>
-              <label class="mat-check-pill"><input type="checkbox" name="printer_region_opt" value="GLOBAL" /><span>Worldwide</span></label>
-            </div>
-          </div>
-
           <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div class="mat-checks-row" id="printerRegMaterials">
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="PLA" checked /><span>PLA</span></label>
@@ -1478,6 +1458,7 @@
             <div class="field-grid" style="margin-bottom:8px">
               <select id="cartRegionSelect" aria-label="Delivery region">
                 <option value="US">United States (US)</option>
+                <option value="PR">Puerto Rico (PR)</option>
                 <option value="EU">Europe (EU)</option>
                 <option value="UK">United Kingdom (UK)</option>
                 <option value="CA">Canada (CA)</option>
@@ -1548,6 +1529,7 @@
           <div class="card-inputs">
             <select id="checkoutRegionSelect" class="co-region-select" aria-label="Delivery region">
               <option value="US">United States (US Makers)</option>
+              <option value="PR">Puerto Rico (USPS Domestic / PR Makers)</option>
               <option value="EU">Europe (EU Makers - Local DHL/DPD)</option>
               <option value="UK">United Kingdom (UK Makers - Royal Mail)</option>
               <option value="CA">Canada (North America Makers)</option>
@@ -1866,7 +1848,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261219e"></script>
-  <script src="/app.js?v=20261219e"></script>
+  <script type="module" src="/cardano-tx.js?v=20261219f"></script>
+  <script src="/app.js?v=20261219f"></script>
 </body>
 </html>

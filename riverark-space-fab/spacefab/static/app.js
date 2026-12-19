@@ -2946,9 +2946,14 @@
     var fSla = document.getElementById('opShopSla');
     var fStripe = document.getElementById('opStripeId');
     if (fShop && !fShop.value && acct.shop_name) fShop.value = acct.shop_name;
-    var acctRegs = Array.isArray(acct.regions) && acct.regions.length
+    var acctRegs = (Array.isArray(acct.regions) && acct.regions.length
       ? acct.regions
-      : String(acct.region_code || 'US-EAST').split(',').map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean);
+      : String(acct.region_code || 'US').split(',').map(function (s) { return s.trim().toUpperCase(); }).filter(Boolean))
+      .map(function (r) {
+        if (r === 'US-EAST' || r === 'US-CENTRAL' || r === 'US-WEST') return 'US';
+        if (r === 'EU-WEST' || r === 'EU-CENTRAL') return 'EU';
+        return r;
+      });
     var regWrap = document.getElementById('opShopRegions');
     if (regWrap && acctRegs.length) {
       regWrap.querySelectorAll('input[name="region_opt"]').forEach(function (cb) {
@@ -3419,18 +3424,6 @@
     return out;
   }
 
-  var btnAllUs = document.getElementById('btnShopRegionsAllUs');
-  if (btnAllUs) {
-    btnAllUs.addEventListener('click', function () {
-      var wrap = document.getElementById('opShopRegions');
-      if (!wrap) return;
-      ['US-EAST', 'US-CENTRAL', 'US-WEST'].forEach(function (code) {
-        var cb = wrap.querySelector('input[name="region_opt"][value="' + code + '"]');
-        if (cb) cb.checked = true;
-      });
-    });
-  }
-
   var opProfForm = document.getElementById('opProfileForm');
   if (opProfForm) {
     opProfForm.addEventListener('submit', async function (e) {
@@ -3827,17 +3820,11 @@
       var fd = new FormData(printerFormEl);
       var body = { printer_driver: 'manual' };
       var mats = [];
-      var pRegs = [];
       fd.forEach(function (v, k) {
         if (k === 'mat_opt') mats.push(v);
-        else if (k === 'printer_region_opt') pRegs.push(v);
         else body[k] = v;
       });
       body.supported_materials = mats;
-      if (pRegs.length) {
-        body.regions = pRegs;
-        body.region_code = pRegs.join(',');
-      }
       try {
         var res = await api('/api/printers', {
           method: 'POST',
