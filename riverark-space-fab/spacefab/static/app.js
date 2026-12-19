@@ -260,7 +260,12 @@
     if (typeof renderPortalAuthGates === 'function') renderPortalAuthGates();
 
     if (tabId === 'orders' && opOpen) loadOrdersAndAttestations();
-    if (tabId === 'fleet' && opOpen) loadPrinters();
+    if (tabId === 'fleet' && opOpen) {
+      loadPrinters();
+      if (window.AdosiaCardanoTx && typeof window.AdosiaCardanoTx.preloadCryptoLibs === 'function') {
+        window.AdosiaCardanoTx.preloadCryptoLibs();
+      }
+    }
     if (tabId === 'designer' && isDesignerUnlocked()) loadDesignerEarnings();
     if (tabId === 'studio') {
       renderCatalogStrip();
@@ -3629,12 +3634,26 @@
     var acct = state.operatorAccount || {};
     var accountId = (acct.shop_name || (state.authUser && state.authUser.user_id) || 'ADOSIA-SHOP').toUpperCase().replace(/[^A-Z0-9-]+/g, '-').slice(0, 24);
     var shopRegs = getSelectedShopRegions();
-    var regionCode = acct.region_code || (shopRegs.length ? shopRegs.join(',') : 'US-EAST');
-    if (btnLockOnChain) btnLockOnChain.disabled = true;
-    if (rec) {
-      rec.className = 'hw-status show';
-      rec.textContent = 'Connecting ' + walletKey.toUpperCase() + ' and building your Cardano Plutus V3 bond transaction...';
+    var regionCode = acct.region_code || (shopRegs.length ? shopRegs.join(',') : 'US');
+    var prevBtnText = btnLockOnChain ? btnLockOnChain.textContent : 'Lock Bond with Wallet';
+    var bondInputEl = document.getElementById('opBondAda');
+    var quickPills = document.querySelectorAll('.quick-bond-pill');
+
+    function setBondBusy(stepText) {
+      if (btnLockOnChain) {
+        btnLockOnChain.disabled = true;
+        btnLockOnChain.classList.add('is-busy');
+        btnLockOnChain.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>' + escapeHtml(stepText) + '</span>';
+      }
+      if (bondInputEl) bondInputEl.disabled = true;
+      quickPills.forEach(function (p) { p.disabled = true; });
+      if (rec) {
+        rec.className = 'hw-status show';
+        rec.textContent = stepText;
+      }
     }
+
+    setBondBusy('Connecting ' + walletKey.toUpperCase() + '...');
     try {
       state.connectedWalletKey = walletKey;
       try { localStorage.setItem('adosia_wallet_key', walletKey); } catch (_) {}
@@ -3643,6 +3662,7 @@
         accountId: accountId,
         regionCode: regionCode,
         bondAda: bondAda,
+        onProgress: function (msg) { setBondBusy(msg); },
       });
       var fAddr = document.getElementById('opBondAddr');
       var fTx = document.getElementById('opBondTx');
@@ -3690,7 +3710,13 @@
         rec.textContent = err.message;
       }
     } finally {
-      if (btnLockOnChain) btnLockOnChain.disabled = false;
+      if (btnLockOnChain) {
+        btnLockOnChain.disabled = false;
+        btnLockOnChain.classList.remove('is-busy');
+        btnLockOnChain.textContent = prevBtnText;
+      }
+      if (bondInputEl) bondInputEl.disabled = false;
+      quickPills.forEach(function (p) { p.disabled = false; });
     }
   }
 

@@ -6253,6 +6253,31 @@ details.co-adv-drawer {
   gap: 10px;
 }
 
+/* Busy / Locked Button Spinner */
+@keyframes adosiaBtnSpin {
+  to { transform: rotate(360deg); }
+}
+.btn-spin {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: adosiaBtnSpin 0.65s linear infinite;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.btn.is-busy {
+  opacity: 0.86;
+  cursor: wait !important;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 
 
 

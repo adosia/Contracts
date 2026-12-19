@@ -14,19 +14,25 @@ const CIP68_REF_PREFIX = '000643b0';
 const CIP68_USR_PREFIX = '000de140';
 const MIN_REF_UTXO_LOVELACE = 2_000_000n;
 
-let _lucidMod = null;
-let _blake2bFn = null;
+const LUCID_BUNDLE_URL = '/vendor/lucid-bundle.mjs?v=20261219g';
+
+let _lucidBundlePromise = null;
 let _blueprintCache = null;
 
-async function loadCryptoLibs() {
-  if (!_lucidMod) {
-    _lucidMod = await import('https://esm.sh/@lucid-evolution/lucid@0.8.9');
+function loadCryptoLibs() {
+  if (!_lucidBundlePromise) {
+    _lucidBundlePromise = import(LUCID_BUNDLE_URL)
+      .then((mod) => ({ lucidMod: mod, blake2b: mod.blake2b }))
+      .catch((err) => {
+        _lucidBundlePromise = null;
+        throw err;
+      });
   }
-  if (!_blake2bFn) {
-    const hashMod = await import('https://esm.sh/@noble/hashes@1.6.1/blake2b');
-    _blake2bFn = hashMod.blake2b;
-  }
-  return { lucidMod: _lucidMod, blake2b: _blake2bFn };
+  return _lucidBundlePromise;
+}
+
+export function preloadCryptoLibs() {
+  loadCryptoLibs().catch(() => {});
 }
 
 export async function fetchCardanoBlueprint(force = false) {
@@ -78,9 +84,11 @@ function detectAvailableWalletKey(preferredKey) {
   );
 }
 
-async function initConnectedLucid(preferredWalletKey) {
-  const bp = await fetchCardanoBlueprint();
-  const { lucidMod, blake2b } = await loadCryptoLibs();
+async function initConnectedLucid(preferredWalletKey, onProgress) {
+  const report = typeof onProgress === 'function' ? onProgress : () => {};
+  report('Loading Cardano TX engine...');
+  const [bp, libs] = await Promise.all([fetchCardanoBlueprint(), loadCryptoLibs()]);
+  const { lucidMod, blake2b } = libs;
   const {
     Lucid,
     Koios,
@@ -93,7 +101,9 @@ async function initConnectedLucid(preferredWalletKey) {
   } = lucidMod;
 
   const walletKey = detectAvailableWalletKey(preferredWalletKey);
+  report('Connecting ' + walletKey.toUpperCase() + '...');
   const walletApi = await window.cardano[walletKey].enable();
+  report('Syncing Cardano ' + bp.network + ' params...');
   const provider = new Koios(bp.koios_url);
   const lucid = await Lucid(provider, bp.network);
   lucid.selectWallet.fromAPI(walletApi);
@@ -167,8 +177,9 @@ function encodePrinterDatum(Data, Constr, fromText, d) {
   );
 }
 
-async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
-  const ctx = await initConnectedLucid(walletKey);
+async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onProgress }) {
+  const report = typeof onProgress === 'function' ? onProgress : () => {};
+  const ctx = await initConnectedLucid(walletKey, report);
   const {
     bp,
     lucid,
@@ -215,6 +226,7 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
     const redeemer = Data.to(new Constr(0, [addedLovelace]));
     const nextAssets = { ...existing.assets, lovelace: (existing.assets.lovelace || 0n) + addedLovelace };
 
+    report('Building Plutus V3 TopUp tx...');
     const tx = await lucid
       .newTx()
       .collectFrom([existing], redeemer)
@@ -223,7 +235,9 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
       .addSignerKey(pkh)
       .complete();
 
+    report('Confirm signature in ' + ctx.walletKey.toUpperCase() + '...');
     const signed = await tx.sign.withWallet().complete();
+    report('Submitting to Cardano ' + bp.network + '...');
     const txHash = await signed.submit();
     return {
       action: 'TopUp',
@@ -262,6 +276,7 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
     status: new Constr(0, []), // Active
   });
 
+  report('Building Plutus V3 Bond + CIP-68 tx...');
   const tx = await lucid
     .newTx()
     .collectFrom([seed])
@@ -276,7 +291,9 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda }) {
     .addSignerKey(pkh)
     .complete();
 
+  report('Confirm signature in ' + ctx.walletKey.toUpperCase() + '...');
   const signed = await tx.sign.withWallet().complete();
+  report('Submitting to Cardano ' + bp.network + '...');
   const txHash = await signed.submit();
   return {
     action: 'RegisterPrinter',
@@ -419,6 +436,7 @@ async function depositBountyPoolOnChain({ walletKey, amountAda }) {
 
 window.AdosiaCardanoTx = {
   fetchCardanoBlueprint,
+  preloadCryptoLibs,
   lockBondOnChain,
   requestCooldownOnChain,
   withdrawBondOnChain,

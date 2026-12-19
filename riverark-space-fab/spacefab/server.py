@@ -2779,6 +2779,10 @@ def make_handler(app: SpaceFabApp):
                 ctype = "image/x-icon"
             elif suf == ".html":
                 ctype = "text/html; charset=utf-8"
+            elif suf in (".js", ".mjs"):
+                ctype = "application/javascript; charset=utf-8"
+            elif suf == ".wasm":
+                ctype = "application/wasm"
             elif suf in (".jpg", ".jpeg"):
                 ctype = "image/jpeg"
             elif suf == ".txt":
@@ -2792,6 +2796,8 @@ def make_handler(app: SpaceFabApp):
                 self.send_header("Access-Control-Allow-Origin", "*")
             else:
                 self._send_security_headers()
+            if clean.startswith("vendor/"):
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
