@@ -509,11 +509,11 @@
               <div class="field-grid">
                 <div>
                   <label class="f-lbl" for="pdpEditPersUsd">Personal Lifetime ($)</label>
-                  <input id="pdpEditPersUsd" type="number" min="0" step="0.5" placeholder="0 = off" />
+                  <input id="pdpEditPersUsd" type="number" min="0" step="0.01" placeholder="0 = off" />
                 </div>
                 <div>
                   <label class="f-lbl" for="pdpEditCommUsd">Commercial Lifetime ($)</label>
-                  <input id="pdpEditCommUsd" type="number" min="0" step="1" placeholder="0 = off" />
+                  <input id="pdpEditCommUsd" type="number" min="0" step="0.01" placeholder="0 = off" />
                 </div>
               </div>
               <button id="btnSavePdpLicensePricing" class="btn btn-secondary btn-sm" style="width:100%;margin-top:8px" type="button">Save .STL Download Pricing</button>
@@ -713,7 +713,7 @@
                 </div>
                 <div>
                   <label class="f-lbl" for="desRoyalty">Royalty per Print (ADA)</label>
-                  <input id="desRoyalty" type="number" min="0" max="50" step="0.5" value="2.0" />
+                  <input id="desRoyalty" type="number" min="0" max="50" step="0.01" value="2.0" />
                 </div>
                 <div>
                   <label class="f-lbl" for="desHandle">Creator Handle</label>
@@ -729,11 +729,11 @@
                 <div id="desDownloadPriceInputs" class="field-grid" style="display:none;margin-top:10px">
                   <div>
                     <label class="f-lbl" for="desPersonalUsd">Personal (Non-Commercial) Lifetime ($)</label>
-                    <input id="desPersonalUsd" type="number" min="0" max="500" step="0.5" placeholder="e.g. 4.99 (0 = off)" />
+                    <input id="desPersonalUsd" type="number" min="0" max="500" step="0.01" placeholder="e.g. 4.99 (0 = off)" />
                   </div>
                   <div>
                     <label class="f-lbl" for="desCommercialUsd">Commercial (Operator / Maker) Lifetime ($)</label>
-                    <input id="desCommercialUsd" type="number" min="0" max="2000" step="1" placeholder="e.g. 29.00 (0 = off)" />
+                    <input id="desCommercialUsd" type="number" min="0" max="2000" step="0.01" placeholder="e.g. 29.00 (0 = off)" />
                   </div>
                 </div>
               </div>
@@ -838,11 +838,11 @@
                 </div>
                 <div>
                   <label class="f-lbl" for="desPackPersUsd">Personal Lifetime ($)</label>
-                  <input id="desPackPersUsd" type="number" min="0" step="0.5" placeholder="e.g. 14.99" />
+                  <input id="desPackPersUsd" type="number" min="0" step="0.01" placeholder="e.g. 14.99" />
                 </div>
                 <div>
                   <label class="f-lbl" for="desPackCommUsd">Commercial Lifetime ($)</label>
-                  <input id="desPackCommUsd" type="number" min="0" step="1" placeholder="e.g. 59.00" />
+                  <input id="desPackCommUsd" type="number" min="0" step="0.01" placeholder="e.g. 59.00" />
                 </div>
               </div>
               <div style="margin-top:12px;display:flex;justify-content:flex-end">
@@ -988,7 +988,7 @@
               <form id="bpDepositForm" class="op-form-grid">
                 <div>
                   <label class="f-lbl">Deposit Amount (ADA)</label>
-                  <input id="bpDepositAda" type="number" min="5" step="5" value="100" required />
+                  <input id="bpDepositAda" type="number" min="5" step="1" value="100" required />
                 </div>
                 <div>
                   <label class="f-lbl">Cardano Deposit Tx Hash (optional on staging)</label>
@@ -1184,7 +1184,7 @@
               <span>Offer free standard shipping on orders over</span>
             </label>
             <div class="shop-free-ship-input-wrap">
-              <input id="opFreeShipThreshold" name="free_shipping_threshold" type="number" min="1" step="5" value="50" disabled />
+              <input id="opFreeShipThreshold" name="free_shipping_threshold" type="number" min="1" step="any" value="50" disabled />
               <span id="opFreeShipCurLbl" class="num">USD</span>
             </div>
           </div>
@@ -1254,7 +1254,7 @@
                 <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="500">500 ADA</button>
                 <button type="button" class="btn btn-secondary btn-sm quick-bond-pill" data-quick-bond="1000">1,000 ADA</button>
               </div>
-              <input id="opBondAda" name="bond_ada" type="number" min="200" step="50" value="200" aria-label="Bond amount in ADA" required style="width:110px" />
+              <input id="opBondAda" name="bond_ada" type="number" min="200" step="1" value="200" aria-label="Bond amount in ADA" required style="width:110px" />
             </div>
             <button id="btnLockBondOnChain" class="btn btn-cta" style="width:auto;padding:10px 22px" type="button">Lock Bond with Wallet</button>
           </div>
@@ -1283,7 +1283,7 @@
                 </div>
                 <div>
                   <label class="f-lbl">Royalty Gas ADA (Wallet B)</label>
-                  <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="5" value="25" />
+                  <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="1" value="25" />
                 </div>
                 <div class="field-full">
                   <label class="f-lbl">CLI Bond Tx Hash (only if locked outside browser)</label>
