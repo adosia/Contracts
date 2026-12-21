@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221c" />
+  <link rel="stylesheet" href="/styles.css?v=20261221h" />
 </head>
 <body>
   <header class="topbar">
@@ -1122,9 +1122,24 @@
         <input id="opIconInput" type="file" accept=".png,.jpg,.jpeg,.webp" style="display:none" />
       </div>
 
+      <div class="shop-subtabs" role="tablist" aria-label="My Shop sections">
+        <button id="shopTabBtn-profile" class="shop-subtab active" type="button" role="tab" aria-selected="true" data-shop-tab="profile">
+          <span>Profile</span>
+          <span id="shopTabPill-profile" class="shop-tab-pill" style="display:none"></span>
+        </button>
+        <button id="shopTabBtn-bond" class="shop-subtab" type="button" role="tab" aria-selected="false" data-shop-tab="bond">
+          <span>ADA Bond</span>
+          <span id="shopTabPill-bond" class="shop-tab-pill" style="display:none"></span>
+        </button>
+        <button id="shopTabBtn-printers" class="shop-subtab" type="button" role="tab" aria-selected="false" data-shop-tab="printers">
+          <span>Printers</span>
+          <span id="shopTabPill-printers" class="shop-tab-pill" style="display:none"></span>
+        </button>
+      </div>
+
       <div class="shop-settings-stack">
       <!-- 1. SHOP PROFILE -->
-      <div class="panel shop-card">
+      <div id="shopSection-profile" class="panel shop-card shop-tab-pane active" data-shop-pane="profile">
         <div class="panel-head" style="margin-bottom:14px">
           <div>
             <h2>Shop Profile</h2>
@@ -1230,7 +1245,7 @@
       </div>
 
       <!-- 2. ACCOUNT ADA BOND -->
-      <div class="panel shop-card">
+      <div id="shopSection-bond" class="panel shop-card shop-tab-pane" data-shop-pane="bond">
         <div class="panel-head" style="margin-bottom:12px">
           <div>
             <h2>Account ADA Bond</h2>
@@ -1264,7 +1279,7 @@
 
           <div id="opActiveBondActions" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-              <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Retire Shop (7-Day Cooldown)</button>
+              <button id="btnAcctCooldown" class="btn btn-danger btn-sm" type="button" style="display:none">Retire Shop</button>
               <button id="btnAcctCancelCooldown" class="btn btn-secondary btn-sm" type="button" style="display:none">Cancel Cooldown</button>
               <button id="btnAcctWithdraw" class="btn btn-green btn-sm" type="button" style="display:none">Withdraw Bond</button>
               <button id="btnWithdrawOnChain" class="btn btn-green btn-sm" type="button" style="display:none">Sign Withdraw (Wallet)</button>
@@ -1299,7 +1314,7 @@
       </div>
 
       <!-- 3. PRINTERS -->
-      <div class="panel shop-card">
+      <div id="shopSection-printers" class="panel shop-card shop-tab-pane" data-shop-pane="printers">
         <div class="panel-head" style="margin-bottom:14px">
           <div>
             <h2>Printers</h2>
@@ -1770,6 +1785,25 @@
     </div>
   </div>
 
+  <!-- SLEEK IN-APP ACTION CONFIRMATION MODAL (No browser window.confirm popups) -->
+  <div id="actionConfirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="wallet-sheet confirm-sheet">
+      <div class="wallet-sheet-head">
+        <div>
+          <h3 id="confirmModalTitle">Confirm Action</h3>
+          <p id="confirmModalSub"></p>
+        </div>
+        <button id="btnCloseConfirmModal" class="wallet-close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="confirmModalRows" class="confirm-details"></div>
+      <div id="confirmModalNote" class="confirm-note" style="display:none"></div>
+      <div class="confirm-actions">
+        <button id="btnConfirmCancel" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+        <button id="btnConfirmProceed" class="btn btn-danger btn-sm" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <!-- SLEEK DIGITAL .STL LIFETIME LICENSE CHECKOUT MODAL -->
   <div id="licenseCheckoutModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="licModalTitle">
     <div class="wallet-sheet lic-sheet">
@@ -1848,7 +1882,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221g"></script>
-  <script src="/app.js?v=20261221g"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221h"></script>
+  <script src="/app.js?v=20261221h"></script>
 </body>
 </html>
