@@ -2814,10 +2814,22 @@ class SpaceFabDB:
         cooldown_bond_ada = round(cooldown_bond_ll / LOVELACE_PER_ADA, 2)
         total_locked_ada = round(total_locked_ll / LOVELACE_PER_ADA, 2)
         if active_bond_ada >= MIN_BOND_ADA:
-            cap_info = compute_order_cap_usd(active_bond_ll, total_completed, total_missed, self.ada_usd)
+            cap_info = compute_order_cap_usd(
+                bond_lovelace=active_bond_ll,
+                ada_usd=self.ada_usd,
+                jobs_completed=total_completed,
+                jobs_missed=total_missed,
+                status="Active",
+            )
             order_cap_usd = round(float(cap_info.get("max_active_usd") or 0.0), 2)
         elif not wallet_bonds and bond_ada >= MIN_BOND_ADA and str(acct.get("bond_status") or "") not in ("Cooldown", "Retired"):
-            cap_info = compute_order_cap_usd(bond_ll, total_completed, total_missed, self.ada_usd)
+            cap_info = compute_order_cap_usd(
+                bond_lovelace=bond_ll,
+                ada_usd=self.ada_usd,
+                jobs_completed=total_completed,
+                jobs_missed=total_missed,
+                status="Active",
+            )
             order_cap_usd = round(float(cap_info.get("max_active_usd") or 0.0), 2)
         else:
             order_cap_usd = 0.0
