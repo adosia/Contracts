@@ -67,7 +67,9 @@ function deriveAssetSuffix(txHash, outputIndex, blake2b) {
   const combined = new Uint8Array(hashBytes.length + 4);
   combined.set(hashBytes, 0);
   combined.set(idxBytes, hashBytes.length);
-  return bytesToHex(blake2b(combined, { dkLen: 28 }));
+  // Must match Aiken's `bytearray.take(blake2b_256(raw), 28)`:
+  // BLAKE2b-256 (dkLen=32) truncated to 28 bytes (NOT BLAKE2b-224!).
+  return bytesToHex(blake2b(combined, { dkLen: 32 }).slice(0, 28));
 }
 
 function detectAvailableWalletKey(preferredKey) {
