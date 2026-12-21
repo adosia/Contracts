@@ -3056,6 +3056,22 @@ class SpaceFabDB:
                 "SELECT * FROM operator_wallet_bonds WHERE user_id = ? AND operator_pkh = ?",
                 (uid, wallet_pkh),
             ).fetchone()
+            # Enforce one active deposit wallet at a time per shop account
+            other_active = conn.execute(
+                """
+                SELECT operator_pkh, cardano_address, bond_lovelace
+                FROM operator_wallet_bonds
+                WHERE user_id = ? AND operator_pkh != ? AND bond_status = 'Active' AND bond_lovelace > 0
+                LIMIT 1
+                """,
+                (uid, wallet_pkh),
+            ).fetchone()
+            if other_active and ((set_bond_ada is not None and str(set_bond_ada).strip() != "") or topup_ada > 0):
+                other_addr = str(other_active["cardano_address"] or other_active["operator_pkh"])
+                tail = f"...{other_addr[-10:]}" if len(other_addr) > 14 else other_addr
+                raise ValueError(
+                    f"Only one active deposit wallet is allowed per shop. Your shop already has an active bond from wallet {tail}. Top up from that wallet, or close and withdraw it first to switch wallets."
+                )
             cur_w_ll = int(existing_wb["bond_lovelace"]) if existing_wb else 0
             cur_w_tx = str(existing_wb["bond_tx_hash"] or "") if existing_wb else ""
             cur_w_cip = str(existing_wb["cip68_asset_id"] or "") if existing_wb else ""

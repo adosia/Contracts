@@ -4018,11 +4018,16 @@
     try {
       state.connectedWalletKey = walletKey;
       try { localStorage.setItem('adosia_wallet_key', walletKey); } catch (_) {}
+      var activeWb = (acct.wallet_bonds || []).find(function (w) {
+        return w.bond_status === 'Active' && Number(w.bond_ada || 0) > 0;
+      });
       var txRes = await window.AdosiaCardanoTx.lockBondOnChain({
         walletKey: walletKey,
         accountId: accountId,
         regionCode: regionCode,
         bondAda: bondAda,
+        activeBondPkh: activeWb ? activeWb.operator_pkh : '',
+        activeBondAddress: activeWb ? activeWb.cardano_address : '',
         onProgress: function (msg) { setBondBusy(msg); },
       });
       var fAddr = document.getElementById('opBondAddr');

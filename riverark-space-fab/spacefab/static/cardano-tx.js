@@ -179,7 +179,7 @@ function encodePrinterDatum(Data, Constr, fromText, d) {
   );
 }
 
-async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onProgress }) {
+async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, activeBondPkh, activeBondAddress, onProgress }) {
   const report = typeof onProgress === 'function' ? onProgress : () => {};
   const ctx = await initConnectedLucid(walletKey, report);
   const {
@@ -198,6 +198,12 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onPr
 
   const rawAda = Math.round(Number(bondAda || 0));
   const pkh = details.paymentCredential.hash;
+
+  // Enforce one active deposit wallet per shop before building/signing any tx
+  if (activeBondPkh && String(activeBondPkh).toLowerCase() !== String(pkh).toLowerCase()) {
+    const tail = activeBondAddress ? ('...' + String(activeBondAddress).slice(-10)) : (String(activeBondPkh).slice(0, 12) + '...');
+    throw new Error('Only one active deposit wallet is allowed per shop. Switch ' + ctx.walletKey.toUpperCase() + ' to wallet ' + tail + ' to top up, or close & withdraw it first to switch wallets.');
+  }
 
   // Check if THIS operator already has a live bond UTxO at the shared protocol-staked script address
   const existing = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
