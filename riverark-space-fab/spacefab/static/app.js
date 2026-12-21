@@ -3049,60 +3049,182 @@
 
     var moonBtn = document.getElementById('btnAcctMoonpay');
     if (moonBtn && acct.moonpay_topup_url) moonBtn.href = acct.moonpay_topup_url;
+
+    var walletBonds = Array.isArray(acct.wallet_bonds) ? acct.wallet_bonds : [];
+    var activeWallets = walletBonds.filter(function (w) { return w.bond_status === 'Active' && Number(w.bond_ada || 0) > 0; });
+    var cooldownWallets = walletBonds.filter(function (w) { return w.bond_status === 'Cooldown' && Number(w.bond_ada || 0) > 0; });
+    var totalLockedAda = Number(acct.total_locked_ada != null ? acct.total_locked_ada : (acct.bond_ada || 0));
+    var activeBondAda = Number(acct.active_bond_ada != null ? acct.active_bond_ada : (isActiveBond ? acct.bond_ada : 0));
+    var cooldownBondAda = Number(acct.cooldown_bond_ada != null ? acct.cooldown_bond_ada : (isCooldown ? acct.bond_ada : 0));
+    var hasMultiActive = activeWallets.length > 1;
+
+    // Show "Retire Entire Shop (All Wallets)" in bottom bar when retiring all wallets at once
     var activeActionsWrap = document.getElementById('opActiveBondActions');
-    if (activeActionsWrap) {
-      activeActionsWrap.style.display = (isActiveBond || isCooldown) ? 'block' : 'none';
-    }
     var cdBtn = document.getElementById('btnAcctCooldown');
     var cancelCdBtn = document.getElementById('btnAcctCancelCooldown');
     var wdBtn = document.getElementById('btnAcctWithdraw');
     var wdStageBtn = document.getElementById('btnAcctWithdrawStaging');
-    if (cdBtn) cdBtn.style.display = isActiveBond ? 'inline-flex' : 'none';
-    if (cancelCdBtn) cancelCdBtn.style.display = isCooldown ? 'inline-flex' : 'none';
-    if (wdBtn) {
-      wdBtn.style.display = isCooldown ? 'inline-flex' : 'none';
-      wdBtn.disabled = !acct.cooldown_ready;
-      wdBtn.textContent = acct.cooldown_ready
-        ? ('Withdraw ' + Math.round(acct.bond_ada).toLocaleString() + ' ADA')
-        : 'Withdraw Locked Until Cooldown Ends';
-    }
-    if (wdStageBtn) {
-      wdStageBtn.style.display = (isCooldown && !acct.cooldown_ready && acct.can_staging_fast_withdraw) ? 'inline-flex' : 'none';
-    }
     var wdChainBtn = document.getElementById('btnWithdrawOnChain');
-    if (wdChainBtn) {
-      wdChainBtn.style.display = (isCooldown && acct.cooldown_ready) ? 'inline-flex' : 'none';
+    if (walletBonds.length > 0) {
+      if (activeActionsWrap) activeActionsWrap.style.display = (activeWallets.length > 0 || cooldownWallets.length > 1) ? 'block' : 'none';
+      if (cdBtn) {
+        cdBtn.style.display = activeWallets.length > 0 ? 'inline-flex' : 'none';
+        cdBtn.textContent = hasMultiActive
+          ? ('Retire Entire Shop (Close All ' + activeWallets.length + ' Wallets)')
+          : 'Retire Shop (7-Day Cooldown)';
+      }
+      if (cancelCdBtn) {
+        cancelCdBtn.style.display = cooldownWallets.length > 1 ? 'inline-flex' : 'none';
+        cancelCdBtn.textContent = 'Cancel All Cooldowns';
+      }
+      if (wdBtn) wdBtn.style.display = 'none';
+      if (wdChainBtn) wdChainBtn.style.display = 'none';
+      if (wdStageBtn) wdStageBtn.style.display = 'none';
+    } else {
+      if (activeActionsWrap) activeActionsWrap.style.display = (isActiveBond || isCooldown) ? 'block' : 'none';
+      if (cdBtn) {
+        cdBtn.style.display = isActiveBond ? 'inline-flex' : 'none';
+        cdBtn.textContent = 'Retire Shop (7-Day Cooldown)';
+      }
+      if (cancelCdBtn) cancelCdBtn.style.display = isCooldown ? 'inline-flex' : 'none';
+      if (wdBtn) {
+        wdBtn.style.display = isCooldown ? 'inline-flex' : 'none';
+        wdBtn.disabled = !acct.cooldown_ready;
+        wdBtn.textContent = acct.cooldown_ready
+          ? ('Withdraw ' + Math.round(acct.bond_ada).toLocaleString() + ' ADA')
+          : 'Withdraw Locked Until Cooldown Ends';
+      }
+      if (wdStageBtn) {
+        wdStageBtn.style.display = (isCooldown && !acct.cooldown_ready && acct.can_staging_fast_withdraw) ? 'inline-flex' : 'none';
+      }
+      if (wdChainBtn) {
+        wdChainBtn.style.display = (isCooldown && acct.cooldown_ready) ? 'inline-flex' : 'none';
+      }
     }
     loadCardanoContractInfo();
 
-    // Only render bond status box when ACTUALLY bonded or in cooldown (never spam "Not Bonded Yet")
+    // Total Bonded Summary Box
     var bondBox = document.getElementById('opBondStatusBox');
     if (bondBox) {
-      if (isActiveBond) {
+      if (totalLockedAda > 0 || isActiveBond || isCooldown) {
+        var bondedCnt = Number(acct.bonded_wallets_count || (totalLockedAda > 0 ? 1 : 0));
+        var wLabel = bondedCnt === 1 ? '1 Wallet' : (bondedCnt + ' Wallets');
+        var breakdownBits = [];
+        if (activeBondAda > 0) breakdownBits.push('<strong>' + activeBondAda.toLocaleString() + ' ADA Active</strong>');
+        if (cooldownBondAda > 0) breakdownBits.push('<span style="color:#fbbf24">' + cooldownBondAda.toLocaleString() + ' ADA in Cooldown</span>');
         bondBox.style.display = 'block';
-        bondBox.innerHTML =
-          '<div class="op-bond-ok">' +
-            '<strong>&#10003; ' + Number(acct.bond_ada).toLocaleString() + ' ADA Bond Active</strong>' +
-            '<span>Available Order Cap: <strong>$' + Number(acct.available_cap_usd || 0).toLocaleString() + ' USD</strong> &middot; Slash Risk: ' + Number(acct.slash_multiplier || 2).toFixed(2) + 'x</span>' +
-          '</div>';
-      } else if (isCooldown) {
-        var remSec = Number(acct.cooldown_remaining_seconds || 0);
-        var remDays = Math.floor(remSec / 86400);
-        var remHrs = Math.floor((remSec % 86400) / 3600);
-        var unlockTxt = acct.cooldown_unlock_at ? new Date(acct.cooldown_unlock_at * 1000).toLocaleString() : '';
-        bondBox.style.display = 'block';
-        bondBox.innerHTML =
-          '<div class="op-bond-empty">' +
-            '<strong>Cooldown Active: ' + Number(acct.bond_ada).toLocaleString() + ' ADA Pending Return</strong>' +
-            '<span>' +
-              (acct.cooldown_ready
-                ? '7-day cooldown complete. Click Withdraw below to return your ADA.'
-                : ('Unlocks in ' + remDays + 'd ' + remHrs + 'h (' + escapeHtml(unlockTxt) + ').')) +
-            '</span>' +
-          '</div>';
+        if (activeBondAda >= 200) {
+          bondBox.innerHTML =
+            '<div class="op-bond-ok">' +
+              '<strong>&#10003; ' + totalLockedAda.toLocaleString() + ' ADA Total Bonded (' + wLabel + ')</strong>' +
+              '<span>' + breakdownBits.join(' &middot; ') + ' &middot; Order Cap: <strong>$' + Number(acct.available_cap_usd || 0).toLocaleString() + ' USD</strong> &middot; Slash: ' + Number(acct.slash_multiplier || 2).toFixed(2) + 'x</span>' +
+            '</div>';
+        } else {
+          bondBox.innerHTML =
+            '<div class="op-bond-empty">' +
+              '<strong>' + totalLockedAda.toLocaleString() + ' ADA Locked (' + wLabel + ' &middot; Cooldown)</strong>' +
+              '<span>' + breakdownBits.join(' &middot; ') + ' &middot; Withdraw each wallet below once its 7-day cooldown clears.</span>' +
+            '</div>';
+        }
       } else {
         bondBox.style.display = 'none';
         bondBox.innerHTML = '';
+      }
+    }
+
+    // Per-Wallet Bond Breakdown Ledger
+    var wbListEl = document.getElementById('opWalletBondsList');
+    if (wbListEl) {
+      if (!walletBonds.length) {
+        wbListEl.style.display = 'none';
+        wbListEl.innerHTML = '';
+      } else {
+        var isPreprod = String(window._adosiaCardanoNetwork || 'preprod').toLowerCase() !== 'mainnet';
+        var scanBase = isPreprod ? 'https://preprod.cardanoscan.io' : 'https://cardanoscan.io';
+        wbListEl.style.display = 'flex';
+        wbListEl.innerHTML =
+          '<div class="wallet-bonds-hdr">' +
+            '<span>Bonded Wallets (' + walletBonds.length + ')</span>' +
+            '<span>Each wallet closes &amp; withdraws back to itself</span>' +
+          '</div>' +
+          walletBonds.map(function (w) {
+            var wAda = Number(w.bond_ada || 0);
+            var wAddr = String(w.cardano_address || '');
+            var wPkh = String(w.operator_pkh || '');
+            var shortAddr = wAddr
+              ? (wAddr.length > 26 ? (wAddr.slice(0, 14) + '...' + wAddr.slice(-10)) : wAddr)
+              : ('pkh:' + wPkh.slice(0, 16) + '...');
+            var st = String(w.bond_status || 'Active');
+            var rowCls = st === 'Cooldown' ? ' is-cooldown' : (st === 'Retired' || wAda <= 0 ? ' is-retired' : '');
+            var badgeHtml = '';
+            if (st === 'Active' && wAda > 0) {
+              badgeHtml = '<span class="badge green">Active</span>';
+            } else if (st === 'Cooldown') {
+              if (w.cooldown_ready) {
+                badgeHtml = '<span class="badge green">Ready to Withdraw</span>';
+              } else {
+                var rSec = Number(w.cooldown_remaining_seconds || 0);
+                var rD = Math.floor(rSec / 86400);
+                var rH = Math.floor((rSec % 86400) / 3600);
+                badgeHtml = '<span class="badge orange">Cooldown &middot; ' + rD + 'd ' + rH + 'h left</span>';
+              }
+            } else {
+              badgeHtml = '<span class="badge">Withdrawn</span>';
+            }
+            var txHtml = w.bond_tx_hash
+              ? (' &middot; <a href="' + scanBase + '/transaction/' + encodeURIComponent(w.bond_tx_hash) + '" target="_blank" rel="noopener">Tx ' + escapeHtml(w.bond_tx_hash.slice(0, 10)) + '...</a>')
+              : '';
+            var addrLink = wAddr
+              ? ('<a href="' + scanBase + '/address/' + encodeURIComponent(wAddr) + '" target="_blank" rel="noopener" title="' + escapeHtml(wAddr) + '">' + escapeHtml(shortAddr) + '</a>')
+              : ('<span>' + escapeHtml(shortAddr) + '</span>');
+
+            var btns = [];
+            if (st === 'Active' && wAda > 0) {
+              btns.push('<button type="button" class="btn btn-secondary btn-sm" data-wb-cooldown="' + escapeHtml(wPkh) + '" data-wb-addr="' + escapeHtml(wAddr) + '" data-wb-ada="' + wAda + '">Close Wallet (7d Cooldown)</button>');
+            } else if (st === 'Cooldown' && wAda > 0) {
+              btns.push('<button type="button" class="btn btn-secondary btn-sm" data-wb-cancel="' + escapeHtml(wPkh) + '">Cancel</button>');
+              if (w.cooldown_ready) {
+                btns.push('<button type="button" class="btn btn-green btn-sm" data-wb-withdraw="' + escapeHtml(wPkh) + '" data-wb-addr="' + escapeHtml(wAddr) + '" data-wb-ada="' + wAda + '">Withdraw ' + wAda.toLocaleString() + ' ADA</button>');
+              } else if (acct.can_staging_fast_withdraw) {
+                btns.push('<button type="button" class="btn btn-danger btn-sm" data-wb-fastwithdraw="' + escapeHtml(wPkh) + '" data-wb-ada="' + wAda + '">Fast Withdraw (Staging)</button>');
+              }
+            }
+
+            return (
+              '<div class="wallet-bond-row' + rowCls + '">' +
+                '<div class="wallet-bond-main">' +
+                  '<div class="wallet-bond-top">' +
+                    '<span class="wallet-bond-amt num">' + wAda.toLocaleString() + ' ADA</span>' +
+                    badgeHtml +
+                  '</div>' +
+                  '<div class="wallet-bond-addr mono">' + addrLink + txHtml + '</div>' +
+                '</div>' +
+                '<div class="wallet-bond-actions">' + btns.join('') + '</div>' +
+              '</div>'
+            );
+          }).join('');
+
+        // Wire per-wallet buttons
+        wbListEl.querySelectorAll('[data-wb-cooldown]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            triggerWalletCooldown(b.dataset.wbCooldown, b.dataset.wbAddr, Number(b.dataset.wbAda || 0), b);
+          });
+        });
+        wbListEl.querySelectorAll('[data-wb-cancel]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            triggerWalletCancelCooldown(b.dataset.wbCancel);
+          });
+        });
+        wbListEl.querySelectorAll('[data-wb-withdraw]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            triggerWalletWithdraw(b.dataset.wbWithdraw, b.dataset.wbAddr, Number(b.dataset.wbAda || 0), false, b);
+          });
+        });
+        wbListEl.querySelectorAll('[data-wb-fastwithdraw]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            triggerWalletWithdraw(b.dataset.wbFastwithdraw, '', Number(b.dataset.wbAda || 0), true, b);
+          });
+        });
       }
     }
 
@@ -3510,16 +3632,18 @@
     });
   }
 
-  // Step 2: Save / Top-Up One Account-Level ADA Bond
+  // Step 2: Save CLI Bond Record (optional manual/CLI entry)
   var opBondFormEl = document.getElementById('opBondForm');
   if (opBondFormEl) {
     opBondFormEl.addEventListener('submit', async function (e) {
       e.preventDefault();
+      var addrEl = document.getElementById('opBondAddr');
+      var adaEl = document.getElementById('opBondAda');
+      var txEl = document.getElementById('opBondTx');
       var body = {
-        cardano_address: (document.getElementById('opBondAddr').value || '').trim(),
-        bond_ada: parseFloat(document.getElementById('opBondAda').value || '0'),
-        royalty_wallet_ada: parseFloat(document.getElementById('opRoyaltyGasAda').value || '0'),
-        bond_tx_hash: (document.getElementById('opBondTx').value || '').trim(),
+        cardano_address: ((addrEl && addrEl.value) || '').trim(),
+        bond_ada: parseFloat((adaEl && adaEl.value) || '0'),
+        bond_tx_hash: ((txEl && txEl.value) || '').trim(),
       };
       try {
         var res = await api('/api/operator/bond', {
@@ -3527,48 +3651,178 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
-        toast('Account bond active: ' + res.account.bond_ada + ' ADA (covers all your printers)!', 'ok');
-        await loadPrinters();
-        setOperatorWizardStep(3);
-      } catch (err) { toast(err.message, 'err'); }
-    });
-  }
-
-  var btnTop200 = document.getElementById('btnAcctTopup200');
-  if (btnTop200) {
-    btnTop200.addEventListener('click', async function () {
-      try {
-        var res = await api('/api/operator/bond', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topup_ada: 200 }),
-        });
-        toast('Added +200 ADA to your account bond (Total: ' + res.account.bond_ada + ' ADA).', 'ok');
+        toast('Saved CLI bond record (Total: ' + res.account.total_locked_ada + ' ADA).', 'ok');
         await loadPrinters();
       } catch (err) { toast(err.message, 'err'); }
     });
   }
 
-  var btnTopGas = document.getElementById('btnAcctTopupGas');
-  if (btnTopGas) {
-    btnTopGas.addEventListener('click', async function () {
+  function getSavedWalletKey() {
+    var k = state.connectedWalletKey || '';
+    try { if (!k) k = localStorage.getItem('adosia_wallet_key') || ''; } catch (_) {}
+    return k;
+  }
+
+  async function triggerWalletCooldown(pkh, addr, ada, btnEl) {
+    var tail = addr ? ('...' + addr.slice(-10)) : (pkh.slice(0, 12) + '...');
+    if (!window.confirm('Start 7-day cooldown on wallet ' + tail + ' (' + ada.toLocaleString() + ' ADA)? After 7 days, 100% of this wallet\'s ' + ada.toLocaleString() + ' ADA returns directly to ' + tail + '.')) return;
+    var rec = document.getElementById('opWithdrawReceipt');
+    var orig = btnEl ? btnEl.textContent : '';
+    function setBusy(msg) {
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.classList.add('is-busy');
+        btnEl.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>' + escapeHtml(msg) + '</span>';
+      }
+      if (rec) { rec.className = 'hw-status show'; rec.textContent = msg; }
+    }
+    try {
+      var onChainTx = null;
+      if (getDetectedCip30Wallets().length > 0 && window.AdosiaCardanoTx && typeof window.AdosiaCardanoTx.requestCooldownOnChain === 'function') {
+        setBusy('Building Cooldown tx...');
+        try {
+          onChainTx = await window.AdosiaCardanoTx.requestCooldownOnChain({
+            walletKey: getSavedWalletKey(),
+            expectedPkh: pkh,
+            expectedAddress: addr,
+            onProgress: setBusy,
+          });
+        } catch (chainErr) {
+          if (String(chainErr.message || '').indexOf('No live bond UTxO found') === -1) throw chainErr;
+        }
+      }
+      await api('/api/operator/bond/cooldown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operator_pkh: pkh,
+          unlock_time_ms: onChainTx ? onChainTx.unlockTimeMs : undefined,
+          tx_hash: onChainTx ? onChainTx.txHash : '',
+        }),
+      });
+      toast('7-day cooldown started for wallet ' + tail + ' (' + ada.toLocaleString() + ' ADA).', 'ok');
+      if (rec && onChainTx && onChainTx.txHash) {
+        rec.className = 'hw-status show ok';
+        rec.innerHTML = 'On-chain Cooldown submitted for ' + ada.toLocaleString() + ' ADA! Tx: <a href="' + escapeHtml(onChainTx.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(onChainTx.txHash.slice(0, 20)) + '...</a>';
+      }
+      await loadPrinters();
+    } catch (err) {
+      toast(err.message, 'err');
+      if (rec) { rec.className = 'hw-status show err'; rec.textContent = err.message; }
+    } finally {
+      if (btnEl) { btnEl.disabled = false; btnEl.classList.remove('is-busy'); btnEl.textContent = orig; }
+    }
+  }
+
+  async function triggerWalletCancelCooldown(pkh) {
+    try {
+      await api('/api/operator/bond/cancel-cooldown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operator_pkh: pkh || '' }),
+      });
+      toast('Cooldown cancelled - wallet bond is Active again.', 'ok');
+      await loadPrinters();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  async function triggerWalletWithdraw(pkh, addr, ada, forceStaging, btnEl) {
+    var tail = addr ? ('...' + addr.slice(-10)) : (pkh.slice(0, 12) + '...');
+    var msg = forceStaging
+      ? ('Test instant withdraw on staging for wallet ' + tail + ' (' + ada.toLocaleString() + ' ADA)?')
+      : ('Sign on-chain Withdraw for ' + ada.toLocaleString() + ' ADA back to wallet ' + tail + '?');
+    if (!window.confirm(msg)) return;
+    var rec = document.getElementById('opWithdrawReceipt');
+    var orig = btnEl ? btnEl.textContent : '';
+    function setBusy(txt) {
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.classList.add('is-busy');
+        btnEl.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>' + escapeHtml(txt) + '</span>';
+      }
+      if (rec) { rec.className = 'hw-status show'; rec.textContent = txt; }
+    }
+    try {
+      var onChainTx = null;
+      if (!forceStaging && getDetectedCip30Wallets().length > 0 && window.AdosiaCardanoTx && typeof window.AdosiaCardanoTx.withdrawBondOnChain === 'function') {
+        setBusy('Building Withdraw tx...');
+        onChainTx = await window.AdosiaCardanoTx.withdrawBondOnChain({
+          walletKey: getSavedWalletKey(),
+          expectedPkh: pkh,
+          expectedAddress: addr,
+          onProgress: setBusy,
+        });
+      }
+      var res = await api('/api/operator/bond/withdraw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operator_pkh: pkh,
+          force_staging: !!forceStaging,
+          tx_hash: onChainTx ? onChainTx.txHash : '',
+        }),
+      });
+      toast('Withdrew ' + res.withdrawn_ada + ' ADA back to wallet ' + tail + '!', 'ok');
+      if (rec) {
+        rec.className = 'hw-status show ok';
+        if (onChainTx && onChainTx.txHash) {
+          rec.innerHTML = 'Withdrew ' + res.withdrawn_ada + ' ADA to ' + escapeHtml(tail) + '! Tx: <a href="' + escapeHtml(onChainTx.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(onChainTx.txHash.slice(0, 20)) + '...</a>';
+        } else {
+          rec.textContent = 'Withdrew ' + res.withdrawn_ada + ' ADA to ' + (res.cardano_address || tail) + '.';
+        }
+      }
+      await loadPrinters();
+    } catch (err) {
+      toast(err.message, 'err');
+      if (rec) { rec.className = 'hw-status show err'; rec.textContent = err.message; }
+    } finally {
+      if (btnEl) { btnEl.disabled = false; btnEl.classList.remove('is-busy'); btnEl.textContent = orig; }
+    }
+  }
+
+  var btnSyncMyBonds = document.getElementById('btnSyncMyBonds');
+  if (btnSyncMyBonds) {
+    btnSyncMyBonds.addEventListener('click', async function () {
+      var orig = btnSyncMyBonds.textContent;
+      btnSyncMyBonds.disabled = true;
+      btnSyncMyBonds.classList.add('is-busy');
+      btnSyncMyBonds.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>Syncing...</span>';
       try {
-        var res = await api('/api/operator/bond', {
+        var extra = {};
+        if (getDetectedCip30Wallets().length > 0 && window.AdosiaCardanoTx && typeof window.AdosiaCardanoTx.getConnectedWalletInfo === 'function') {
+          try {
+            var wInfo = await window.AdosiaCardanoTx.getConnectedWalletInfo(getSavedWalletKey());
+            extra.connected_pkh = wInfo.operatorPkh || '';
+            extra.connected_address = wInfo.walletAddress || '';
+          } catch (_) {}
+        }
+        var res = await api('/api/operator/bond/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ royalty_topup_ada: 25 }),
+          body: JSON.stringify(extra),
         });
-        toast('Added +25 ADA to Wallet B Royalty Gas (Total: ' + res.account.royalty_wallet_ada + ' ADA).', 'ok');
+        toast('Synced ' + (res.synced_wallets || 0) + ' wallet bond(s) from Cardano (Total: ' + ((res.account && res.account.total_locked_ada) || 0) + ' ADA).', 'ok');
         await loadPrinters();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btnSyncMyBonds.disabled = false;
+        btnSyncMyBonds.classList.remove('is-busy');
+        btnSyncMyBonds.textContent = orig;
+      }
     });
   }
 
   var btnAcctCd = document.getElementById('btnAcctCooldown');
   if (btnAcctCd) {
     btnAcctCd.addEventListener('click', async function () {
-      var totalBonded = Math.round(Number((state.operatorAccount && state.operatorAccount.bond_ada) || 0));
-      if (!window.confirm('Start 7-day cooldown to retire your shop and unlock 100% of your ' + totalBonded.toLocaleString() + ' ADA bond (initial + all top-ups)? All shop printers will pause immediately so in-flight orders clear.')) return;
+      var acctNow = state.operatorAccount || {};
+      var activeWbs = (acctNow.wallet_bonds || []).filter(function (w) { return w.bond_status === 'Active' && Number(w.bond_ada || 0) > 0; });
+      var totalBonded = Math.round(Number(acctNow.active_bond_ada || acctNow.bond_ada || 0));
+      var confirmMsg = activeWbs.length > 1
+        ? ('Retire your ENTIRE shop and start 7-day cooldown on ALL ' + activeWbs.length + ' active wallets (' + totalBonded.toLocaleString() + ' ADA total)? Each wallet will withdraw back to its own address after cooldown.')
+        : ('Start 7-day cooldown to retire your shop and unlock 100% of your ' + totalBonded.toLocaleString() + ' ADA bond (initial + all top-ups)? All shop printers will pause immediately so in-flight orders clear.');
+      if (!window.confirm(confirmMsg)) return;
       var rec = document.getElementById('opWithdrawReceipt');
       var origLabel = btnAcctCd.textContent;
       function setCdBusy(msg) {
@@ -3584,12 +3838,10 @@
         var onChainTx = null;
         var hasWallet = getDetectedCip30Wallets().length > 0;
         if (hasWallet && window.AdosiaCardanoTx && typeof window.AdosiaCardanoTx.requestCooldownOnChain === 'function') {
-          var savedKey = state.connectedWalletKey || '';
-          try { if (!savedKey) savedKey = localStorage.getItem('adosia_wallet_key') || ''; } catch (_) {}
           setCdBusy('Building Plutus V3 Cooldown tx...');
           try {
             onChainTx = await window.AdosiaCardanoTx.requestCooldownOnChain({
-              walletKey: savedKey,
+              walletKey: getSavedWalletKey(),
               onProgress: function (m) { setCdBusy(m); },
             });
           } catch (chainErr) {
@@ -3598,11 +3850,21 @@
             }
           }
         }
-        await api('/api/operator/bond/cooldown', { method: 'POST' });
-        toast('7-day cooldown started for your full ' + totalBonded.toLocaleString() + ' ADA bond.', 'ok');
+        await api('/api/operator/bond/cooldown', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            unlock_time_ms: onChainTx ? onChainTx.unlockTimeMs : undefined,
+            tx_hash: onChainTx ? onChainTx.txHash : '',
+          }),
+        });
+        toast('7-day cooldown started for your shop (' + totalBonded.toLocaleString() + ' ADA).', 'ok');
         if (rec && onChainTx && onChainTx.txHash) {
+          var extraNote = activeWbs.length > 1
+            ? ' (Note: switch wallets in Eternl and sign cooldown for each additional bonded wallet too.)'
+            : '';
           rec.className = 'hw-status show ok';
-          rec.innerHTML = 'On-chain 7-day Cooldown started for all ' + (onChainTx.totalBondAda || totalBonded).toLocaleString() + ' ADA! Tx: <a href="' + escapeHtml(onChainTx.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(onChainTx.txHash.slice(0, 20)) + '...</a>';
+          rec.innerHTML = 'On-chain 7-day Cooldown started! Tx: <a href="' + escapeHtml(onChainTx.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(onChainTx.txHash.slice(0, 20)) + '...</a>' + escapeHtml(extraNote);
         }
         await loadPrinters();
       } catch (err) {
@@ -3623,7 +3885,11 @@
   if (btnAcctCancelCd) {
     btnAcctCancelCd.addEventListener('click', async function () {
       try {
-        await api('/api/operator/bond/cancel-cooldown', { method: 'POST' });
+        await api('/api/operator/bond/cancel-cooldown', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
         toast('Cooldown cancelled! Your shop and printers are active again.', 'ok');
         await loadPrinters();
       } catch (err) { toast(err.message, 'err'); }
@@ -3672,6 +3938,7 @@
     try {
       var bp = await api('/api/cardano/blueprint');
       if (!bp || !bp.ready) return;
+      window._adosiaCardanoNetwork = bp.network_lower || 'preprod';
       box.dataset.loaded = '1';
       box.className = 'hw-status show';
       box.innerHTML =
@@ -3784,7 +4051,7 @@
           cardano_address: txRes.walletAddress,
           operator_pkh: txRes.operatorPkh,
           bond_ada: txRes.bondAda,
-          royalty_wallet_ada: parseFloat((document.getElementById('opRoyaltyGasAda') && document.getElementById('opRoyaltyGasAda').value) || '0'),
+          cip68_asset_id: txRes.refUnit || '',
           bond_tx_hash: txRes.txHash,
         }),
       });

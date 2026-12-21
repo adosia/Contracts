@@ -318,11 +318,25 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onPr
   };
 }
 
-async function requestCooldownOnChain({ walletKey, onProgress }) {
+async function getConnectedWalletInfo(preferredWalletKey) {
+  const ctx = await initConnectedLucid(preferredWalletKey);
+  return {
+    walletKey: ctx.walletKey,
+    walletAddress: ctx.walletAddr,
+    operatorPkh: ctx.details.paymentCredential.hash,
+    network: ctx.bp.network,
+  };
+}
+
+async function requestCooldownOnChain({ walletKey, expectedPkh, expectedAddress, onProgress }) {
   const report = typeof onProgress === 'function' ? onProgress : () => {};
   const ctx = await initConnectedLucid(walletKey, report);
   const { bp, lucid, Constr, Data, validator, details, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
+  if (expectedPkh && String(expectedPkh).toLowerCase() !== String(pkh).toLowerCase()) {
+    const tail = expectedAddress ? ('...' + String(expectedAddress).slice(-10)) : (String(expectedPkh).slice(0, 12) + '...');
+    throw new Error('Wrong wallet active in ' + ctx.walletKey.toUpperCase() + '. Switch to wallet ' + tail + ' to start cooldown for this bond.');
+  }
 
   report('Locating your on-chain bond UTxO...');
   const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
@@ -373,11 +387,15 @@ async function requestCooldownOnChain({ walletKey, onProgress }) {
   };
 }
 
-async function withdrawBondOnChain({ walletKey, onProgress }) {
+async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, onProgress }) {
   const report = typeof onProgress === 'function' ? onProgress : () => {};
   const ctx = await initConnectedLucid(walletKey, report);
   const { bp, lucid, Constr, Data, validator, details, walletAddr, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
+  if (expectedPkh && String(expectedPkh).toLowerCase() !== String(pkh).toLowerCase()) {
+    const tail = expectedAddress ? ('...' + String(expectedAddress).slice(-10)) : (String(expectedPkh).slice(0, 12) + '...');
+    throw new Error('Wrong wallet active in ' + ctx.walletKey.toUpperCase() + '. Switch to wallet ' + tail + ' to withdraw this bond.');
+  }
 
   report('Locating your on-chain bond UTxO...');
   const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
@@ -458,6 +476,7 @@ async function depositBountyPoolOnChain({ walletKey, amountAda }) {
 window.AdosiaCardanoTx = {
   fetchCardanoBlueprint,
   preloadCryptoLibs,
+  getConnectedWalletInfo,
   lockBondOnChain,
   requestCooldownOnChain,
   withdrawBondOnChain,

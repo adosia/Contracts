@@ -6278,6 +6278,80 @@ details.co-adv-drawer {
   gap: 8px;
 }
 
+/* Multi-Wallet Bond Ledger */
+.wallet-bonds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wallet-bonds-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+  padding: 0 2px;
+}
+.wallet-bond-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.wallet-bond-row.is-cooldown {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.06);
+}
+.wallet-bond-row.is-retired {
+  opacity: 0.62;
+}
+.wallet-bond-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 200px;
+}
+.wallet-bond-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wallet-bond-amt {
+  font-size: 0.94rem;
+  font-weight: 760;
+  color: #f8fafc;
+}
+.wallet-bond-addr {
+  font-size: 0.76rem;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wallet-bond-addr a {
+  color: #7dd3fc;
+  text-decoration: none;
+}
+.wallet-bond-addr a:hover {
+  text-decoration: underline;
+}
+.wallet-bond-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 
 
 

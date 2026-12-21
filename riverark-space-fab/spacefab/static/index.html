@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261219g" />
+  <link rel="stylesheet" href="/styles.css?v=20261221c" />
 </head>
 <body>
   <header class="topbar">
@@ -1236,13 +1236,15 @@
             <h2>Account ADA Bond</h2>
             <p>One refundable bond (min 200 ADA) covers all your printers.</p>
           </div>
-          <div style="display:flex;align-items:center;gap:8px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span id="shopBondActiveBadge" class="badge green" style="display:none"></span>
+            <button id="btnSyncMyBonds" class="btn btn-secondary btn-sm" type="button" title="Refresh live bond balances from Cardano">Sync On-Chain</button>
             <button id="btnConnectWallet" class="btn btn-secondary btn-sm" type="button">Wallet</button>
           </div>
         </div>
 
-        <div id="opBondStatusBox" class="op-bond-box" style="display:none;margin-bottom:14px"></div>
+        <div id="opBondStatusBox" class="op-bond-box" style="display:none;margin-bottom:12px"></div>
+        <div id="opWalletBondsList" class="wallet-bonds-list" style="display:none;margin-bottom:14px"></div>
 
         <form id="opBondForm">
           <div class="bond-action-row">
@@ -1271,30 +1273,26 @@
           </div>
 
           <details class="shop-inline-details" style="margin-top:12px">
-            <summary>Advanced (contract, royalty gas, CLI)</summary>
+            <summary>Advanced (contract info &amp; CLI)</summary>
             <div class="shop-inline-details-body">
               <div id="opContractInfo" class="hw-status" style="margin-bottom:10px"></div>
+              <p style="font-size:0.78rem;color:var(--text-3);margin:0 0 10px;line-height:1.5">
+                Use <strong>Lock / Top Up with Wallet</strong> above to bond on-chain via Eternl, Lace, Vespr, or Nami.
+                Third-party designer royalty gas (Wallet B) is managed via CLI; RiverArk Official designs are 0% royalty.
+              </p>
               <div class="field-grid">
                 <div>
-                  <label class="f-lbl">Cardano Address</label>
-                  <input id="opBondAddr" name="cardano_address" type="text" placeholder="Auto-filled by wallet" />
+                  <label class="f-lbl">CLI Cardano Address</label>
+                  <input id="opBondAddr" name="cardano_address" type="text" placeholder="addr_test1... / addr1..." />
                 </div>
                 <div>
-                  <label class="f-lbl">Royalty Gas ADA (Wallet B)</label>
-                  <input id="opRoyaltyGasAda" name="royalty_wallet_ada" type="number" min="0" step="1" value="25" />
-                </div>
-                <div class="field-full">
-                  <label class="f-lbl">CLI Bond Tx Hash (only if locked outside browser)</label>
-                  <input id="opBondTx" name="bond_tx_hash" type="text" placeholder="Optional 64-hex tx hash" />
+                  <label class="f-lbl">CLI Bond Tx Hash (optional)</label>
+                  <input id="opBondTx" name="bond_tx_hash" type="text" placeholder="64-hex tx hash" />
                 </div>
               </div>
               <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between">
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button id="btnAcctTopup200" class="btn btn-secondary btn-sm" type="button">+200 ADA Bond</button>
-                  <button id="btnAcctTopupGas" class="btn btn-secondary btn-sm" type="button">+25 ADA Gas</button>
-                  <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA</a>
-                </div>
-                <button type="submit" class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px">Save Manual / CLI Bond</button>
+                <a id="btnAcctMoonpay" class="btn btn-secondary btn-sm" href="https://buy.moonpay.com/?currencyCode=ada" target="_blank" rel="noopener">Buy ADA</a>
+                <button type="submit" class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px">Save CLI Bond Record</button>
               </div>
             </div>
           </details>
@@ -1851,7 +1849,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221b"></script>
-  <script src="/app.js?v=20261221b"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221c"></script>
+  <script src="/app.js?v=20261221c"></script>
 </body>
 </html>

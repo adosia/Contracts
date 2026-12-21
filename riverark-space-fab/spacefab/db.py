@@ -370,6 +370,20 @@ CREATE TABLE IF NOT EXISTS operator_accounts (
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS operator_wallet_bonds (
+    user_id TEXT NOT NULL,
+    operator_pkh TEXT NOT NULL,
+    cardano_address TEXT NOT NULL DEFAULT '',
+    bond_lovelace INTEGER NOT NULL DEFAULT 0,
+    bond_status TEXT NOT NULL DEFAULT 'Active',
+    cooldown_unlock_at INTEGER,
+    bond_tx_hash TEXT NOT NULL DEFAULT '',
+    cip68_asset_id TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, operator_pkh)
+);
+CREATE INDEX IF NOT EXISTS idx_operator_wallet_bonds_user ON operator_wallet_bonds(user_id);
+
 CREATE TABLE IF NOT EXISTS bounty_pool_ledger (
     entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
     entry_type TEXT NOT NULL,
@@ -2550,6 +2564,124 @@ class SpaceFabDB:
     # Operator Account (Single Account-Level ADA Bond + Shop Payouts)
     # ------------------------------------------------------------------
 
+    def _ensure_wallet_bonds_backfilled(self, conn: sqlite3.Connection, uid: str) -> None:
+        """Backfill legacy single-wallet operator_accounts bond into operator_wallet_bonds once."""
+        cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM operator_wallet_bonds WHERE user_id = ?", (uid,)
+        ).fetchone()["c"]
+        if cnt > 0:
+            return
+        acct = conn.execute(
+            "SELECT * FROM operator_accounts WHERE user_id = ?", (uid,)
+        ).fetchone()
+        if not acct:
+            return
+        bond_ll = int(acct["bond_lovelace"] or 0)
+        raw_st = str(acct["bond_status"] or "Unbonded")
+        if bond_ll <= 0 and raw_st not in ("Cooldown", "Retired"):
+            return
+        c_addr = str(acct["cardano_address"] or "").strip()
+        pkh = str(acct["operator_pkh"] or "").strip().lower() or (c_addr[:56] if c_addr else "primary")
+        st = raw_st if raw_st in ("Active", "Cooldown", "Retired") else ("Active" if bond_ll > 0 else "Retired")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO operator_wallet_bonds (
+                user_id, operator_pkh, cardano_address, bond_lovelace,
+                bond_status, cooldown_unlock_at, bond_tx_hash, cip68_asset_id, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                pkh,
+                c_addr,
+                bond_ll,
+                st,
+                acct["cooldown_unlock_at"],
+                str(acct["bond_tx_hash"] or ""),
+                str(acct["cip68_asset_id"] or ""),
+                int(acct["updated_at"] or time.time()),
+            ),
+        )
+
+    def _recompute_account_bond_totals(self, conn: sqlite3.Connection, uid: str) -> None:
+        """Aggregate all wallet_bonds for a user into operator_accounts and sync printers."""
+        rows = conn.execute(
+            "SELECT * FROM operator_wallet_bonds WHERE user_id = ? ORDER BY updated_at DESC",
+            (uid,),
+        ).fetchall()
+        active_ll = sum(int(r["bond_lovelace"] or 0) for r in rows if r["bond_status"] == "Active" and int(r["bond_lovelace"] or 0) > 0)
+        cooldown_rows = [r for r in rows if r["bond_status"] == "Cooldown" and int(r["bond_lovelace"] or 0) > 0]
+        cooldown_ll = sum(int(r["bond_lovelace"] or 0) for r in cooldown_rows)
+        any_retired = any(r["bond_status"] == "Retired" for r in rows)
+        primary_row = next((r for r in rows if r["bond_status"] == "Active" and int(r["bond_lovelace"] or 0) > 0), None)
+        if not primary_row and cooldown_rows:
+            primary_row = cooldown_rows[0]
+        if not primary_row and rows:
+            primary_row = rows[0]
+
+        if active_ll > 0:
+            agg_ll = active_ll
+            agg_status = "Active" if (active_ll / LOVELACE_PER_ADA) >= MIN_BOND_ADA else "Unbonded"
+            agg_unlock = None
+        elif cooldown_ll > 0:
+            agg_ll = cooldown_ll
+            agg_status = "Cooldown"
+            unlocks = [int(r["cooldown_unlock_at"]) for r in cooldown_rows if r["cooldown_unlock_at"]]
+            agg_unlock = min(unlocks) if unlocks else None
+        else:
+            agg_ll = 0
+            agg_status = "Retired" if any_retired else "Unbonded"
+            agg_unlock = None
+
+        now = int(time.time())
+        p_addr = str(primary_row["cardano_address"] or "") if primary_row else ""
+        p_pkh = str(primary_row["operator_pkh"] or "") if primary_row else ""
+        p_tx = str(primary_row["bond_tx_hash"] or "") if primary_row else ""
+        conn.execute(
+            """
+            UPDATE operator_accounts
+            SET bond_lovelace = ?,
+                bond_status = ?,
+                cooldown_unlock_at = ?,
+                cardano_address = CASE WHEN ? != '' THEN ? ELSE cardano_address END,
+                operator_pkh = CASE WHEN ? != '' THEN ? ELSE operator_pkh END,
+                bond_tx_hash = CASE WHEN ? != '' THEN ? ELSE bond_tx_hash END,
+                updated_at = ?
+            WHERE user_id = ?
+            """,
+            (agg_ll, agg_status, agg_unlock, p_addr, p_addr, p_pkh, p_pkh, p_tx, p_tx, now, uid),
+        )
+        self._sync_account_to_printers(conn, uid)
+
+    def _serialize_wallet_bonds(self, rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
+        now_ts = int(time.time())
+        order_rank = {"Active": 0, "Cooldown": 1, "Retired": 2, "Unbonded": 3}
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            ll = int(r["bond_lovelace"] or 0)
+            ada = round(ll / LOVELACE_PER_ADA, 2)
+            st = str(r["bond_status"] or "Active")
+            unlock_at = r["cooldown_unlock_at"]
+            cd_rem = max(0, int(unlock_at) - now_ts) if (st == "Cooldown" and unlock_at) else 0
+            cd_ready = bool(st == "Cooldown" and ll > 0 and cd_rem == 0)
+            out.append(
+                {
+                    "operator_pkh": str(r["operator_pkh"] or ""),
+                    "cardano_address": str(r["cardano_address"] or ""),
+                    "bond_lovelace": ll,
+                    "bond_ada": ada,
+                    "bond_status": st,
+                    "cooldown_unlock_at": unlock_at,
+                    "cooldown_remaining_seconds": cd_rem,
+                    "cooldown_ready": cd_ready,
+                    "bond_tx_hash": str(r["bond_tx_hash"] or ""),
+                    "cip68_asset_id": str(r["cip68_asset_id"] or ""),
+                    "updated_at": int(r["updated_at"] or 0),
+                }
+            )
+        out.sort(key=lambda x: (order_rank.get(x["bond_status"], 9), -x["bond_lovelace"], -x["updated_at"]))
+        return out
+
     def _sync_account_to_printers(self, conn: sqlite3.Connection, user_id: str) -> None:
         """Propagate account-level bond, payouts, and shop settings to all printers owned by user_id."""
         r = conn.execute("SELECT * FROM operator_accounts WHERE user_id = ?", (user_id,)).fetchone()
@@ -2638,6 +2770,10 @@ class SpaceFabDB:
                 total_missed += int(pr["jobs_missed"] or 0)
                 printers.append(self._enrich_printer(pr, usd, hrs, roy_ada))
 
+            self._ensure_wallet_bonds_backfilled(conn, uid)
+            wb_rows = conn.execute(
+                "SELECT * FROM operator_wallet_bonds WHERE user_id = ?", (uid,)
+            ).fetchall()
             if r:
                 acct = dict(r)
             else:
@@ -2668,9 +2804,19 @@ class SpaceFabDB:
                     "updated_at": 0,
                 }
 
-        bond_ll = int(acct.get("bond_lovelace") or 0)
+        wallet_bonds = self._serialize_wallet_bonds(wb_rows)
+        active_bond_ll = sum(w["bond_lovelace"] for w in wallet_bonds if w["bond_status"] == "Active" and w["bond_lovelace"] > 0)
+        cooldown_bond_ll = sum(w["bond_lovelace"] for w in wallet_bonds if w["bond_status"] == "Cooldown" and w["bond_lovelace"] > 0)
+        total_locked_ll = active_bond_ll + cooldown_bond_ll
+        bond_ll = active_bond_ll if active_bond_ll > 0 else (cooldown_bond_ll if cooldown_bond_ll > 0 else int(acct.get("bond_lovelace") or 0))
         bond_ada = round(bond_ll / LOVELACE_PER_ADA, 2)
-        if bond_ada >= MIN_BOND_ADA:
+        active_bond_ada = round(active_bond_ll / LOVELACE_PER_ADA, 2)
+        cooldown_bond_ada = round(cooldown_bond_ll / LOVELACE_PER_ADA, 2)
+        total_locked_ada = round(total_locked_ll / LOVELACE_PER_ADA, 2)
+        if active_bond_ada >= MIN_BOND_ADA:
+            cap_info = compute_order_cap_usd(active_bond_ll, total_completed, total_missed, self.ada_usd)
+            order_cap_usd = round(float(cap_info.get("max_active_usd") or 0.0), 2)
+        elif not wallet_bonds and bond_ada >= MIN_BOND_ADA and str(acct.get("bond_status") or "") not in ("Cooldown", "Retired"):
             cap_info = compute_order_cap_usd(bond_ll, total_completed, total_missed, self.ada_usd)
             order_cap_usd = round(float(cap_info.get("max_active_usd") or 0.0), 2)
         else:
@@ -2709,6 +2855,11 @@ class SpaceFabDB:
             "operator_pkh": str(acct.get("operator_pkh") or u.get("operator_pkh") or ""),
             "bond_lovelace": bond_ll,
             "bond_ada": bond_ada,
+            "active_bond_ada": active_bond_ada,
+            "cooldown_bond_ada": cooldown_bond_ada,
+            "total_locked_ada": total_locked_ada,
+            "bonded_wallets_count": sum(1 for w in wallet_bonds if w["bond_lovelace"] > 0),
+            "wallet_bonds": wallet_bonds,
             "min_bond_ada": int(MIN_BOND_ADA),
             "bond_status": display_status,
             "bond_tx_hash": str(acct.get("bond_tx_hash") or ""),
@@ -2851,15 +3002,16 @@ class SpaceFabDB:
         return self.get_operator_account(uid)
 
     def upsert_operator_bond(self, user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Lock or top up the single account-level ADA bond & optional Wallet B royalty gas."""
+        """Lock or top up an operator wallet's ADA bond (multi-wallet safe) & optional Wallet B royalty gas."""
         uid = str(user_id or "").strip()
         if not uid:
             raise ValueError("Operator user_id is required.")
         now = int(time.time())
         cardano_address = str(data.get("cardano_address") or "").strip()
-        operator_pkh = str(data.get("operator_pkh") or "").strip()
+        operator_pkh = str(data.get("operator_pkh") or "").strip().lower()
         royalty_wallet_address = str(data.get("royalty_wallet_address") or "").strip()
         bond_tx_hash = str(data.get("bond_tx_hash") or "").strip()
+        cip68_asset_id = str(data.get("cip68_asset_id") or "").strip()
         topup_ada = float(data.get("topup_ada") or 0.0)
         set_bond_ada = data.get("bond_ada")
         royalty_topup_ada = float(data.get("royalty_topup_ada") or 0.0)
@@ -2869,6 +3021,7 @@ class SpaceFabDB:
             raise ValueError("Top-up amounts cannot be negative.")
 
         with self._lock, self._connect() as conn:
+            self._ensure_wallet_bonds_backfilled(conn, uid)
             existing = conn.execute(
                 "SELECT * FROM operator_accounts WHERE user_id = ?", (uid,)
             ).fetchone()
@@ -2876,57 +3029,17 @@ class SpaceFabDB:
                 "SELECT display_name, cardano_address, operator_pkh FROM users WHERE user_id = ?",
                 (uid,),
             ).fetchone()
-            cur_bond_ll = int(existing["bond_lovelace"]) if existing else 0
             cur_royalty = float(existing["royalty_wallet_ada"]) if existing else 0.0
             cur_addr = str(existing["cardano_address"] or "") if existing else (str(u_row["cardano_address"] or "") if u_row else "")
-            cur_pkh = str(existing["operator_pkh"] or "") if existing else (str(u_row["operator_pkh"] or "") if u_row else "")
+            cur_pkh = str(existing["operator_pkh"] or "").strip().lower() if existing else (str(u_row["operator_pkh"] or "").strip().lower() if u_row else "")
             cur_r_addr = str(existing["royalty_wallet_address"] or "") if existing else ""
-            cur_tx = str(existing["bond_tx_hash"] or "") if existing else ""
 
             new_addr = cardano_address or cur_addr
-            new_pkh = operator_pkh or cur_pkh
+            wallet_pkh = operator_pkh or cur_pkh or (new_addr[:56] if new_addr else "primary")
             new_r_addr = royalty_wallet_address or cur_r_addr or new_addr
-            new_tx = bond_tx_hash or cur_tx
 
-            if set_bond_ada is not None and str(set_bond_ada).strip() != "":
-                target_ada = float(set_bond_ada)
-                if target_ada < MIN_BOND_ADA:
-                    raise ValueError(f"Account ADA bond must be at least {int(MIN_BOND_ADA)} ADA.")
-                new_bond_ll = int(round(target_ada * LOVELACE_PER_ADA))
-            elif topup_ada > 0:
-                new_bond_ll = cur_bond_ll + int(round(topup_ada * LOVELACE_PER_ADA))
-            else:
-                new_bond_ll = cur_bond_ll
-
-            if set_royalty_ada is not None and str(set_royalty_ada).strip() != "":
-                new_royalty = max(0.0, float(set_royalty_ada))
-            else:
-                new_royalty = max(0.0, cur_royalty + royalty_topup_ada)
-
-            new_status = "Active" if (new_bond_ll / LOVELACE_PER_ADA) >= MIN_BOND_ADA else "Unbonded"
-
-            if existing:
-                conn.execute(
-                    """
-                    UPDATE operator_accounts
-                    SET cardano_address = ?, operator_pkh = ?, bond_lovelace = ?,
-                        bond_status = ?, bond_tx_hash = ?, cooldown_unlock_at = NULL,
-                        royalty_wallet_address = ?, royalty_wallet_ada = ?, updated_at = ?
-                    WHERE user_id = ?
-                    """,
-                    (
-                        new_addr,
-                        new_pkh,
-                        new_bond_ll,
-                        new_status,
-                        new_tx,
-                        new_r_addr,
-                        round(new_royalty, 2),
-                        now,
-                        uid,
-                    ),
-                )
-            else:
+            # Ensure operator_accounts row exists before updating wallet_bonds
+            if not existing:
                 shop_nm = str(u_row["display_name"] or "").strip() if u_row else ""
                 conn.execute(
                     """
@@ -2934,110 +3047,322 @@ class SpaceFabDB:
                         user_id, shop_name, cardano_address, operator_pkh,
                         bond_lovelace, bond_status, bond_tx_hash,
                         royalty_wallet_address, royalty_wallet_ada, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, 0, 'Unbonded', '', ?, 0.0, ?)
+                    """,
+                    (uid, shop_nm, new_addr, wallet_pkh, new_r_addr, now),
+                )
+
+            existing_wb = conn.execute(
+                "SELECT * FROM operator_wallet_bonds WHERE user_id = ? AND operator_pkh = ?",
+                (uid, wallet_pkh),
+            ).fetchone()
+            cur_w_ll = int(existing_wb["bond_lovelace"]) if existing_wb else 0
+            cur_w_tx = str(existing_wb["bond_tx_hash"] or "") if existing_wb else ""
+            cur_w_cip = str(existing_wb["cip68_asset_id"] or "") if existing_wb else ""
+            cur_w_addr = str(existing_wb["cardano_address"] or "") if existing_wb else ""
+
+            if set_bond_ada is not None and str(set_bond_ada).strip() != "":
+                target_ada = float(set_bond_ada)
+                if target_ada < MIN_BOND_ADA:
+                    raise ValueError(f"Wallet ADA bond must be at least {int(MIN_BOND_ADA)} ADA.")
+                new_w_ll = int(round(target_ada * LOVELACE_PER_ADA))
+            elif topup_ada > 0:
+                new_w_ll = cur_w_ll + int(round(topup_ada * LOVELACE_PER_ADA))
+            else:
+                new_w_ll = cur_w_ll
+
+            if new_w_ll > 0 or existing_wb:
+                w_status = "Active" if (new_w_ll / LOVELACE_PER_ADA) >= MIN_BOND_ADA else (
+                    str(existing_wb["bond_status"]) if existing_wb else "Unbonded"
+                )
+                conn.execute(
+                    """
+                    INSERT INTO operator_wallet_bonds (
+                        user_id, operator_pkh, cardano_address, bond_lovelace,
+                        bond_status, cooldown_unlock_at, bond_tx_hash, cip68_asset_id, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                    ON CONFLICT(user_id, operator_pkh) DO UPDATE SET
+                        cardano_address = CASE WHEN excluded.cardano_address != '' THEN excluded.cardano_address ELSE operator_wallet_bonds.cardano_address END,
+                        bond_lovelace = excluded.bond_lovelace,
+                        bond_status = excluded.bond_status,
+                        cooldown_unlock_at = NULL,
+                        bond_tx_hash = CASE WHEN excluded.bond_tx_hash != '' THEN excluded.bond_tx_hash ELSE operator_wallet_bonds.bond_tx_hash END,
+                        cip68_asset_id = CASE WHEN excluded.cip68_asset_id != '' THEN excluded.cip68_asset_id ELSE operator_wallet_bonds.cip68_asset_id END,
+                        updated_at = excluded.updated_at
                     """,
                     (
                         uid,
-                        shop_nm,
-                        new_addr,
-                        new_pkh,
-                        new_bond_ll,
-                        new_status,
-                        new_tx,
-                        new_r_addr,
-                        round(new_royalty, 2),
+                        wallet_pkh,
+                        cardano_address or cur_w_addr or new_addr,
+                        new_w_ll,
+                        w_status,
+                        bond_tx_hash or cur_w_tx,
+                        cip68_asset_id or cur_w_cip,
                         now,
                     ),
                 )
-            if new_addr or new_pkh:
-                conn.execute(
-                    "UPDATE users SET cardano_address = CASE WHEN ? != '' THEN ? ELSE cardano_address END, operator_pkh = CASE WHEN ? != '' THEN ? ELSE operator_pkh END WHERE user_id = ?",
-                    (new_addr, new_addr, new_pkh, new_pkh, uid),
-                )
-            self._sync_account_to_printers(conn, uid)
-        return self.get_operator_account(uid)
 
-    def request_operator_cooldown(self, user_id: str) -> Dict[str, Any]:
-        """Begin 7-day cooldown on the operator's single account bond and pause all owned printers."""
-        uid = str(user_id or "").strip()
-        acct = self.get_operator_account(uid)
-        if acct.get("bond_lovelace", 0) <= 0:
-            raise ValueError("No bonded ADA to withdraw.")
-        unlock_at = int(time.time()) + COOLDOWN_SECONDS
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "UPDATE operator_accounts SET bond_status = 'Cooldown', cooldown_unlock_at = ?, updated_at = ? WHERE user_id = ?",
-                (unlock_at, int(time.time()), uid),
-            )
-            self._sync_account_to_printers(conn, uid)
-        return self.get_operator_account(uid)
+            if set_royalty_ada is not None and str(set_royalty_ada).strip() != "":
+                new_royalty = max(0.0, float(set_royalty_ada))
+            else:
+                new_royalty = max(0.0, cur_royalty + royalty_topup_ada)
 
-    def cancel_operator_cooldown(self, user_id: str) -> Dict[str, Any]:
-        """Cancel cooldown before withdrawal and reactivate all owned printers."""
-        uid = str(user_id or "").strip()
-        acct = self.get_operator_account(uid)
-        if acct.get("bond_ada", 0) < MIN_BOND_ADA:
-            raise ValueError(f"At least {int(MIN_BOND_ADA)} ADA is required to reactivate your shop.")
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "UPDATE operator_accounts SET bond_status = 'Active', cooldown_unlock_at = NULL, updated_at = ? WHERE user_id = ?",
-                (int(time.time()), uid),
-            )
-            self._sync_account_to_printers(conn, uid)
-        return self.get_operator_account(uid)
-
-    def withdraw_operator_bond(self, user_id: str, force_staging: bool = False) -> Dict[str, Any]:
-        """Retire shop and return 100% of bonded ADA after 7-day cooldown clears."""
-        uid = str(user_id or "").strip()
-        acct = self.get_operator_account(uid)
-        if acct.get("active_exposure_usd", 0.0) > 0:
-            raise ValueError(
-                f"Cannot withdraw bond while ${acct['active_exposure_usd']:.2f} of paid orders are still unshipped. Ship or release active orders first."
-            )
-        if acct.get("bond_status") != "Cooldown":
-            raise ValueError("Start the 7-day cooldown first before withdrawing your bond.")
-        bond_ll = int(acct.get("bond_lovelace") or 0)
-        if bond_ll <= 0:
-            raise ValueError("Bond balance is already 0 ADA.")
-        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
-        allow_fast = bool(force_staging) and cur_env in ("development", "staging")
-        rem = int(acct.get("cooldown_remaining_seconds") or 0)
-        if rem > 0 and not allow_fast:
-            hrs = max(1, (rem + 3599) // 3600)
-            raise ValueError(f"Cooldown has ~{hrs} hours remaining before withdrawal unlocks.")
-
-        withdrawn_ada = round(bond_ll / LOVELACE_PER_ADA, 2)
-        now = int(time.time())
-        with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 UPDATE operator_accounts
-                SET bond_lovelace = 0,
-                    bond_status = 'Retired',
-                    cooldown_unlock_at = NULL,
-                    updated_at = ?
+                SET royalty_wallet_address = ?, royalty_wallet_ada = ?, updated_at = ?
                 WHERE user_id = ?
                 """,
-                (now, uid),
+                (new_r_addr, round(new_royalty, 2), now, uid),
             )
-            conn.execute(
-                """
-                UPDATE printers
-                SET bond_lovelace = 0,
-                    status = 'Inactive',
-                    cooldown_unlock_at = NULL
-                WHERE owner_user_id = ?
-                """,
-                (uid,),
+            if new_addr or wallet_pkh:
+                conn.execute(
+                    "UPDATE users SET cardano_address = CASE WHEN ? != '' THEN ? ELSE cardano_address END, operator_pkh = CASE WHEN ? != '' THEN ? ELSE operator_pkh END WHERE user_id = ?",
+                    (new_addr, new_addr, wallet_pkh, wallet_pkh, uid),
+                )
+            self._recompute_account_bond_totals(conn, uid)
+        return self.get_operator_account(uid)
+
+    def request_operator_cooldown(
+        self,
+        user_id: str,
+        operator_pkh: str = "",
+        unlock_at: Optional[int] = None,
+        tx_hash: str = "",
+    ) -> Dict[str, Any]:
+        """Begin 7-day cooldown on a specific wallet bond OR all active wallet bonds (Retire Shop)."""
+        uid = str(user_id or "").strip()
+        pkh = str(operator_pkh or "").strip().lower()
+        now = int(time.time())
+        target_unlock = int(unlock_at) if unlock_at else (now + COOLDOWN_SECONDS)
+        with self._lock, self._connect() as conn:
+            self._ensure_wallet_bonds_backfilled(conn, uid)
+            if pkh:
+                row = conn.execute(
+                    "SELECT * FROM operator_wallet_bonds WHERE user_id = ? AND operator_pkh = ?",
+                    (uid, pkh),
+                ).fetchone()
+                if not row or int(row["bond_lovelace"] or 0) <= 0:
+                    raise ValueError("No bonded ADA found for that wallet.")
+                conn.execute(
+                    """
+                    UPDATE operator_wallet_bonds
+                    SET bond_status = 'Cooldown',
+                        cooldown_unlock_at = ?,
+                        bond_tx_hash = CASE WHEN ? != '' THEN ? ELSE bond_tx_hash END,
+                        updated_at = ?
+                    WHERE user_id = ? AND operator_pkh = ?
+                    """,
+                    (target_unlock, tx_hash, tx_hash, now, uid, pkh),
+                )
+            else:
+                rows = conn.execute(
+                    "SELECT COUNT(*) AS c FROM operator_wallet_bonds WHERE user_id = ? AND bond_lovelace > 0 AND bond_status = 'Active'",
+                    (uid,),
+                ).fetchone()
+                if not rows or rows["c"] == 0:
+                    raise ValueError("No active bonded ADA to retire.")
+                conn.execute(
+                    """
+                    UPDATE operator_wallet_bonds
+                    SET bond_status = 'Cooldown',
+                        cooldown_unlock_at = ?,
+                        bond_tx_hash = CASE WHEN ? != '' THEN ? ELSE bond_tx_hash END,
+                        updated_at = ?
+                    WHERE user_id = ? AND bond_lovelace > 0 AND bond_status = 'Active'
+                    """,
+                    (target_unlock, tx_hash, tx_hash, now, uid),
+                )
+            self._recompute_account_bond_totals(conn, uid)
+        return self.get_operator_account(uid)
+
+    def cancel_operator_cooldown(self, user_id: str, operator_pkh: str = "") -> Dict[str, Any]:
+        """Cancel cooldown on a specific wallet bond OR all cooldown wallet bonds."""
+        uid = str(user_id or "").strip()
+        pkh = str(operator_pkh or "").strip().lower()
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            self._ensure_wallet_bonds_backfilled(conn, uid)
+            if pkh:
+                row = conn.execute(
+                    "SELECT * FROM operator_wallet_bonds WHERE user_id = ? AND operator_pkh = ?",
+                    (uid, pkh),
+                ).fetchone()
+                if not row or (int(row["bond_lovelace"] or 0) / LOVELACE_PER_ADA) < MIN_BOND_ADA:
+                    raise ValueError(f"At least {int(MIN_BOND_ADA)} ADA is required to reactivate this wallet bond.")
+                conn.execute(
+                    "UPDATE operator_wallet_bonds SET bond_status = 'Active', cooldown_unlock_at = NULL, updated_at = ? WHERE user_id = ? AND operator_pkh = ?",
+                    (now, uid, pkh),
+                )
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM operator_wallet_bonds WHERE user_id = ? AND bond_status = 'Cooldown'",
+                    (uid,),
+                ).fetchall()
+                if not rows:
+                    raise ValueError("No wallet bonds are currently in cooldown.")
+                for r in rows:
+                    if (int(r["bond_lovelace"] or 0) / LOVELACE_PER_ADA) >= MIN_BOND_ADA:
+                        conn.execute(
+                            "UPDATE operator_wallet_bonds SET bond_status = 'Active', cooldown_unlock_at = NULL, updated_at = ? WHERE user_id = ? AND operator_pkh = ?",
+                            (now, uid, r["operator_pkh"]),
+                        )
+            self._recompute_account_bond_totals(conn, uid)
+        return self.get_operator_account(uid)
+
+    def withdraw_operator_bond(
+        self,
+        user_id: str,
+        force_staging: bool = False,
+        operator_pkh: str = "",
+        tx_hash: str = "",
+    ) -> Dict[str, Any]:
+        """Withdraw 100% of a specific wallet's bond OR all eligible cooldown wallet bonds."""
+        uid = str(user_id or "").strip()
+        pkh = str(operator_pkh or "").strip().lower()
+        acct = self.get_operator_account(uid)
+        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+        allow_fast = bool(force_staging) and cur_env in ("development", "staging")
+        now = int(time.time())
+
+        wallet_bonds = acct.get("wallet_bonds") or []
+        targets = (
+            [w for w in wallet_bonds if w["operator_pkh"].lower() == pkh]
+            if pkh
+            else [w for w in wallet_bonds if w["bond_status"] == "Cooldown" and w["bond_lovelace"] > 0]
+        )
+        if not targets:
+            raise ValueError("No wallet bond in Cooldown found to withdraw. Start the 7-day cooldown first.")
+
+        for w in targets:
+            if w["bond_status"] != "Cooldown":
+                raise ValueError("Start the 7-day cooldown on this wallet first before withdrawing.")
+            if int(w["bond_lovelace"] or 0) <= 0:
+                raise ValueError("This wallet bond balance is already 0 ADA.")
+            rem = int(w.get("cooldown_remaining_seconds") or 0)
+            if rem > 0 and not allow_fast:
+                hrs = max(1, (rem + 3599) // 3600)
+                raise ValueError(f"Cooldown has ~{hrs} hours remaining before withdrawal unlocks.")
+
+        # Only block withdrawal if remaining active bonds cannot cover active unshipped exposure
+        active_exp = float(acct.get("active_exposure_usd") or 0.0)
+        if active_exp > 0 and float(acct.get("active_bond_ada") or 0.0) < MIN_BOND_ADA:
+            raise ValueError(
+                f"Cannot withdraw bond while ${active_exp:.2f} of paid orders are still unshipped. Ship or release active orders first."
             )
+
+        withdrawn_ll = sum(int(w["bond_lovelace"] or 0) for w in targets)
+        withdrawn_ada = round(withdrawn_ll / LOVELACE_PER_ADA, 2)
+        target_addrs = [w["cardano_address"] for w in targets if w.get("cardano_address")]
+
+        with self._lock, self._connect() as conn:
+            for w in targets:
+                conn.execute(
+                    """
+                    UPDATE operator_wallet_bonds
+                    SET bond_lovelace = 0,
+                        bond_status = 'Retired',
+                        cooldown_unlock_at = NULL,
+                        bond_tx_hash = CASE WHEN ? != '' THEN ? ELSE bond_tx_hash END,
+                        updated_at = ?
+                    WHERE user_id = ? AND operator_pkh = ?
+                    """,
+                    (tx_hash, tx_hash, now, uid, w["operator_pkh"]),
+                )
+            self._recompute_account_bond_totals(conn, uid)
+        updated_acct = self.get_operator_account(uid)
         return {
             "withdrawn_ada": withdrawn_ada,
-            "withdrawn_lovelace": bond_ll,
-            "cardano_address": acct.get("cardano_address") or "",
+            "withdrawn_lovelace": withdrawn_ll,
+            "cardano_address": ", ".join(target_addrs) or (acct.get("cardano_address") or ""),
             "retired_at": now,
             "aiken_redeemer": {"constructor": 6, "fields": []},
-            "account": self.get_operator_account(uid),
+            "account": updated_acct,
         }
+
+    def sync_operator_wallet_bonds_onchain(
+        self,
+        user_id: str,
+        decoded_utxos: List[Dict[str, Any]],
+        connected_pkh: str = "",
+        connected_address: str = "",
+    ) -> Dict[str, Any]:
+        """Reconcile live on-chain Plutus V3 bond UTxOs into operator_wallet_bonds for this user."""
+        uid = str(user_id or "").strip()
+        conn_pkh = str(connected_pkh or "").strip().lower()
+        conn_addr = str(connected_address or "").strip()
+        now = int(time.time())
+        synced_count = 0
+
+        with self._lock, self._connect() as conn:
+            self._ensure_wallet_bonds_backfilled(conn, uid)
+            known_rows = conn.execute(
+                "SELECT operator_pkh, cardano_address FROM operator_wallet_bonds WHERE user_id = ?",
+                (uid,),
+            ).fetchall()
+            u_row = conn.execute(
+                "SELECT cardano_address, operator_pkh FROM users WHERE user_id = ?", (uid,)
+            ).fetchone()
+            known_pkhs = {str(r["operator_pkh"] or "").strip().lower() for r in known_rows if r["operator_pkh"]}
+            addr_by_pkh = {str(r["operator_pkh"] or "").strip().lower(): str(r["cardano_address"] or "") for r in known_rows}
+            if u_row and u_row["operator_pkh"]:
+                upkh = str(u_row["operator_pkh"]).strip().lower()
+                known_pkhs.add(upkh)
+                addr_by_pkh.setdefault(upkh, str(u_row["cardano_address"] or ""))
+            if conn_pkh:
+                known_pkhs.add(conn_pkh)
+                if conn_addr:
+                    addr_by_pkh[conn_pkh] = conn_addr
+
+            # Ensure operator_accounts row exists if we find a matching on-chain bond
+            existing_acct = conn.execute(
+                "SELECT user_id FROM operator_accounts WHERE user_id = ?", (uid,)
+            ).fetchone()
+
+            for u in decoded_utxos or []:
+                upkh = str(u.get("operator_pkh") or "").strip().lower()
+                if not upkh or upkh not in known_pkhs:
+                    continue
+                if not existing_acct:
+                    conn.execute(
+                        "INSERT INTO operator_accounts (user_id, shop_name, cardano_address, operator_pkh, updated_at) VALUES (?, '', ?, ?, ?)",
+                        (uid, addr_by_pkh.get(upkh, ""), upkh, now),
+                    )
+                    existing_acct = {"user_id": uid}
+                bond_ll = int(u.get("bond_lovelace") or 0)
+                raw_st = str(u.get("status") or "Active")
+                if raw_st == "Cooldown":
+                    st = "Cooldown"
+                elif raw_st == "Inactive" or bond_ll <= 0:
+                    st = "Retired"
+                else:
+                    st = "Active"
+                unlock_ms = u.get("cooldown_unlock_ms")
+                unlock_sec = int(unlock_ms // 1000) if unlock_ms else None
+                tx_h = str(u.get("utxo_ref") or "").split("#")[0]
+                cip_id = str(u.get("cip68_asset_id") or "")
+                conn.execute(
+                    """
+                    INSERT INTO operator_wallet_bonds (
+                        user_id, operator_pkh, cardano_address, bond_lovelace,
+                        bond_status, cooldown_unlock_at, bond_tx_hash, cip68_asset_id, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, operator_pkh) DO UPDATE SET
+                        cardano_address = CASE WHEN excluded.cardano_address != '' THEN excluded.cardano_address ELSE operator_wallet_bonds.cardano_address END,
+                        bond_lovelace = excluded.bond_lovelace,
+                        bond_status = excluded.bond_status,
+                        cooldown_unlock_at = excluded.cooldown_unlock_at,
+                        bond_tx_hash = CASE WHEN excluded.bond_tx_hash != '' THEN excluded.bond_tx_hash ELSE operator_wallet_bonds.bond_tx_hash END,
+                        cip68_asset_id = CASE WHEN excluded.cip68_asset_id != '' THEN excluded.cip68_asset_id ELSE operator_wallet_bonds.cip68_asset_id END,
+                        updated_at = excluded.updated_at
+                    """,
+                    (uid, upkh, addr_by_pkh.get(upkh, ""), bond_ll, st, unlock_sec, tx_h, cip_id, now),
+                )
+                synced_count += 1
+
+            if synced_count > 0:
+                self._recompute_account_bond_totals(conn, uid)
+        return {"synced_wallets": synced_count, "account": self.get_operator_account(uid)}
 
     def update_printer_hardware(self, machine_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         """Attach or update optional LAN / REST / MQTT bridge settings on an existing printer."""

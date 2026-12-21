@@ -4531,7 +4531,15 @@ def make_handler(app: SpaceFabApp):
                     if not user:
                         self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
                         return
-                    acct = app.db.request_operator_cooldown(user["user_id"])
+                    body = self._read_json()
+                    unlock_ms = body.get("unlock_time_ms")
+                    unlock_sec = int(int(unlock_ms) // 1000) if unlock_ms else None
+                    acct = app.db.request_operator_cooldown(
+                        user["user_id"],
+                        operator_pkh=str(body.get("operator_pkh") or "").strip(),
+                        unlock_at=unlock_sec,
+                        tx_hash=str(body.get("tx_hash") or "").strip(),
+                    )
                     self._send_json(200, {"account": acct})
                     return
 
@@ -4542,7 +4550,11 @@ def make_handler(app: SpaceFabApp):
                     if not user:
                         self._send_json(401, {"error": "Sign in to manage your account ADA bond."})
                         return
-                    acct = app.db.cancel_operator_cooldown(user["user_id"])
+                    body = self._read_json()
+                    acct = app.db.cancel_operator_cooldown(
+                        user["user_id"],
+                        operator_pkh=str(body.get("operator_pkh") or "").strip(),
+                    )
                     self._send_json(200, {"account": acct})
                     return
 
@@ -4557,8 +4569,58 @@ def make_handler(app: SpaceFabApp):
                     res = app.db.withdraw_operator_bond(
                         user["user_id"],
                         force_staging=bool(body.get("force_staging", False)),
+                        operator_pkh=str(body.get("operator_pkh") or "").strip(),
+                        tx_hash=str(body.get("tx_hash") or "").strip(),
                     )
                     self._send_json(200, {"ok": True, **res})
+                    return
+
+                if path == "/api/operator/bond/sync":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to sync your account ADA bonds."})
+                        return
+                    body = self._read_json()
+                    net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+                    if net not in ("preprod", "mainnet"):
+                        net = "preprod"
+                    manifest: Dict[str, Any] = {}
+                    for d in (
+                        app.data_dir / "blueprints",
+                        Path(__file__).resolve().parents[2] / "printer-bond",
+                        Path(__file__).resolve().parent / "blueprints",
+                    ):
+                        mf = d / "deployment.json"
+                        if mf.is_file():
+                            manifest = json.loads(mf.read_text(encoding="utf-8"))
+                            break
+                    policy_id_val = str(manifest.get("policy_id") or "")
+                    bond_addr = (
+                        os.environ.get("ADOSIA_BOND_SCRIPT_ADDRESS")
+                        or (manifest.get("mainnet_address") if net == "mainnet" else manifest.get("preprod_address"))
+                        or ""
+                    ).strip()
+                    if not bond_addr:
+                        self._send_json(400, {"error": "Bond script address not configured on server."})
+                        return
+                    raw_utxos = fetch_bond_utxos(bond_addr, provider="koios", network=net)
+                    decoded = decode_bond_utxos(raw_utxos, policy_id=policy_id_val)
+                    conn_addr = str(body.get("connected_address") or "").strip()
+                    conn_pkh = str(body.get("connected_pkh") or "").strip().lower()
+                    if conn_addr and not conn_pkh:
+                        try:
+                            conn_pkh = derive_pkh_from_address(conn_addr)
+                        except Exception:
+                            pass
+                    sync_res = app.db.sync_operator_wallet_bonds_onchain(
+                        user["user_id"],
+                        decoded,
+                        connected_pkh=conn_pkh,
+                        connected_address=conn_addr,
+                    )
+                    self._send_json(200, {"ok": True, "onchain_utxos_found": len(decoded), **sync_res})
                     return
 
                 m_hw = re.match(r"^/api/printers/([^/]+)/hardware$", path)
