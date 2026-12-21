@@ -196,18 +196,20 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onPr
     operatorBondAddr,
   } = ctx;
 
-  const adaVal = Math.max(200, Math.round(Number(bondAda || 500)));
-  const bondLovelace = BigInt(adaVal) * 1_000_000n;
+  const rawAda = Math.round(Number(bondAda || 0));
   const pkh = details.paymentCredential.hash;
 
   // Check if THIS operator already has a live bond UTxO at the shared protocol-staked script address
   const existing = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
 
   if (existing && existing.datum) {
-    // TopUp existing account bond on-chain
+    // TopUp existing account bond on-chain (any positive amount >= 10 ADA)
+    if (!rawAda || rawAda < 10) {
+      throw new Error('Enter at least 10 ADA to top up your existing bond.');
+    }
+    const addedLovelace = BigInt(rawAda) * 1_000_000n;
     const d = Data.from(existing.datum);
     const fields = [...d.fields];
-    const addedLovelace = bondLovelace;
     const nextBondLov = BigInt(fields[3]) + addedLovelace;
     const nextStatus = nextBondLov >= BigInt(bp.min_bond_lovelace || 200_000_000)
       ? new Constr(0, [])
@@ -254,6 +256,11 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onPr
   }
 
   // First-time Account Bond: Mint CIP-68 (100)+(222) pair + lock ADA bond
+  if (!rawAda || rawAda < 200) {
+    throw new Error('Minimum initial account bond is 200 ADA.');
+  }
+  const adaVal = rawAda;
+  const bondLovelace = BigInt(adaVal) * 1_000_000n;
   const walletUtxos = await lucid.wallet().getUtxos();
   if (!walletUtxos.length) {
     throw new Error('Your connected Cardano wallet has 0 UTxOs on ' + bp.network + '.');
@@ -311,11 +318,13 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, onPr
   };
 }
 
-async function requestCooldownOnChain({ walletKey }) {
-  const ctx = await initConnectedLucid(walletKey);
+async function requestCooldownOnChain({ walletKey, onProgress }) {
+  const report = typeof onProgress === 'function' ? onProgress : () => {};
+  const ctx = await initConnectedLucid(walletKey, report);
   const { bp, lucid, Constr, Data, validator, details, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
 
+  report('Locating your on-chain bond UTxO...');
   const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
   if (!target || !target.datum) {
     throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
@@ -340,6 +349,7 @@ async function requestCooldownOnChain({ walletKey }) {
   );
   const redeemer = Data.to(new Constr(5, [BigInt(unlockTimeMs)]));
 
+  report('Building Plutus V3 Cooldown tx...');
   const tx = await lucid
     .newTx()
     .collectFrom([target], redeemer)
@@ -349,22 +359,27 @@ async function requestCooldownOnChain({ walletKey }) {
     .addSignerKey(pkh)
     .complete();
 
+  report('Confirm cooldown in ' + ctx.walletKey.toUpperCase() + '...');
   const signed = await tx.sign.withWallet().complete();
+  report('Submitting cooldown to ' + bp.network + '...');
   const txHash = await signed.submit();
   return {
     action: 'RequestCooldown',
     txHash,
     unlockTimeMs,
+    totalBondAda: Number(BigInt(fields[3]) / 1_000_000n),
     network: bp.network,
     explorerUrl: bp.explorer_tx_prefix + txHash,
   };
 }
 
-async function withdrawBondOnChain({ walletKey }) {
-  const ctx = await initConnectedLucid(walletKey);
+async function withdrawBondOnChain({ walletKey, onProgress }) {
+  const report = typeof onProgress === 'function' ? onProgress : () => {};
+  const ctx = await initConnectedLucid(walletKey, report);
   const { bp, lucid, Constr, Data, validator, details, walletAddr, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
 
+  report('Locating your on-chain bond UTxO...');
   const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
   if (!target || !target.datum) {
     throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
@@ -387,6 +402,7 @@ async function withdrawBondOnChain({ walletKey }) {
   const redeemer = Data.to(new Constr(6, [])); // Withdraw
   const refAssets = { ...target.assets, lovelace: MIN_REF_UTXO_LOVELACE };
 
+  report('Building Plutus V3 Withdraw tx...');
   const tx = await lucid
     .newTx()
     .collectFrom([target], redeemer)
@@ -396,12 +412,15 @@ async function withdrawBondOnChain({ walletKey }) {
     .addSignerKey(pkh)
     .complete();
 
+  report('Confirm withdraw in ' + ctx.walletKey.toUpperCase() + '...');
   const signed = await tx.sign.withWallet().complete();
+  report('Submitting withdraw to ' + bp.network + '...');
   const txHash = await signed.submit();
   return {
     action: 'Withdraw',
     txHash,
     walletAddress: walletAddr,
+    withdrawnAda: Number(BigInt(fields[3]) / 1_000_000n),
     network: bp.network,
     explorerUrl: bp.explorer_tx_prefix + txHash,
   };

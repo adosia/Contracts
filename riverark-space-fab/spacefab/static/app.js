@@ -2817,11 +2817,68 @@
 
   function setOperatorWizardStep() {}
 
-  function syncQuickBondPills(val) {
-    var vStr = String(Math.round(Number(val || 0)));
-    document.querySelectorAll('[data-quick-bond]').forEach(function (btn) {
-      btn.classList.toggle('active', btn.dataset.quickBond === vStr);
+  function isOperatorActivelyBonded() {
+    var acct = state.operatorAccount || {};
+    return acct.bond_status === 'Active' && Number(acct.bond_ada || 0) >= 200;
+  }
+
+  function updateBondCtaLabel() {
+    var lockBtn = document.getElementById('btnLockBondOnChain');
+    if (!lockBtn || lockBtn.classList.contains('is-busy')) return;
+    var inp = document.getElementById('opBondAda');
+    var amt = Math.round(Number((inp && inp.value) || 0));
+    var bonded = isOperatorActivelyBonded();
+    if (bonded) {
+      lockBtn.textContent = amt > 0
+        ? ('Top Up +' + amt.toLocaleString() + ' ADA with Wallet')
+        : 'Top Up Bond with Wallet';
+    } else {
+      lockBtn.textContent = amt >= 200
+        ? ('Lock ' + amt.toLocaleString() + ' ADA Bond with Wallet')
+        : 'Lock Bond with Wallet';
+    }
+  }
+
+  function configureBondInputMode(isActiveBond) {
+    var pills = document.querySelectorAll('[data-quick-bond]');
+    var presets = isActiveBond
+      ? [
+          { val: '100', lbl: '+100 ADA' },
+          { val: '200', lbl: '+200 ADA' },
+          { val: '500', lbl: '+500 ADA' },
+        ]
+      : [
+          { val: '200', lbl: '200 ADA' },
+          { val: '500', lbl: '500 ADA' },
+          { val: '1000', lbl: '1,000 ADA' },
+        ];
+    pills.forEach(function (btn, idx) {
+      if (presets[idx]) {
+        btn.dataset.quickBond = presets[idx].val;
+        btn.textContent = presets[idx].lbl;
+      }
     });
+    var inp = document.getElementById('opBondAda');
+    if (inp) {
+      var prevMode = inp.dataset.bondMode || '';
+      var nextMode = isActiveBond ? 'topup' : 'initial';
+      inp.min = isActiveBond ? '10' : '200';
+      inp.placeholder = isActiveBond ? 'Add ADA' : '200';
+      inp.dataset.bondMode = nextMode;
+      if (prevMode !== nextMode) {
+        inp.value = isActiveBond ? '' : '200';
+      }
+      syncQuickBondPills(inp.value);
+    }
+    updateBondCtaLabel();
+  }
+
+  function syncQuickBondPills(val) {
+    var vStr = val ? String(Math.round(Number(val || 0))) : '';
+    document.querySelectorAll('[data-quick-bond]').forEach(function (btn) {
+      btn.classList.toggle('active', Boolean(vStr) && btn.dataset.quickBond === vStr);
+    });
+    updateBondCtaLabel();
   }
 
   document.querySelectorAll('[data-quick-bond]').forEach(function (btn) {
@@ -2979,25 +3036,15 @@
     if (fSla && acct.turnaround_hours) fSla.value = String(acct.turnaround_hours);
     if (fStripe && !fStripe.value && acct.stripe_account_id) fStripe.value = acct.stripe_account_id;
 
-    // Populate Bond form
+    // Populate Bond form (never overwrite #opBondAda with cumulative bond total!)
     var fAddr = document.getElementById('opBondAddr');
-    var fBondAda = document.getElementById('opBondAda');
     var fGasAda = document.getElementById('opRoyaltyGasAda');
     var fTx = document.getElementById('opBondTx');
     if (fAddr && !fAddr.value && acct.cardano_address) fAddr.value = acct.cardano_address;
-    if (fBondAda && acct.bond_ada >= 200) {
-      fBondAda.value = String(Math.round(acct.bond_ada));
-      syncQuickBondPills(acct.bond_ada);
-    } else if (fBondAda) {
-      syncQuickBondPills(fBondAda.value || '200');
-    }
     if (fGasAda && acct.royalty_wallet_ada > 0) fGasAda.value = String(Math.round(acct.royalty_wallet_ada));
     if (fTx && !fTx.value && acct.bond_tx_hash) fTx.value = acct.bond_tx_hash;
 
-    var lockBtn = document.getElementById('btnLockBondOnChain');
-    if (lockBtn) {
-      lockBtn.textContent = isActiveBond ? 'Top Up Bond with Wallet' : 'Lock Bond with Wallet';
-    }
+    configureBondInputMode(isActiveBond);
     updateWalletConnectedLine();
 
     var moonBtn = document.getElementById('btnAcctMoonpay');
@@ -3520,12 +3567,55 @@
   var btnAcctCd = document.getElementById('btnAcctCooldown');
   if (btnAcctCd) {
     btnAcctCd.addEventListener('click', async function () {
-      if (!window.confirm('Start 7-day cooldown to retire your shop and withdraw your ADA bond? All shop printers will pause immediately so in-flight orders clear.')) return;
+      var totalBonded = Math.round(Number((state.operatorAccount && state.operatorAccount.bond_ada) || 0));
+      if (!window.confirm('Start 7-day cooldown to retire your shop and unlock 100% of your ' + totalBonded.toLocaleString() + ' ADA bond (initial + all top-ups)? All shop printers will pause immediately so in-flight orders clear.')) return;
+      var rec = document.getElementById('opWithdrawReceipt');
+      var origLabel = btnAcctCd.textContent;
+      function setCdBusy(msg) {
+        btnAcctCd.disabled = true;
+        btnAcctCd.classList.add('is-busy');
+        btnAcctCd.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>' + escapeHtml(msg) + '</span>';
+        if (rec) {
+          rec.className = 'hw-status show';
+          rec.textContent = msg;
+        }
+      }
       try {
+        var onChainTx = null;
+        var hasWallet = getDetectedCip30Wallets().length > 0;
+        if (hasWallet && window.AdosiaCardanoTx && typeof window.AdosiaCardanoTx.requestCooldownOnChain === 'function') {
+          var savedKey = state.connectedWalletKey || '';
+          try { if (!savedKey) savedKey = localStorage.getItem('adosia_wallet_key') || ''; } catch (_) {}
+          setCdBusy('Building Plutus V3 Cooldown tx...');
+          try {
+            onChainTx = await window.AdosiaCardanoTx.requestCooldownOnChain({
+              walletKey: savedKey,
+              onProgress: function (m) { setCdBusy(m); },
+            });
+          } catch (chainErr) {
+            if (String(chainErr.message || '').indexOf('No live bond UTxO found') === -1) {
+              throw chainErr;
+            }
+          }
+        }
         await api('/api/operator/bond/cooldown', { method: 'POST' });
-        toast('7-day cooldown started. Order routing is paused until you withdraw or cancel.', 'ok');
+        toast('7-day cooldown started for your full ' + totalBonded.toLocaleString() + ' ADA bond.', 'ok');
+        if (rec && onChainTx && onChainTx.txHash) {
+          rec.className = 'hw-status show ok';
+          rec.innerHTML = 'On-chain 7-day Cooldown started for all ' + (onChainTx.totalBondAda || totalBonded).toLocaleString() + ' ADA! Tx: <a href="' + escapeHtml(onChainTx.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(onChainTx.txHash.slice(0, 20)) + '...</a>';
+        }
         await loadPrinters();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        toast(err.message, 'err');
+        if (rec) {
+          rec.className = 'hw-status show err';
+          rec.textContent = err.message;
+        }
+      } finally {
+        btnAcctCd.disabled = false;
+        btnAcctCd.classList.remove('is-busy');
+        btnAcctCd.textContent = origLabel;
+      }
     });
   }
 
@@ -3626,9 +3716,13 @@
       toast('Cardano transaction builder is still loading. Try again in a second.', 'err');
       return;
     }
-    var bondAda = parseFloat((document.getElementById('opBondAda') && document.getElementById('opBondAda').value) || '200');
-    if (!bondAda || bondAda < 200) {
-      toast('Minimum account bond is 200 ADA.', 'err');
+    var alreadyBonded = isOperatorActivelyBonded();
+    var minReq = alreadyBonded ? 10 : 200;
+    var bondAda = parseFloat((document.getElementById('opBondAda') && document.getElementById('opBondAda').value) || '0');
+    if (!bondAda || bondAda < minReq) {
+      toast(alreadyBonded ? 'Enter a top-up amount (at least 10 ADA) before clicking Top Up.' : 'Minimum initial account bond is 200 ADA.', 'err');
+      var inpFocus = document.getElementById('opBondAda');
+      if (inpFocus) inpFocus.focus();
       return;
     }
     var acct = state.operatorAccount || {};
@@ -3699,6 +3793,10 @@
         rec.className = 'hw-status show ok';
         rec.innerHTML = 'On-chain ' + escapeHtml(txRes.action) + ' submitted (' + txRes.bondAda + ' ADA)! Tx: <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 20)) + '...</a>';
       }
+      if (bondInputEl) {
+        bondInputEl.value = '';
+        syncQuickBondPills('');
+      }
       await loadPrinters();
       if (state.operatorAccount && state.operatorAccount.setup_steps && !state.operatorAccount.setup_steps.printers_done) {
         setOperatorWizardStep(3);
@@ -3713,7 +3811,7 @@
       if (btnLockOnChain) {
         btnLockOnChain.disabled = false;
         btnLockOnChain.classList.remove('is-busy');
-        btnLockOnChain.textContent = prevBtnText;
+        updateBondCtaLabel();
       }
       if (bondInputEl) bondInputEl.disabled = false;
       quickPills.forEach(function (p) { p.disabled = false; });
