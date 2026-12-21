@@ -3063,7 +3063,6 @@
     var cdBtn = document.getElementById('btnAcctCooldown');
     var cancelCdBtn = document.getElementById('btnAcctCancelCooldown');
     var wdBtn = document.getElementById('btnAcctWithdraw');
-    var wdStageBtn = document.getElementById('btnAcctWithdrawStaging');
     var wdChainBtn = document.getElementById('btnWithdrawOnChain');
     if (walletBonds.length > 0) {
       if (activeActionsWrap) activeActionsWrap.style.display = (activeWallets.length > 0 || cooldownWallets.length > 1) ? 'block' : 'none';
@@ -3079,7 +3078,6 @@
       }
       if (wdBtn) wdBtn.style.display = 'none';
       if (wdChainBtn) wdChainBtn.style.display = 'none';
-      if (wdStageBtn) wdStageBtn.style.display = 'none';
     } else {
       if (activeActionsWrap) activeActionsWrap.style.display = (isActiveBond || isCooldown) ? 'block' : 'none';
       if (cdBtn) {
@@ -3093,9 +3091,6 @@
         wdBtn.textContent = acct.cooldown_ready
           ? ('Withdraw ' + Math.round(acct.bond_ada).toLocaleString() + ' ADA')
           : 'Withdraw Locked Until Cooldown Ends';
-      }
-      if (wdStageBtn) {
-        wdStageBtn.style.display = (isCooldown && !acct.cooldown_ready && acct.can_staging_fast_withdraw) ? 'inline-flex' : 'none';
       }
       if (wdChainBtn) {
         wdChainBtn.style.display = (isCooldown && acct.cooldown_ready) ? 'inline-flex' : 'none';
@@ -3185,8 +3180,8 @@
               btns.push('<button type="button" class="btn btn-secondary btn-sm" data-wb-cancel="' + escapeHtml(wPkh) + '">Cancel</button>');
               if (w.cooldown_ready) {
                 btns.push('<button type="button" class="btn btn-green btn-sm" data-wb-withdraw="' + escapeHtml(wPkh) + '" data-wb-addr="' + escapeHtml(wAddr) + '" data-wb-ada="' + wAda + '">Withdraw ' + wAda.toLocaleString() + ' ADA</button>');
-              } else if (acct.can_staging_fast_withdraw) {
-                btns.push('<button type="button" class="btn btn-danger btn-sm" data-wb-fastwithdraw="' + escapeHtml(wPkh) + '" data-wb-ada="' + wAda + '">Fast Withdraw (Staging)</button>');
+              } else {
+                btns.push('<button type="button" class="btn btn-secondary btn-sm" disabled title="Enforced on-chain by Plutus V3 cooldown">Locked Until Cooldown Ends</button>');
               }
             }
 
@@ -3218,11 +3213,6 @@
         wbListEl.querySelectorAll('[data-wb-withdraw]').forEach(function (b) {
           b.addEventListener('click', function () {
             triggerWalletWithdraw(b.dataset.wbWithdraw, b.dataset.wbAddr, Number(b.dataset.wbAda || 0), false, b);
-          });
-        });
-        wbListEl.querySelectorAll('[data-wb-fastwithdraw]').forEach(function (b) {
-          b.addEventListener('click', function () {
-            triggerWalletWithdraw(b.dataset.wbFastwithdraw, '', Number(b.dataset.wbAda || 0), true, b);
           });
         });
       }
