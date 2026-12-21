@@ -1626,8 +1626,8 @@ class SpaceFabApp:
     def _active_cardano_manifest(self) -> Dict[str, Any]:
         for d in (
             self.data_dir / "blueprints",
-            ROOT_DIR.parent / "printer-bond",
-            ROOT_DIR / "printer-bond",
+            Path(__file__).resolve().parents[2] / "printer-bond",
+            Path(__file__).resolve().parent / "blueprints",
         ):
             mf = d / "deployment.json"
             if mf.is_file():
