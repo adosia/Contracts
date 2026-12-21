@@ -1593,12 +1593,22 @@
           var r = await fetch(item.parts[partIndex].stl_url);
           if (r.ok) viewer.loadBuffer(await r.arrayBuffer());
         } else {
-          var bufs = await Promise.all(
+          var uniqueBufs = await Promise.all(
             item.parts.map(function (p) {
               return fetch(p.stl_url).then(function (resp) { return resp.arrayBuffer(); });
             })
           );
-          viewer.loadMultipleBuffers(bufs);
+          // Expand by each part's kit quantity (e.g. 4x straights, 2x bends = all 17 pieces)
+          // while only fetching each unique STL once and capping extreme counts for WebGL smoothness.
+          var MAX_PLATE_INSTANCES = 36;
+          var expanded = [];
+          for (var i = 0; i < item.parts.length; i++) {
+            var qty = Math.max(1, parseInt(item.parts[i].quantity || 1, 10));
+            for (var qIdx = 0; qIdx < qty && expanded.length < MAX_PLATE_INSTANCES; qIdx++) {
+              expanded.push(uniqueBufs[i]);
+            }
+          }
+          viewer.loadMultipleBuffers(expanded.length ? expanded : uniqueBufs);
         }
       } else {
         var resp = await fetch('/api/models/' + encodeURIComponent(item.model_id) + '/stl');
@@ -1821,7 +1831,7 @@
     } else {
       document.getElementById('hudDims').textContent = item.size_x_mm + ' x ' + item.size_y_mm + ' x ' + item.size_z_mm;
       document.getElementById('hudVol').textContent = item.volume_cm3;
-      if (inspectPill) inspectPill.textContent = isKit ? ('Full Build Plate (' + item.part_count + ' unique STLs)') : 'Interactive 3D Print Bed';
+      if (inspectPill) inspectPill.textContent = isKit ? ('Full Build Plate (' + item.total_pieces + ' pieces · ' + item.part_count + ' unique STLs)') : 'Interactive 3D Print Bed';
     }
     document.getElementById('hudGrams').textContent = q.filament_grams;
     document.getElementById('hudHours').textContent = q.print_hours;
@@ -1836,7 +1846,7 @@
       allTile.type = 'button';
       allTile.className = 'kit-thumb-tile' + (state.activePartIndex === -1 ? ' active' : '');
       allTile.innerHTML =
-        '<div class="kit-thumb-media is-all">ALL ' + item.part_count + '<br/>PARTS</div>' +
+        '<div class="kit-thumb-media is-all">ALL ' + item.total_pieces + '<br/>PIECES</div>' +
         '<div class="kit-thumb-name">Full Build Plate</div>';
       allTile.addEventListener('click', function () {
         state.activePartIndex = -1;
