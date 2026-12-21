@@ -30,6 +30,7 @@ from .cardano_bond import (
     LOVELACE_PER_ADA,
     Ed25519ShippingOracle,
     decode_bond_utxos,
+    fetch_address_ada_balance,
     fetch_bond_utxos,
     hash32,
 )
@@ -4667,6 +4668,50 @@ def make_handler(app: SpaceFabApp):
                         connected_address=conn_addr,
                     )
                     self._send_json(200, {"ok": True, "onchain_utxos_found": len(decoded), **sync_res})
+                    return
+
+                if path == "/api/operator/wallet-b/sync":
+                    if not self._require_operator():
+                        return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in to sync your Wallet B balance."})
+                        return
+                    body = self._read_json()
+                    acct_cur = app.db.get_operator_account(user["user_id"])
+                    target_addr = str(
+                        body.get("royalty_wallet_address")
+                        or acct_cur.get("royalty_wallet_address")
+                        or acct_cur.get("cardano_address")
+                        or ""
+                    ).strip()
+                    if not target_addr:
+                        self._send_json(400, {"error": "Enter a Cardano address for Wallet B first."})
+                        return
+                    if not (target_addr.startswith("addr1") or target_addr.startswith("addr_test1")):
+                        self._send_json(400, {"error": "Wallet B address must be a valid Cardano addr1... or addr_test1... address."})
+                        return
+                    net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+                    if net not in ("preprod", "mainnet"):
+                        net = "preprod"
+                    live_ada = fetch_address_ada_balance(target_addr, network=net)
+                    updated_acct = app.db.upsert_operator_bond(
+                        user["user_id"],
+                        {
+                            "royalty_wallet_address": target_addr,
+                            "royalty_wallet_ada": live_ada,
+                        },
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "royalty_wallet_address": target_addr,
+                            "royalty_wallet_ada": live_ada,
+                            "network": net,
+                            "account": updated_acct,
+                        },
+                    )
                     return
 
                 m_hw = re.match(r"^/api/printers/([^/]+)/hardware$", path)

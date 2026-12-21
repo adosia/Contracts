@@ -3185,6 +3185,54 @@
       pillPrn.textContent = String(prnCount);
     }
 
+    // Wallet B (Designer Royalty & Gas Fund) live read-only status display
+    var wbTotalAda = Number(acct.royalty_wallet_ada || 0);
+    var wbAvailAda = Number(acct.available_royalty_ada != null ? acct.available_royalty_ada : wbTotalAda);
+    var wbReservedAda = Math.max(0, wbTotalAda - wbAvailAda);
+    var wbAddrStr = String(acct.royalty_wallet_address || acct.cardano_address || '').trim();
+    var wbTotalEl = document.getElementById('opWalletBTotalAda');
+    var wbResEl = document.getElementById('opWalletBReservedAda');
+    var wbAvailEl = document.getElementById('opWalletBAvailAda');
+    var wbBadgeEl = document.getElementById('opWalletBBadge');
+    var wbAddrRow = document.getElementById('opWalletBAddrRow');
+    var wbAddrLink = document.getElementById('opWalletBAddrLink');
+    var wbAddrInp = document.getElementById('opWalletBAddrInput');
+    if (wbTotalEl) wbTotalEl.textContent = wbTotalAda.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ADA';
+    if (wbResEl) wbResEl.textContent = wbReservedAda.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ADA';
+    if (wbAvailEl) {
+      wbAvailEl.textContent = wbAvailAda.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ADA';
+      wbAvailEl.className = 'num ' + (wbAvailAda >= 10 ? 'good' : 'warn');
+    }
+    if (wbBadgeEl) {
+      if (!wbAddrStr) {
+        wbBadgeEl.className = 'badge';
+        wbBadgeEl.textContent = 'Not Set';
+      } else if (wbAvailAda >= 25) {
+        wbBadgeEl.className = 'badge green';
+        wbBadgeEl.textContent = Math.round(wbAvailAda).toLocaleString() + ' ADA Ready';
+      } else if (wbAvailAda > 0) {
+        wbBadgeEl.className = 'badge orange';
+        wbBadgeEl.textContent = 'Low Gas (' + wbAvailAda.toFixed(1) + ' ADA)';
+      } else {
+        wbBadgeEl.className = 'badge orange';
+        wbBadgeEl.textContent = '0 ADA (Fund via CLI)';
+      }
+    }
+    if (wbAddrRow && wbAddrLink) {
+      if (wbAddrStr) {
+        var isPreB = String(window._adosiaCardanoNetwork || 'preprod').toLowerCase() !== 'mainnet';
+        var scanBaseB = isPreB ? 'https://preprod.cardanoscan.io' : 'https://cardanoscan.io';
+        var shortB = wbAddrStr.length > 28 ? (wbAddrStr.slice(0, 14) + '...' + wbAddrStr.slice(-10)) : wbAddrStr;
+        wbAddrRow.style.display = 'flex';
+        wbAddrLink.innerHTML = '<a href="' + scanBaseB + '/address/' + encodeURIComponent(wbAddrStr) + '" target="_blank" rel="noopener" title="' + escapeHtml(wbAddrStr) + '">' + escapeHtml(shortB) + '</a>';
+      } else {
+        wbAddrRow.style.display = 'none';
+      }
+    }
+    if (wbAddrInp && !wbAddrInp.value && wbAddrStr) {
+      wbAddrInp.value = wbAddrStr;
+    }
+
     // Per-Wallet Bond Breakdown Ledger
     var wbListEl = document.getElementById('opWalletBondsList');
     if (wbListEl) {
@@ -3981,6 +4029,62 @@
         btnSyncMyBonds.classList.remove('is-busy');
         btnSyncMyBonds.textContent = orig;
       }
+    });
+  }
+
+  async function runSyncWalletB(customAddr, triggerBtn) {
+    var statusEl = document.getElementById('opWalletBStatus');
+    var orig = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.classList.add('is-busy');
+      triggerBtn.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>Syncing...</span>';
+    }
+    if (statusEl) {
+      statusEl.className = 'hw-status show';
+      statusEl.textContent = 'Checking live Wallet B balance on Cardano...';
+    }
+    try {
+      var res = await api('/api/operator/wallet-b/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(customAddr ? { royalty_wallet_address: customAddr } : {}),
+      });
+      toast('Wallet B synced from Cardano: ' + Number(res.royalty_wallet_ada || 0).toFixed(2) + ' ADA.', 'ok');
+      if (statusEl) {
+        statusEl.className = 'hw-status show ok';
+        statusEl.textContent = 'Live Wallet B balance on Cardano ' + String(res.network || 'preprod') + ': ' + Number(res.royalty_wallet_ada || 0).toFixed(2) + ' ADA.';
+      }
+      await loadPrinters();
+    } catch (err) {
+      toast(err.message, 'err');
+      if (statusEl) {
+        statusEl.className = 'hw-status show err';
+        statusEl.textContent = err.message;
+      }
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.classList.remove('is-busy');
+        triggerBtn.textContent = orig;
+      }
+    }
+  }
+
+  var btnSyncWalletB = document.getElementById('btnSyncWalletB');
+  if (btnSyncWalletB) {
+    btnSyncWalletB.addEventListener('click', function () {
+      var inp = document.getElementById('opWalletBAddrInput');
+      runSyncWalletB(inp ? inp.value.trim() : '', btnSyncWalletB);
+    });
+  }
+  var opWalletBForm = document.getElementById('opWalletBForm');
+  if (opWalletBForm) {
+    opWalletBForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var inp = document.getElementById('opWalletBAddrInput');
+      var btn = document.getElementById('btnSaveWalletBAddr');
+      runSyncWalletB(inp ? inp.value.trim() : '', btn);
     });
   }
 

@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221h" />
+  <link rel="stylesheet" href="/styles.css?v=20261221i" />
 </head>
 <body>
   <header class="topbar">
@@ -1244,12 +1244,13 @@
         </form>
       </div>
 
-      <!-- 2. ACCOUNT ADA BOND -->
-      <div id="shopSection-bond" class="panel shop-card shop-tab-pane" data-shop-pane="bond">
+      <!-- 2. ACCOUNT ADA BOND (WALLET A) + ROYALTY & GAS WALLET (WALLET B) -->
+      <div id="shopSection-bond" class="shop-tab-pane" data-shop-pane="bond">
+      <div class="panel shop-card" style="margin-bottom:16px">
         <div class="panel-head" style="margin-bottom:12px">
           <div>
-            <h2>Account ADA Bond</h2>
-            <p>One refundable bond (min 200 ADA) covers all your printers.</p>
+            <h2>Account ADA Bond <span class="wallet-role-tag">Wallet A</span></h2>
+            <p>One refundable bond (min 200 ADA) covers all your printers. Never spent on royalties.</p>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span id="shopBondActiveBadge" class="badge green" style="display:none"></span>
@@ -1292,7 +1293,7 @@
               <div id="opContractInfo" class="hw-status" style="margin-bottom:10px"></div>
               <p style="font-size:0.78rem;color:var(--text-3);margin:0 0 10px;line-height:1.5">
                 Use <strong>Lock / Top Up with Wallet</strong> above to bond on-chain via Eternl, Lace, Vespr, or Nami.
-                Third-party designer royalty gas (Wallet B) is managed via CLI; RiverArk Official designs are 0% royalty.
+                Designer royalties &amp; tx gas are paid from <strong>Wallet B</strong> below (funded via CLI).
               </p>
               <div class="field-grid">
                 <div>
@@ -1311,6 +1312,70 @@
             </div>
           </details>
         </form>
+      </div>
+
+      <!-- WALLET B: READ-ONLY LIVE DESIGNER ROYALTY & GAS WALLET -->
+      <div class="panel shop-card wallet-b-card">
+        <div class="panel-head" style="margin-bottom:12px">
+          <div>
+            <h2>Designer Royalty &amp; Gas Fund <span class="wallet-role-tag alt">Wallet B &middot; CLI</span></h2>
+            <p>Separate hot wallet holding unlocked ADA for on-chain designer royalties &amp; Cardano tx fees.</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span id="opWalletBBadge" class="badge">Not Set</span>
+            <button id="btnSyncWalletB" class="btn btn-secondary btn-sm" type="button" title="Fetch live Wallet B ADA balance from Cardano">Sync Balance</button>
+          </div>
+        </div>
+
+        <div id="opWalletBStats" class="wallet-b-stats">
+          <div class="wallet-b-stat">
+            <span>Live Wallet B Balance</span>
+            <strong id="opWalletBTotalAda" class="num">0.00 ADA</strong>
+          </div>
+          <div class="wallet-b-stat">
+            <span>Reserved (Active Orders)</span>
+            <strong id="opWalletBReservedAda" class="num">0.00 ADA</strong>
+          </div>
+          <div class="wallet-b-stat">
+            <span>Available for Royalties</span>
+            <strong id="opWalletBAvailAda" class="num good">0.00 ADA</strong>
+          </div>
+        </div>
+
+        <div id="opWalletBAddrRow" class="wallet-b-addr-row" style="display:none">
+          <span class="wallet-b-addr-lbl">Wallet B Address</span>
+          <span id="opWalletBAddrLink" class="mono"></span>
+        </div>
+
+        <div class="wallet-b-rules">
+          <div class="wallet-b-rule">
+            <strong>riverArk Checkout (Verified Cash App &amp; Bitcoin):</strong>
+            <span><strong>0% design royalty</strong> on RiverArk Official designs. Third-party creator royalties still apply.</span>
+          </div>
+          <div class="wallet-b-rule">
+            <strong>Credit Card / Apple Pay Checkout:</strong>
+            <span>Standard design royalties apply on <strong>all designs</strong> (including RiverArk Official designs), settled from Wallet B when you ship.</span>
+          </div>
+        </div>
+
+        <details class="shop-inline-details" style="margin-top:12px">
+          <summary>Configure Wallet B address (funding is CLI-only)</summary>
+          <div class="shop-inline-details-body">
+            <form id="opWalletBForm" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+              <div style="flex:1;min-width:240px">
+                <label class="f-lbl" for="opWalletBAddrInput">Wallet B Cardano Address</label>
+                <input id="opWalletBAddrInput" type="text" placeholder="addr_test1... or addr1..." />
+              </div>
+              <button id="btnSaveWalletBAddr" class="btn btn-secondary btn-sm" type="submit" style="width:auto;padding:9px 14px">Save &amp; Sync Balance</button>
+            </form>
+            <p style="font-size:0.76rem;color:var(--text-3);margin:8px 0 0;line-height:1.5">
+              Fund this wallet directly from your Cardano wallet or CLI - never send ADA to the bond contract for royalty gas.
+              We recommend keeping at least <strong>25 ADA</strong> unlocked in Wallet B so card &amp; creator orders route uninterrupted.
+            </p>
+          </div>
+        </details>
+        <div id="opWalletBStatus" class="hw-status" style="margin-top:10px"></div>
+      </div>
       </div>
 
       <!-- 3. PRINTERS -->
@@ -1882,7 +1947,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221h"></script>
-  <script src="/app.js?v=20261221h"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221i"></script>
+  <script src="/app.js?v=20261221i"></script>
 </body>
 </html>

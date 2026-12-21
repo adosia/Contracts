@@ -638,6 +638,32 @@ def fetch_bond_utxos(
     raise ValueError(f"Unsupported Cardano provider '{prov}'. Use 'koios' or self-hosted 'kupo'.")
 
 
+def fetch_address_ada_balance(
+    address: str,
+    network: str = "preprod",
+    api_key: Optional[str] = None,
+    endpoint_url: Optional[str] = None,
+) -> float:
+    """Read-only live Cardano ADA balance for an address (Wallet B royalty gas) via Koios."""
+    addr = str(address or "").strip()
+    if not addr:
+        return 0.0
+    net = (network or os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+    base = (endpoint_url or os.environ.get("KOIOS_URL") or KOIOS_URLS.get(net, KOIOS_URLS["preprod"])).rstrip("/")
+    token = api_key or os.environ.get("KOIOS_API_KEY", "").strip()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = json.dumps({"_addresses": [addr]}).encode("utf-8")
+    req = urlrequest.Request(f"{base}/address_info", data=body, headers=headers, method="POST")
+    with urlrequest.urlopen(req, timeout=12) as resp:
+        rows = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(rows, list) or not rows:
+        return 0.0
+    lovelace = int(rows[0].get("balance") or 0)
+    return round(lovelace / LOVELACE_PER_ADA, 2)
+
+
 def _normalize_koios_utxos(rows: list) -> list:
     out = []
     for r in rows or []:

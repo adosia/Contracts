@@ -5640,6 +5640,104 @@ details.co-adv-drawer {
 .shop-tab-pane.active {
   display: block;
 }
+.wallet-role-tag {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #7dd3fc;
+}
+.wallet-role-tag.alt {
+  background: rgba(168, 85, 247, 0.14);
+  border-color: rgba(168, 85, 247, 0.32);
+  color: #d8b4fe;
+}
+.wallet-b-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.wallet-b-stat {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wallet-b-stat span {
+  font-size: 0.72rem;
+  color: var(--text-3);
+}
+.wallet-b-stat strong {
+  font-size: 1.02rem;
+  font-weight: 750;
+  color: var(--text-1);
+}
+.wallet-b-stat strong.good {
+  color: #34d399;
+}
+.wallet-b-stat strong.warn {
+  color: #fbbf24;
+}
+.wallet-b-addr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 0.78rem;
+}
+.wallet-b-addr-lbl {
+  color: var(--text-3);
+  font-weight: 600;
+}
+.wallet-b-addr-row a {
+  color: #7dd3fc;
+  text-decoration: none;
+}
+.wallet-b-addr-row a:hover {
+  text-decoration: underline;
+}
+.wallet-b-rules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.wallet-b-rule {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(30, 41, 59, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.wallet-b-rule strong {
+  color: var(--text-1);
+}
+@media (max-width: 640px) {
+  .wallet-b-stats,
+  .wallet-b-rules {
+    grid-template-columns: 1fr;
+  }
+}
 @media (max-width: 560px) {
   .shop-subtab {
     padding: 9px 8px;
