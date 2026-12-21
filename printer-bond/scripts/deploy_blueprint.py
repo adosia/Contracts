@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Reuse exact Plutus CBOR encoder & Bech32 helpers from riverark-space-fab
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,11 +46,15 @@ def deploy_blueprint(
     oracle_vkey: str,
     min_bond_ada: float = 200.0,
     cooldown_days: float = 7.0,
+    cooldown_minutes: Optional[float] = None,
     protocol_stake_address: str = "",
     aiken_bin: str = "aiken",
 ) -> dict:
     min_bond_lovelace = int(round(min_bond_ada * 1_000_000))
-    cooldown_ms = int(round(cooldown_days * 24 * 3600 * 1000))
+    if cooldown_minutes is not None:
+        cooldown_ms = int(round(cooldown_minutes * 60 * 1000))
+    else:
+        cooldown_ms = int(round(cooldown_days * 24 * 3600 * 1000))
     protocol_stake_key_hash = extract_stake_key_hash(protocol_stake_address)
     params_cbor_hex = encode_bond_params_cbor(
         oracle_vkey_hex=oracle_vkey,
@@ -126,6 +131,12 @@ def main() -> None:
     parser.add_argument("--min-bond-ada", type=float, default=200.0)
     parser.add_argument("--cooldown-days", type=float, default=7.0)
     parser.add_argument(
+        "--cooldown-minutes",
+        type=float,
+        default=None,
+        help="Optional override in minutes (Preprod testing only; Mainnet uses 7 days)",
+    )
+    parser.add_argument(
         "--protocol-stake-address",
         default="",
         help="Adosia protocol staking credential (stake_test1..., stake1..., addr_test1..., addr1..., or 56-hex stake key hash)",
@@ -139,6 +150,7 @@ def main() -> None:
         oracle_vkey=args.oracle_vkey,
         min_bond_ada=args.min_bond_ada,
         cooldown_days=args.cooldown_days,
+        cooldown_minutes=args.cooldown_minutes,
         protocol_stake_address=args.protocol_stake_address,
         aiken_bin=args.aiken_bin,
     )

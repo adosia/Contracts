@@ -3161,7 +3161,12 @@
                 var rSec = Number(w.cooldown_remaining_seconds || 0);
                 var rD = Math.floor(rSec / 86400);
                 var rH = Math.floor((rSec % 86400) / 3600);
-                badgeHtml = '<span class="badge orange">Cooldown &middot; ' + rD + 'd ' + rH + 'h left</span>';
+                var rM = Math.floor((rSec % 3600) / 60);
+                var rS = Math.floor(rSec % 60);
+                var leftTxt = rD > 0
+                  ? (rD + 'd ' + rH + 'h left')
+                  : (rH > 0 ? (rH + 'h ' + rM + 'm left') : (rM + 'm ' + rS + 's left'));
+                badgeHtml = '<span class="badge orange">Cooldown &middot; ' + leftTxt + '</span>';
               }
             } else {
               badgeHtml = '<span class="badge">Withdrawn</span>';
@@ -3915,8 +3920,6 @@
 
   var btnAcctWd = document.getElementById('btnAcctWithdraw');
   if (btnAcctWd) btnAcctWd.addEventListener('click', function () { triggerOperatorWithdraw(false); });
-  var btnAcctWdStage = document.getElementById('btnAcctWithdrawStaging');
-  if (btnAcctWdStage) btnAcctWdStage.addEventListener('click', function () { triggerOperatorWithdraw(true); });
 
   // ---------------------------------------------------------------------------
   // Live Cardano Plutus V3 CIP-30 Wallet Transaction Wiring (Koios + Lucid)
@@ -3929,10 +3932,16 @@
       var bp = await api('/api/cardano/blueprint');
       if (!bp || !bp.ready) return;
       window._adosiaCardanoNetwork = bp.network_lower || 'preprod';
+      window._adosiaCooldownMs = Number(bp.cooldown_ms || 604800000);
+      var cdLabel = window._adosiaCooldownMs < 3600000
+        ? (Math.round(window._adosiaCooldownMs / 60000) + 'm')
+        : (Math.round(window._adosiaCooldownMs / 86400000) + 'd');
+      window._adosiaCooldownLabel = cdLabel;
       box.dataset.loaded = '1';
       box.className = 'hw-status show';
       box.innerHTML =
         '<strong>Cardano ' + escapeHtml(bp.network) + ' Plutus V3 Contract Live (Koios)</strong> &middot; ' +
+        'Cooldown: <strong>' + escapeHtml(cdLabel) + '</strong> &middot; ' +
         'Policy: <code class="mono">' + escapeHtml((bp.policy_id || '').slice(0, 16)) + '...</code> &middot; ' +
         'Script: <code class="mono">' + escapeHtml((bp.bond_script_address || '').slice(0, 22)) + '...</code>';
     } catch (_) {}

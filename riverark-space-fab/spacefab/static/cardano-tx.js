@@ -360,8 +360,11 @@ async function requestCooldownOnChain({ walletKey, expectedPkh, expectedAddress,
   }
   const d = Data.from(target.datum);
   const fields = [...d.fields];
-  const validToMs = Date.now() + 10 * 60 * 1000;
-  const unlockTimeMs = validToMs + Number(bp.cooldown_ms || 604_800_000);
+  const cooldownMs = Number(bp.cooldown_ms || 604_800_000);
+  // Use a tighter tx validity window on short Preprod cooldowns so unlock happens promptly
+  const validWindowMs = cooldownMs <= 30 * 60 * 1000 ? 2 * 60 * 1000 : 10 * 60 * 1000;
+  const validToMs = Date.now() + validWindowMs;
+  const unlockTimeMs = validToMs + cooldownMs;
 
   const nextDatum = Data.to(
     new Constr(0, [
@@ -419,6 +422,17 @@ async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, on
   }
   const d = Data.from(target.datum);
   const fields = [...d.fields];
+  const statusConstr = fields[8];
+  const unlockTimeMs = (statusConstr && statusConstr.index === 1 && Array.isArray(statusConstr.fields) && statusConstr.fields.length > 0)
+    ? Number(statusConstr.fields[0])
+    : 0;
+  if (unlockTimeMs > 0 && Date.now() < unlockTimeMs + 5000) {
+    const secsLeft = Math.max(1, Math.ceil((unlockTimeMs + 5000 - Date.now()) / 1000));
+    const mins = Math.floor(secsLeft / 60);
+    const secs = secsLeft % 60;
+    throw new Error('On-chain cooldown has ' + (mins > 0 ? (mins + 'm ' + secs + 's') : (secs + 's')) + ' remaining before Cardano allows Withdraw.');
+  }
+  const validFromMs = unlockTimeMs > 0 ? Math.max(Date.now() - 15 * 1000, unlockTimeMs + 1000) : (Date.now() - 15 * 1000);
   const nextDatum = Data.to(
     new Constr(0, [
       fields[0],
@@ -441,7 +455,7 @@ async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, on
     .collectFrom([target], redeemer)
     .attach.SpendingValidator(validator)
     .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, refAssets)
-    .validFrom(Date.now() - 60 * 1000)
+    .validFrom(validFromMs)
     .addSignerKey(pkh)
     .complete();
 
