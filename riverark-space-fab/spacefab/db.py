@@ -3335,28 +3335,59 @@ class SpaceFabDB:
                 "SELECT user_id FROM operator_accounts WHERE user_id = ?", (uid,)
             ).fetchone()
 
+            # Aggregate ALL authentic live Ref NFT UTxOs per operator_pkh so multiple
+            # UTxOs for the same wallet (e.g. two fast back-to-back locks) sum accurately
+            # instead of overwriting one another.
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
             for u in decoded_utxos or []:
                 upkh = str(u.get("operator_pkh") or "").strip().lower()
                 if not upkh or upkh not in known_pkhs:
                     continue
+                grouped.setdefault(upkh, []).append(u)
+
+            for upkh, utxo_list in grouped.items():
                 if not existing_acct:
                     conn.execute(
                         "INSERT INTO operator_accounts (user_id, shop_name, cardano_address, operator_pkh, updated_at) VALUES (?, '', ?, ?, ?)",
                         (uid, addr_by_pkh.get(upkh, ""), upkh, now),
                     )
                     existing_acct = {"user_id": uid}
-                bond_ll = int(u.get("bond_lovelace") or 0)
-                raw_st = str(u.get("status") or "Active")
-                if raw_st == "Cooldown":
-                    st = "Cooldown"
-                elif raw_st == "Inactive" or bond_ll <= 0:
-                    st = "Retired"
-                else:
+                total_bond_ll = 0
+                has_active = False
+                has_cooldown = False
+                max_unlock_sec: Optional[int] = None
+                primary_tx = ""
+                primary_cip = ""
+                largest_ll = -1
+                for u in utxo_list:
+                    b_ll = int(u.get("bond_lovelace") or 0)
+                    raw_st = str(u.get("status") or "Active")
+                    if b_ll > 0:
+                        total_bond_ll += b_ll
+                        if raw_st == "Cooldown":
+                            has_cooldown = True
+                            u_ms = u.get("cooldown_unlock_ms")
+                            if u_ms:
+                                u_sec = int(u_ms // 1000)
+                                if max_unlock_sec is None or u_sec > max_unlock_sec:
+                                    max_unlock_sec = u_sec
+                        elif raw_st != "Inactive":
+                            has_active = True
+                    if b_ll >= largest_ll:
+                        largest_ll = b_ll
+                        primary_tx = str(u.get("utxo_ref") or "").split("#")[0]
+                        primary_cip = str(u.get("cip68_asset_id") or "")
+
+                if has_active:
                     st = "Active"
-                unlock_ms = u.get("cooldown_unlock_ms")
-                unlock_sec = int(unlock_ms // 1000) if unlock_ms else None
-                tx_h = str(u.get("utxo_ref") or "").split("#")[0]
-                cip_id = str(u.get("cip68_asset_id") or "")
+                    unlock_sec = None
+                elif has_cooldown:
+                    st = "Cooldown"
+                    unlock_sec = max_unlock_sec
+                else:
+                    st = "Retired"
+                    unlock_sec = None
+
                 conn.execute(
                     """
                     INSERT INTO operator_wallet_bonds (
@@ -3372,7 +3403,7 @@ class SpaceFabDB:
                         cip68_asset_id = CASE WHEN excluded.cip68_asset_id != '' THEN excluded.cip68_asset_id ELSE operator_wallet_bonds.cip68_asset_id END,
                         updated_at = excluded.updated_at
                     """,
-                    (uid, upkh, addr_by_pkh.get(upkh, ""), bond_ll, st, unlock_sec, tx_h, cip_id, now),
+                    (uid, upkh, addr_by_pkh.get(upkh, ""), total_bond_ll, st, unlock_sec, primary_tx, primary_cip, now),
                 )
                 synced_count += 1
 

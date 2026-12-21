@@ -4027,6 +4027,7 @@
         bondAda: bondAda,
         activeBondPkh: activeWb ? activeWb.operator_pkh : '',
         activeBondAddress: activeWb ? activeWb.cardano_address : '',
+        expectTopUp: !!(activeWb && Number(activeWb.bond_ada || 0) > 0),
         onProgress: function (msg) { setBondBusy(msg); },
       });
       var fAddr = document.getElementById('opBondAddr');

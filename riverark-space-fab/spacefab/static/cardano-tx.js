@@ -146,10 +146,11 @@ async function initConnectedLucid(preferredWalletKey, onProgress) {
   };
 }
 
-async function findOwnBondUtxo(lucid, Data, operatorBondAddr, operatorPkh, policyId) {
+async function findAllOwnBondUtxos(lucid, Data, operatorBondAddr, operatorPkh, policyId) {
   const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
   const targetPkh = String(operatorPkh || '').toLowerCase();
   const refPrefix = String(policyId || '').toLowerCase() + CIP68_REF_PREFIX;
+  const matches = [];
   for (const u of scriptUtxos) {
     if (!u || !u.datum || !u.assets) continue;
     // Security Audit LOW-2: Require an authentic CIP-68 (100) Reference NFT
@@ -163,13 +164,28 @@ async function findOwnBondUtxo(lucid, Data, operatorBondAddr, operatorPkh, polic
     try {
       const d = Data.from(u.datum);
       if (d && Array.isArray(d.fields) && String(d.fields[0] || '').toLowerCase() === targetPkh) {
-        return u;
+        const bondLov = BigInt(d.fields[3] || 0n);
+        const st = d.fields[8];
+        const statusIdx = st && typeof st.index === 'number' ? st.index : 0;
+        const unlockTimeMs = (statusIdx === 1 && Array.isArray(st.fields) && st.fields.length > 0)
+          ? Number(st.fields[0])
+          : 0;
+        matches.push({
+          utxo: u,
+          datum: d,
+          fields: [...d.fields],
+          bondLov,
+          statusIdx,
+          unlockTimeMs,
+          refUnit: refUnits[0][0],
+        });
       }
     } catch (_) {
       // Ignore unrelated datums at the shared script address
     }
   }
-  return null;
+  matches.sort((a, b) => (b.bondLov > a.bondLov ? 1 : (b.bondLov < a.bondLov ? -1 : 0)));
+  return matches;
 }
 
 function encodePrinterDatum(Data, Constr, fromText, d) {
@@ -188,7 +204,7 @@ function encodePrinterDatum(Data, Constr, fromText, d) {
   );
 }
 
-async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, activeBondPkh, activeBondAddress, onProgress }) {
+async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, activeBondPkh, activeBondAddress, expectTopUp, onProgress }) {
   const report = typeof onProgress === 'function' ? onProgress : () => {};
   const ctx = await initConnectedLucid(walletKey, report);
   const {
@@ -214,18 +230,30 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, acti
     throw new Error('Only one active deposit wallet is allowed per shop. Switch ' + ctx.walletKey.toUpperCase() + ' to wallet ' + tail + ' to top up, or close & withdraw it first to switch wallets.');
   }
 
-  // Check if THIS operator already has a live bond UTxO at the shared protocol-staked script address
-  const existing = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh, policyId);
+  // Check if THIS operator already has one or more live bond UTxOs at the protocol-staked script address
+  const allOwn = await findAllOwnBondUtxos(lucid, Data, operatorBondAddr, pkh, policyId);
+  const existingEntry = allOwn.find((e) => e.bondLov > 0n && e.statusIdx === 0)
+    || allOwn.find((e) => e.bondLov > 0n)
+    || allOwn[0]
+    || null;
 
-  if (existing && existing.datum) {
+  if (!existingEntry && expectTopUp) {
+    throw new Error('Your previous bond transaction is still confirming on Cardano (~20s). Wait a few seconds and click Top Up again so your ADA adds cleanly to the same bond UTxO.');
+  }
+
+  if (existingEntry && existingEntry.utxo && existingEntry.utxo.datum) {
     // TopUp existing account bond on-chain (any positive amount >= 10 ADA)
     if (!rawAda || rawAda < 10) {
       throw new Error('Enter at least 10 ADA to top up your existing bond.');
     }
+    const existing = existingEntry.utxo;
+    const fields = existingEntry.fields;
     const addedLovelace = BigInt(rawAda) * 1_000_000n;
-    const d = Data.from(existing.datum);
-    const fields = [...d.fields];
     const nextBondLov = BigInt(fields[3]) + addedLovelace;
+    const otherTotalLov = allOwn
+      .filter((e) => e !== existingEntry && e.bondLov > 0n)
+      .reduce((acc, e) => acc + e.bondLov, 0n);
+    const totalAllBondLov = nextBondLov + otherTotalLov;
     const nextStatus = nextBondLov >= BigInt(bp.min_bond_lovelace || 200_000_000)
       ? new Constr(0, [])
       : fields[8];
@@ -264,7 +292,8 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, acti
       walletAddress: walletAddr,
       operatorPkh: pkh,
       operatorBondAddr,
-      bondAda: Number(nextBondLov / 1_000_000n),
+      refUnit: existingEntry.refUnit,
+      bondAda: Number(totalAllBondLov / 1_000_000n),
       network: bp.network,
       explorerUrl: bp.explorer_tx_prefix + txHash,
     };
@@ -353,55 +382,80 @@ async function requestCooldownOnChain({ walletKey, expectedPkh, expectedAddress,
     throw new Error('Wrong wallet active in ' + ctx.walletKey.toUpperCase() + '. Switch to wallet ' + tail + ' to start cooldown for this bond.');
   }
 
-  report('Locating your on-chain bond UTxO...');
-  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh, policyId);
-  if (!target || !target.datum) {
-    throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
+  report('Locating your on-chain bond UTxO(s)...');
+  const allOwn = await findAllOwnBondUtxos(lucid, Data, operatorBondAddr, pkh, policyId);
+  const targets = allOwn.filter((e) => e.bondLov > 0n && e.statusIdx !== 1);
+  if (!targets.length) {
+    const alreadyCooling = allOwn.filter((e) => e.bondLov > 0n && e.statusIdx === 1);
+    if (alreadyCooling.length > 0) {
+      const latestUnlock = Math.max(...alreadyCooling.map((e) => e.unlockTimeMs || 0));
+      const totalCoolingAda = Number(alreadyCooling.reduce((a, e) => a + e.bondLov, 0n) / 1_000_000n);
+      return {
+        action: 'RequestCooldown',
+        txHash: alreadyCooling[0].utxo.txHash,
+        unlockTimeMs: latestUnlock,
+        totalBondAda: totalCoolingAda,
+        network: bp.network,
+        explorerUrl: bp.explorer_tx_prefix + alreadyCooling[0].utxo.txHash,
+      };
+    }
+    throw new Error('No live active bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
   }
-  const d = Data.from(target.datum);
-  const fields = [...d.fields];
+
   const cooldownMs = Number(bp.cooldown_ms || 604_800_000);
-  // Use a tighter tx validity window on short Preprod cooldowns so unlock happens promptly
   const validWindowMs = cooldownMs <= 30 * 60 * 1000 ? 2 * 60 * 1000 : 10 * 60 * 1000;
-  const validToMs = Date.now() + validWindowMs;
-  const unlockTimeMs = validToMs + cooldownMs;
+  let lastTxHash = '';
+  let maxUnlockMs = 0;
+  let totalBondLov = 0n;
 
-  const nextDatum = Data.to(
-    new Constr(0, [
-      fields[0],
-      fields[1],
-      fields[2],
-      fields[3],
-      fields[4],
-      fields[5],
-      fields[6],
-      fields[7],
-      new Constr(1, [BigInt(unlockTimeMs)]), // Cooldown { unlock_time }
-    ])
-  );
-  const redeemer = Data.to(new Constr(5, [BigInt(unlockTimeMs)]));
+  for (let i = 0; i < targets.length; i++) {
+    const entry = targets[i];
+    const label = targets.length > 1 ? (' (' + (i + 1) + ' of ' + targets.length + ')') : '';
+    const fields = entry.fields;
+    const validToMs = Date.now() + validWindowMs;
+    const unlockTimeMs = validToMs + cooldownMs;
 
-  report('Building Plutus V3 Cooldown tx...');
-  const tx = await lucid
-    .newTx()
-    .collectFrom([target], redeemer)
-    .attach.SpendingValidator(validator)
-    .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, target.assets)
-    .validTo(validToMs)
-    .addSignerKey(pkh)
-    .complete();
+    const nextDatum = Data.to(
+      new Constr(0, [
+        fields[0],
+        fields[1],
+        fields[2],
+        fields[3],
+        fields[4],
+        fields[5],
+        fields[6],
+        fields[7],
+        new Constr(1, [BigInt(unlockTimeMs)]), // Cooldown { unlock_time }
+      ])
+    );
+    const redeemer = Data.to(new Constr(5, [BigInt(unlockTimeMs)]));
 
-  report('Confirm cooldown in ' + ctx.walletKey.toUpperCase() + '...');
-  const signed = await tx.sign.withWallet().complete();
-  report('Submitting cooldown to ' + bp.network + '...');
-  const txHash = await signed.submit();
+    report('Building Plutus V3 Cooldown tx' + label + '...');
+    const tx = await lucid
+      .newTx()
+      .collectFrom([entry.utxo], redeemer)
+      .attach.SpendingValidator(validator)
+      .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, entry.utxo.assets)
+      .validTo(validToMs)
+      .addSignerKey(pkh)
+      .complete();
+
+    report('Confirm cooldown' + label + ' in ' + ctx.walletKey.toUpperCase() + '...');
+    const signed = await tx.sign.withWallet().complete();
+    report('Submitting cooldown' + label + ' to ' + bp.network + '...');
+    lastTxHash = await signed.submit();
+    if (unlockTimeMs > maxUnlockMs) maxUnlockMs = unlockTimeMs;
+    totalBondLov += entry.bondLov;
+  }
+
   return {
     action: 'RequestCooldown',
-    txHash,
-    unlockTimeMs,
-    totalBondAda: Number(BigInt(fields[3]) / 1_000_000n),
+    txHash: lastTxHash,
+    unlockTimeMs: maxUnlockMs,
+    txCount: targets.length,
+    totalBondAda: Number(totalBondLov / 1_000_000n),
     network: bp.network,
-    explorerUrl: bp.explorer_tx_prefix + txHash,
+    explorerUrl: bp.explorer_tx_prefix + lastTxHash,
   };
 }
 
@@ -415,61 +469,72 @@ async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, on
     throw new Error('Wrong wallet active in ' + ctx.walletKey.toUpperCase() + '. Switch to wallet ' + tail + ' to withdraw this bond.');
   }
 
-  report('Locating your on-chain bond UTxO...');
-  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh, policyId);
-  if (!target || !target.datum) {
-    throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
+  report('Locating your cooldown bond UTxO(s)...');
+  const allOwn = await findAllOwnBondUtxos(lucid, Data, operatorBondAddr, pkh, policyId);
+  const targets = allOwn.filter((e) => e.bondLov > 0n && e.statusIdx === 1);
+  if (!targets.length) {
+    throw new Error('No Cooldown bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
   }
-  const d = Data.from(target.datum);
-  const fields = [...d.fields];
-  const statusConstr = fields[8];
-  const unlockTimeMs = (statusConstr && statusConstr.index === 1 && Array.isArray(statusConstr.fields) && statusConstr.fields.length > 0)
-    ? Number(statusConstr.fields[0])
-    : 0;
-  if (unlockTimeMs > 0 && Date.now() < unlockTimeMs + 5000) {
-    const secsLeft = Math.max(1, Math.ceil((unlockTimeMs + 5000 - Date.now()) / 1000));
-    const mins = Math.floor(secsLeft / 60);
-    const secs = secsLeft % 60;
-    throw new Error('On-chain cooldown has ' + (mins > 0 ? (mins + 'm ' + secs + 's') : (secs + 's')) + ' remaining before Cardano allows Withdraw.');
+
+  for (const entry of targets) {
+    if (entry.unlockTimeMs > 0 && Date.now() < entry.unlockTimeMs + 5000) {
+      const secsLeft = Math.max(1, Math.ceil((entry.unlockTimeMs + 5000 - Date.now()) / 1000));
+      const mins = Math.floor(secsLeft / 60);
+      const secs = secsLeft % 60;
+      throw new Error('On-chain cooldown has ' + (mins > 0 ? (mins + 'm ' + secs + 's') : (secs + 's')) + ' remaining before Cardano allows Withdraw.');
+    }
   }
-  const validFromMs = unlockTimeMs > 0 ? Math.max(Date.now() - 15 * 1000, unlockTimeMs + 1000) : (Date.now() - 15 * 1000);
-  const nextDatum = Data.to(
-    new Constr(0, [
-      fields[0],
-      fields[1],
-      fields[2],
-      0n,
-      fields[4],
-      fields[5],
-      fields[6],
-      fields[7],
-      new Constr(2, []), // Inactive
-    ])
-  );
-  const redeemer = Data.to(new Constr(6, [])); // Withdraw
-  const refAssets = { ...target.assets, lovelace: MIN_REF_UTXO_LOVELACE };
 
-  report('Building Plutus V3 Withdraw tx...');
-  const tx = await lucid
-    .newTx()
-    .collectFrom([target], redeemer)
-    .attach.SpendingValidator(validator)
-    .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, refAssets)
-    .validFrom(validFromMs)
-    .addSignerKey(pkh)
-    .complete();
+  let lastTxHash = '';
+  let withdrawnLov = 0n;
+  for (let i = 0; i < targets.length; i++) {
+    const entry = targets[i];
+    const label = targets.length > 1 ? (' (' + (i + 1) + ' of ' + targets.length + ')') : '';
+    const fields = entry.fields;
+    const validFromMs = entry.unlockTimeMs > 0
+      ? Math.max(Date.now() - 15 * 1000, entry.unlockTimeMs + 1000)
+      : (Date.now() - 15 * 1000);
+    const nextDatum = Data.to(
+      new Constr(0, [
+        fields[0],
+        fields[1],
+        fields[2],
+        0n,
+        fields[4],
+        fields[5],
+        fields[6],
+        fields[7],
+        new Constr(2, []), // Inactive
+      ])
+    );
+    const redeemer = Data.to(new Constr(6, [])); // Withdraw
+    const refAssets = { ...entry.utxo.assets, lovelace: MIN_REF_UTXO_LOVELACE };
 
-  report('Confirm withdraw in ' + ctx.walletKey.toUpperCase() + '...');
-  const signed = await tx.sign.withWallet().complete();
-  report('Submitting withdraw to ' + bp.network + '...');
-  const txHash = await signed.submit();
+    report('Building Plutus V3 Withdraw tx' + label + '...');
+    const tx = await lucid
+      .newTx()
+      .collectFrom([entry.utxo], redeemer)
+      .attach.SpendingValidator(validator)
+      .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, refAssets)
+      .validFrom(validFromMs)
+      .addSignerKey(pkh)
+      .complete();
+
+    report('Confirm withdraw' + label + ' in ' + ctx.walletKey.toUpperCase() + '...');
+    const signed = await tx.sign.withWallet().complete();
+    report('Submitting withdraw' + label + ' to ' + bp.network + '...');
+    lastTxHash = await signed.submit();
+    withdrawnLov += entry.bondLov;
+  }
+
   return {
     action: 'Withdraw',
-    txHash,
+    txHash: lastTxHash,
+    txCount: targets.length,
     walletAddress: walletAddr,
-    withdrawnAda: Number(BigInt(fields[3]) / 1_000_000n),
+    withdrawnAda: Number(withdrawnLov / 1_000_000n),
     network: bp.network,
-    explorerUrl: bp.explorer_tx_prefix + txHash,
+    explorerUrl: bp.explorer_tx_prefix + lastTxHash,
   };
 }
 
