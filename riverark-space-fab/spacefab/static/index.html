@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221j" />
+  <link rel="stylesheet" href="/styles.css?v=20261221k" />
 </head>
 <body>
   <header class="topbar">
@@ -950,91 +950,67 @@
         </div>
       </div>
 
-      <!-- Sub-view 3: Funded Test-Print Bounty Pool -> Upload Photo Evidence -> Claim ADA -->
+      <!-- Sub-view 3: Test-Print & Earn (Clean Centered Tabbed Interface) -->
       <div id="opSub-qc" class="op-subpanel">
-        <div class="panel" style="margin-bottom:18px">
-          <div class="panel-head" style="margin-bottom:12px">
-            <div>
-              <h2>Test-Print Bounty Pool (Earn &amp; Claim Real ADA)</h2>
-              <p>Test-print catalog designs on your printer, upload photo evidence, and claim ADA directly from the funded smart contract pool.</p>
+        <div class="shop-settings-wrap">
+          <div class="wallet-b-stats" style="margin-bottom:16px">
+            <div class="wallet-b-stat">
+              <span>Funded Pool</span>
+              <strong id="bpAvailAda" class="num" style="color:#7dd3fc">0 ADA</strong>
             </div>
-            <div class="op-stat-pills">
-              <div class="op-stat-pill"><span>Funded Pool</span><strong id="bpAvailAda" class="num blue">0 ADA</strong></div>
-              <div class="op-stat-pill"><span>Your Claimable</span><strong id="bpMyClaimable" class="num green">0 ADA</strong></div>
-              <div class="op-stat-pill"><span>Claimed</span><strong id="bpMyClaimed" class="num">0 ADA</strong></div>
+            <div class="wallet-b-stat">
+              <span>Your Claimable</span>
+              <strong id="bpMyClaimable" class="num good">0 ADA</strong>
             </div>
-          </div>
-
-          <div class="bp-claim-bar">
-            <div class="bp-claim-dest">
-              <label class="f-lbl">Claim Destination</label>
-              <select id="bpClaimDest">
-                <option value="wallet">Claim ADA to My Cardano Wallet (Signed Voucher)</option>
-                <option value="account_bond">Apply Directly to My Account ADA Bond</option>
-                <option value="royalty_gas">Apply Directly to My Wallet B (Royalty Gas)</option>
-              </select>
-            </div>
-            <div class="bp-claim-addr">
-              <label class="f-lbl">Cardano Payout Address</label>
-              <input id="bpClaimAddr" type="text" placeholder="addr1... or addr_test1..." />
-            </div>
-            <div style="display:flex;align-items:flex-end">
-              <button id="btnClaimEarnedAda" class="btn btn-green" style="width:auto;padding:10px 18px" type="button">Claim Earned ADA</button>
+            <div class="wallet-b-stat">
+              <span>Claimed Total</span>
+              <strong id="bpMyClaimed" class="num">0 ADA</strong>
             </div>
           </div>
-          <div id="bpClaimResult" class="hw-status" style="margin-top:10px"></div>
 
-          <details id="bpAdminFundDrawer" class="pdp-drawer" style="margin-top:14px;display:none">
-            <summary class="pdp-drawer-sum">
-              <span class="pdp-drawer-title">Admin Only: Fund Test-Print Bounty Pool (Deposit ADA into Contract)</span>
-              <span class="pdp-drawer-val">5 ADA per photo-verified test print</span>
-            </summary>
-            <div class="pdp-drawer-body">
-              <form id="bpDepositForm" class="op-form-grid">
-                <div>
-                  <label class="f-lbl">Deposit Amount (ADA)</label>
-                  <input id="bpDepositAda" type="number" min="5" step="1" value="100" required />
-                </div>
-                <div>
-                  <label class="f-lbl">Cardano Deposit Tx Hash (optional on staging)</label>
-                  <input id="bpDepositTx" type="text" placeholder="64-hex tx hash from testnet/mainnet" />
-                </div>
-                <div>
-                  <label class="f-lbl">Note</label>
-                  <input id="bpDepositNotes" type="text" placeholder="e.g. Preprod/Mainnet launch test-print pool" />
-                </div>
-                <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">
-                  <button id="btnDepositPoolOnChain" class="btn btn-cta btn-sm" style="width:auto;padding:9px 14px" type="button">Sign &amp; Deposit On-Chain (Wallet)</button>
-                  <button class="btn btn-secondary btn-sm" style="width:auto;padding:9px 14px" type="submit">Record Deposit</button>
-                </div>
-              </form>
-              <div id="bpDepositOnChainStatus" class="hw-status" style="margin-top:10px"></div>
-            </div>
-          </details>
-        </div>
+          <div class="shop-subtabs" role="tablist" aria-label="Test-Print &amp; Earn sections">
+            <button id="qcTabBtn-submit" class="shop-subtab active" type="button" role="tab" aria-selected="true" data-qc-tab="submit">
+              <span>Submit Print</span>
+              <span class="shop-tab-pill ok">+5 ADA</span>
+            </button>
+            <button id="qcTabBtn-claim" class="shop-subtab" type="button" role="tab" aria-selected="false" data-qc-tab="claim">
+              <span>Claim ADA</span>
+              <span id="qcTabPill-claim" class="shop-tab-pill" style="display:none"></span>
+            </button>
+            <button id="qcTabBtn-history" class="shop-subtab" type="button" role="tab" aria-selected="false" data-qc-tab="history">
+              <span>My Claims</span>
+              <span id="qcTabPill-history" class="shop-tab-pill" style="display:none"></span>
+            </button>
+            <button id="bpAdminFundTabBtn" class="shop-subtab" type="button" role="tab" aria-selected="false" data-qc-tab="fund" style="display:none">
+              <span>Fund Pool</span>
+            </button>
+          </div>
 
-        <div class="ops-grid">
-          <div class="panel">
-            <div class="panel-head">
+          <!-- 1. SUBMIT TEST PRINT -->
+          <div id="qcSection-submit" class="panel shop-card qc-tab-pane active" data-qc-pane="submit">
+            <div class="panel-head" style="margin-bottom:14px">
               <div>
-                <h2>Submit Test-Print Photo Evidence</h2>
-                <p>Print a design, upload a clear photo of the finished part, and earn <strong>+5 ADA</strong> from the funded pool.</p>
+                <h2>Submit Test-Print Photo</h2>
+                <p>Print 1 or more catalog designs on your bed, upload a clear photo, and earn <strong>+5 ADA</strong> per verified test print.</p>
               </div>
             </div>
             <form id="evidenceSubmitForm">
               <div class="field-grid" style="margin-bottom:12px">
                 <div class="field-full">
-                  <label class="f-lbl">Catalog Design / Kit (add 1 or multiple to print on the same bed)</label>
+                  <label class="f-lbl">Catalog Design / Kit (add 1 or multiple parts for the same bed)</label>
                   <div style="display:flex;gap:8px;align-items:center">
                     <select id="opQcDesignSelect" style="flex:1"></select>
                     <button id="btnAddTestBedItem" class="btn btn-secondary btn-sm" style="white-space:nowrap" type="button">+ Add to Bed</button>
                   </div>
                   <div id="testBedChips" class="test-bed-chips" style="margin-top:8px"></div>
-                  <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                    <button id="btnDownloadTestPlateZip" class="btn btn-secondary btn-sm" type="button">Download Combined Test Plate (.ZIP)</button>
+                  <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                    <button id="btnDownloadTestPlateZip" class="btn btn-secondary btn-sm" type="button">Download Test Plate (.ZIP)</button>
                     <span id="testBedHint" style="font-size:0.74rem;color:var(--text-3)">Add multiple parts to print on one bed, then upload 1 photo of the finished bed.</span>
                   </div>
                 </div>
+              </div>
+
+              <div class="op-form-grid" style="margin-bottom:12px">
                 <div>
                   <label class="f-lbl">Filament Used</label>
                   <select id="evMaterial">
@@ -1053,25 +1029,29 @@
                   <label class="f-lbl">Fit &amp; Tolerance</label>
                   <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
                 </div>
+              </div>
+
+              <div class="field-grid" style="margin-bottom:14px">
                 <div class="field-full">
-                  <label class="f-lbl">Photo Evidence of Completed Print (PNG / JPG / WebP)</label>
+                  <label class="f-lbl">Finished Print Photo (PNG / JPG / WebP)</label>
                   <input id="evPhotoInput" type="file" accept=".png,.jpg,.jpeg,.webp" required />
                   <div id="evPhotoPreviewWrap" style="display:none;margin-top:8px">
                     <img id="evPhotoPreview" alt="Test print preview" style="max-height:140px;border-radius:10px;border:1px solid var(--border)" />
                   </div>
                 </div>
                 <div class="field-full">
-                  <label class="f-lbl">Print Notes (layer height, nozzle, tolerances)</label>
+                  <label class="f-lbl">Print Notes (optional)</label>
                   <input id="btNotes" type="text" placeholder="e.g. 0.20mm PETG on Bambu X1C, clean snap fit, no supports" />
                 </div>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-cta btn-sm" style="width:auto;padding:9px 16px" type="submit">Submit Photo Proof (+5 ADA)</button>
-                <button id="btnFlagCadDefect" class="btn btn-danger btn-sm" type="button">Flag CAD Defect</button>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                <button id="btnFlagCadDefect" class="btn btn-secondary btn-sm" type="button">Flag CAD Defect</button>
+                <button class="btn btn-cta btn-sm" style="width:auto;padding:10px 20px" type="submit">Submit Photo Proof (+5 ADA)</button>
               </div>
             </form>
 
-            <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none;margin-top:12px">
+            <form id="cadDefectForm" class="inline-action-form danger-form" style="display:none;margin-top:14px">
               <div class="iaf-title">Flag CAD Defect (Bond Protected)</div>
               <input id="cdReason" type="text" placeholder="Describe the geometry/clearance issue..." required />
               <div style="display:flex;gap:8px;margin-top:8px">
@@ -1081,20 +1061,46 @@
             </form>
           </div>
 
-          <div class="panel">
-            <div class="panel-head">
+          <!-- 2. CLAIM EARNED ADA -->
+          <div id="qcSection-claim" class="panel shop-card qc-tab-pane" data-qc-pane="claim">
+            <div class="panel-head" style="margin-bottom:14px">
               <div>
-                <h2>Your Test-Print Claims &amp; Proofs</h2>
-                <p>Photo-hashed claims and Ed25519 shipment attestations.</p>
+                <h2>Claim Earned ADA</h2>
+                <p>Claim your verified test-print ADA directly to your Cardano wallet, Account Bond, or Wallet B gas.</p>
+              </div>
+            </div>
+            <div class="field-grid" style="margin-bottom:14px">
+              <div>
+                <label class="f-lbl" for="bpClaimDest">Claim Destination</label>
+                <select id="bpClaimDest">
+                  <option value="wallet">Cardano Wallet (Signed Voucher)</option>
+                  <option value="account_bond">Apply to Account ADA Bond (Wallet A)</option>
+                  <option value="royalty_gas">Apply to Royalty Gas (Wallet B)</option>
+                </select>
+              </div>
+              <div>
+                <label class="f-lbl" for="bpClaimAddr">Cardano Payout Address</label>
+                <input id="bpClaimAddr" type="text" placeholder="addr1... or addr_test1..." />
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <button id="btnClaimEarnedAda" class="btn btn-green" style="width:auto;padding:10px 22px" type="button">Claim Earned ADA</button>
+            </div>
+            <div id="bpClaimResult" class="hw-status" style="margin-top:12px"></div>
+          </div>
+
+          <!-- 3. MY CLAIMS & PROOFS -->
+          <div id="qcSection-history" class="panel shop-card qc-tab-pane" data-qc-pane="history">
+            <div class="panel-head" style="margin-bottom:14px">
+              <div>
+                <h2>Your Test-Print Claims</h2>
+                <p>Photo-hashed test-print submissions and claim receipts.</p>
               </div>
             </div>
             <div id="bpClaimsList" style="margin-bottom:14px"></div>
-            <details class="pdp-drawer">
-              <summary class="pdp-drawer-sum">
-                <span class="pdp-drawer-title">Signed Shipment Attestations</span>
-                <span class="pdp-drawer-val">Oracle Ed25519 Proofs</span>
-              </summary>
-              <div class="pdp-drawer-body">
+            <details class="shop-inline-details">
+              <summary>Signed Shipment Attestations (Oracle Ed25519 Proofs)</summary>
+              <div class="shop-inline-details-body">
                 <div class="oracle-key-box">
                   <span class="oracle-key-lbl">Oracle vkey</span>
                   <span id="oracleVkey" class="mono"></span>
@@ -1102,6 +1108,49 @@
                 <div id="attestationsList"></div>
               </div>
             </details>
+          </div>
+
+          <!-- 4. ADMIN ONLY: FUND TEST-PRINT BOUNTY POOL -->
+          <div id="bpAdminFundDrawer" class="panel shop-card qc-tab-pane" data-qc-pane="fund">
+            <div class="panel-head" style="margin-bottom:14px">
+              <div>
+                <h2>Fund Test-Print Bounty Pool <span class="wallet-role-tag">Admin</span></h2>
+                <p>Deposit ADA into the bounty pool smart contract (pays 5 ADA per verified test print).</p>
+              </div>
+            </div>
+            <form id="bpDepositForm">
+              <div class="bond-action-row" style="margin-bottom:12px">
+                <div class="bond-amt-group">
+                  <div class="bond-pills">
+                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="50">50 ADA</button>
+                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill active" data-quick-pool="100">100 ADA</button>
+                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="250">250 ADA</button>
+                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="500">500 ADA</button>
+                  </div>
+                  <input id="bpDepositAda" type="number" min="5" step="1" value="100" aria-label="Pool deposit ADA" required style="width:105px" />
+                </div>
+                <button id="btnDepositPoolOnChain" class="btn btn-cta" style="width:auto;padding:10px 20px" type="button">Fund Pool with Wallet</button>
+              </div>
+              <div id="bpDepositOnChainStatus" class="hw-status" style="margin-bottom:12px"></div>
+              <details class="shop-inline-details">
+                <summary>Advanced (record manual CLI deposit)</summary>
+                <div class="shop-inline-details-body">
+                  <div class="field-grid">
+                    <div>
+                      <label class="f-lbl" for="bpDepositTx">Cardano Deposit Tx Hash</label>
+                      <input id="bpDepositTx" type="text" placeholder="64-hex tx hash" />
+                    </div>
+                    <div>
+                      <label class="f-lbl" for="bpDepositNotes">Note</label>
+                      <input id="bpDepositNotes" type="text" placeholder="e.g. Preprod/Mainnet launch pool" />
+                    </div>
+                  </div>
+                  <div style="margin-top:10px;display:flex;justify-content:flex-end">
+                    <button class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px" type="submit">Record CLI Deposit</button>
+                  </div>
+                </div>
+              </details>
+            </form>
           </div>
         </div>
       </div>
@@ -1904,8 +1953,9 @@
       <div id="licStepPay" style="display:none">
         <div id="licPayHeader" class="lic-pay-head"></div>
         <div class="lic-rail-tabs">
-          <button id="btnLicRailRa" class="lic-rail-btn active" type="button">riverArk (Cash App &amp; Bitcoin)</button>
+          <button id="btnLicRailRa" class="lic-rail-btn active" type="button">riverArk</button>
           <button id="btnLicRailCard" class="lic-rail-btn" type="button">Card / Apple Pay</button>
+          <button id="btnLicRailAdo" class="lic-rail-btn" type="button">ADO Token</button>
         </div>
 
         <div id="licRailRaBody">
@@ -1922,6 +1972,27 @@
         <div id="licRailCardBody" style="display:none">
           <p id="licCardNote" style="font-size:0.8rem;color:#94a3b8;margin:8px 0 12px"></p>
           <button id="btnLicPayCard" class="btn btn-cta" type="button">Pay with Card / Apple Pay</button>
+        </div>
+
+        <div id="licRailAdoBody" style="display:none">
+          <div id="licAdoSummary" class="ado-pay-box"></div>
+          <div id="licAdoAddrBox" class="wallet-b-addr-row" style="display:none;margin-bottom:10px">
+            <span class="wallet-b-addr-lbl">ADO Deposit Wallet</span>
+            <span id="licAdoAddrText" class="mono"></span>
+            <button id="btnCopyAdoAddr" class="btn btn-secondary btn-sm" type="button" style="padding:4px 9px;font-size:0.72rem">Copy</button>
+          </div>
+          <button id="btnLicPayAdoWallet" class="btn btn-cta" type="button">Pay with Cardano Wallet (ADO)</button>
+          <button id="btnLicPayAdoSandbox" class="btn btn-secondary btn-sm" style="width:100%;margin-top:8px;display:none" type="button">Test ADO Unlock (Staging Sandbox)</button>
+          <details id="licAdoManualDrawer" class="shop-inline-details" style="margin-top:10px">
+            <summary>Sent ADO from another wallet? Paste Tx Hash to unlock</summary>
+            <div class="shop-inline-details-body">
+              <div style="display:flex;gap:8px;align-items:center">
+                <input id="licAdoTxInput" type="text" placeholder="64-hex Cardano tx hash" style="flex:1" />
+                <button id="btnLicVerifyAdoTx" class="btn btn-green btn-sm" type="button" style="white-space:nowrap">Verify &amp; Unlock</button>
+              </div>
+            </div>
+          </details>
+          <div id="licAdoStatus" class="hw-status" style="margin-top:10px"></div>
         </div>
       </div>
 
@@ -1952,7 +2023,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221j"></script>
-  <script src="/app.js?v=20261221j"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221k"></script>
+  <script src="/app.js?v=20261221k"></script>
 </body>
 </html>

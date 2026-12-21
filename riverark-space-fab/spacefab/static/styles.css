@@ -5635,12 +5635,30 @@ details.co-adv-drawer {
   color: #fbbf24;
 }
 .shop-tab-pane,
-.des-tab-pane {
+.des-tab-pane,
+.qc-tab-pane {
   display: none;
 }
 .shop-tab-pane.active,
-.des-tab-pane.active {
+.des-tab-pane.active,
+.qc-tab-pane.active {
   display: block;
+}
+.ado-pay-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.82rem;
+  color: #cbd5e1;
+}
+.ado-pay-box strong.ado-amt {
+  font-size: 1.15rem;
+  color: #7dd3fc;
 }
 .wallet-role-tag {
   display: inline-block;

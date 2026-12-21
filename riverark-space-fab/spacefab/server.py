@@ -8,6 +8,7 @@ import html
 import io
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import re
@@ -33,6 +34,7 @@ from .cardano_bond import (
     fetch_address_ada_balance,
     fetch_bond_utxos,
     hash32,
+    verify_ado_payment_tx,
 )
 from .cardano_cbor import derive_base_script_address, extract_stake_key_hash
 from .db import SpaceFabDB, compute_slash_multiplier, estimate_transit_hours
@@ -2138,6 +2140,38 @@ class SpaceFabApp:
         )
         return self._format_license_checkout_payload(rec, payouts, is_sandbox=is_sandbox, provider_id=provider_id)
 
+    def _ado_payment_config(self, price_usd: float) -> Dict[str, Any]:
+        deposit_addr = os.environ.get("ADOSIA_ADO_DEPOSIT_ADDRESS", "").strip()
+        policy_id = os.environ.get("ADOSIA_ADO_POLICY_ID", "").strip().lower()
+        raw_name = os.environ.get("ADOSIA_ADO_ASSET_NAME", "41444f").strip()
+        # Allow either hex ("41444f") or ASCII ("ADO")
+        try:
+            bytes.fromhex(raw_name)
+            asset_name_hex = raw_name.lower()
+        except ValueError:
+            asset_name_hex = raw_name.encode("utf-8").hex()
+        decimals = max(0, min(12, int(os.environ.get("ADOSIA_ADO_DECIMALS", "0") or "0")))
+        ado_usd = max(0.0001, float(os.environ.get("ADOSIA_ADO_USD", "0.02") or "0.02"))
+        net = (os.environ.get("ADOSIA_ADO_NETWORK") or os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+        if net not in ("preprod", "mainnet"):
+            net = "preprod"
+        ado_tokens = max(1, int(math.ceil(max(0.01, float(price_usd)) / ado_usd)))
+        ado_raw_units = int(ado_tokens * (10 ** decimals))
+        return {
+            "enabled": bool(deposit_addr),
+            "live": bool(deposit_addr and policy_id),
+            "deposit_address": deposit_addr,
+            "policy_id": policy_id,
+            "asset_name_hex": asset_name_hex,
+            "unit": (policy_id + asset_name_hex) if policy_id else "",
+            "decimals": decimals,
+            "usd_rate": ado_usd,
+            "amount_ado": ado_tokens,
+            "raw_units": ado_raw_units,
+            "network": net,
+            "network_title": "Mainnet" if net == "mainnet" else "Preprod",
+        }
+
     def _format_license_checkout_payload(
         self,
         rec: Dict[str, Any],
@@ -2151,6 +2185,7 @@ class SpaceFabApp:
         if is_sandbox is None:
             is_sandbox = not bool(str(p.get("designer_riverark_api_key") or "").strip())
         dual = compute_dual_rail_pricing(float(rec.get("price_usd") or 0.0))
+        ado_cfg = self._ado_payment_config(float(rec.get("price_usd") or 0.0))
         is_paid = rec.get("payment_status") == "paid"
         download_url = (
             f"/api/licenses/{rec['license_id']}/download?token={rec['download_token']}"
@@ -2173,6 +2208,7 @@ class SpaceFabApp:
                 "designer_has_riverark": bool(p.get("has_riverark")),
                 "designer_has_stripe": bool(p.get("has_stripe")),
                 "dual_rail": dual,
+                "ado": ado_cfg,
             },
         }
 
@@ -2203,6 +2239,53 @@ class SpaceFabApp:
         payload = self._format_license_checkout_payload(rec, payouts)
         payload["stripe_intent"] = intent
         return payload
+
+    def pay_license_with_ado(
+        self,
+        license_id: str,
+        tx_hash: str = "",
+        sandbox: bool = False,
+    ) -> Dict[str, Any]:
+        """Verify an on-chain Cardano ADO (Adosia Token) transfer to unlock instant .STL download."""
+        rec = self.db.get_digital_license(license_id)
+        if not rec:
+            raise KeyError(f"License not found: {license_id}")
+        if rec["payment_status"] == "paid":
+            return self._format_license_checkout_payload(rec)
+        ado_cfg = self._ado_payment_config(float(rec.get("price_usd") or 0.0))
+        cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
+        clean_tx = str(tx_hash or "").strip().lower().removeprefix("0x")
+        if ado_cfg["enabled"]:
+            if not clean_tx:
+                raise ValueError("Provide the Cardano transaction hash confirming your ADO transfer.")
+            # Prevent reusing the same ADO tx hash across multiple licenses
+            existing = self.db.find_license_by_payment_ref(f"ado:{clean_tx}")
+            if existing and existing.get("license_id") != license_id:
+                raise ValueError("That Cardano transaction hash was already redeemed for another license.")
+            verified = verify_ado_payment_tx(
+                tx_hash=clean_tx,
+                deposit_address=ado_cfg["deposit_address"],
+                policy_id=ado_cfg["policy_id"],
+                asset_name_hex=ado_cfg["asset_name_hex"],
+                min_raw_units=ado_cfg["raw_units"],
+                network=ado_cfg["network"],
+            )
+            rec = self.db.mark_digital_license_paid(
+                license_id,
+                payment_rail="cardano_ado",
+                stripe_payment_intent_id=f"ado:{verified['tx_hash']}",
+            )
+            payload = self._format_license_checkout_payload(rec)
+            payload["ado_verification"] = verified
+            return payload
+        if sandbox and cur_env in ("development", "staging"):
+            rec = self.db.mark_digital_license_paid(
+                license_id,
+                payment_rail="cardano_ado_sandbox",
+                stripe_payment_intent_id=f"ado_sandbox:{clean_tx or license_id}",
+            )
+            return self._format_license_checkout_payload(rec)
+        raise ValueError("ADO deposit wallet is not configured yet on this server. Set ADOSIA_ADO_DEPOSIT_ADDRESS.")
 
     def confirm_sandbox_license(self, license_id: str) -> Dict[str, Any]:
         rec = self.db.get_digital_license(license_id)
@@ -4229,6 +4312,17 @@ def make_handler(app: SpaceFabApp):
                     res = app.pay_license_with_card(
                         m_lic_card.group(1),
                         card_method=str(body.get("method") or "card"),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                m_lic_ado = re.match(r"^/api/licenses/([^/]+)/pay-ado$", path)
+                if m_lic_ado:
+                    body = self._read_json()
+                    res = app.pay_license_with_ado(
+                        m_lic_ado.group(1),
+                        tx_hash=str(body.get("tx_hash") or ""),
+                        sandbox=bool(body.get("sandbox", False)),
                     )
                     self._send_json(200, res)
                     return

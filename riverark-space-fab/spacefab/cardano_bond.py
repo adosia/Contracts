@@ -664,6 +664,71 @@ def fetch_address_ada_balance(
     return round(lovelace / LOVELACE_PER_ADA, 2)
 
 
+def verify_ado_payment_tx(
+    tx_hash: str,
+    deposit_address: str,
+    policy_id: str,
+    asset_name_hex: str,
+    min_raw_units: int,
+    network: str = "mainnet",
+    api_key: Optional[str] = None,
+    endpoint_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Verify via Koios that a confirmed Cardano tx delivered >= min_raw_units of ADO to deposit_address."""
+    clean_tx = str(tx_hash or "").strip().lower().removeprefix("0x")
+    if len(clean_tx) != 64:
+        raise ValueError("Transaction hash must be a 64-character hex Cardano tx hash.")
+    try:
+        bytes.fromhex(clean_tx)
+    except ValueError as exc:
+        raise ValueError("Invalid hex Cardano transaction hash.") from exc
+
+    dest = str(deposit_address or "").strip()
+    pol = str(policy_id or "").strip().lower()
+    aname = str(asset_name_hex or "").strip().lower()
+    net = (network or os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+    base = (endpoint_url or os.environ.get("KOIOS_URL") or KOIOS_URLS.get(net, KOIOS_URLS["preprod"])).rstrip("/")
+    token = api_key or os.environ.get("KOIOS_API_KEY", "").strip()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    body = json.dumps({"_tx_hashes": [clean_tx]}).encode("utf-8")
+    req = urlrequest.Request(f"{base}/tx_info", data=body, headers=headers, method="POST")
+    with urlrequest.urlopen(req, timeout=14) as resp:
+        rows = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Transaction not yet indexed on Cardano. Wait ~20 seconds for block confirmation and retry.")
+
+    tx = rows[0]
+    received_raw = 0
+    for out in tx.get("outputs") or []:
+        paddr = out.get("payment_addr") or {}
+        bech = str(paddr.get("bech32") or out.get("address") or "").strip()
+        if bech != dest:
+            continue
+        if pol:
+            for asset in out.get("asset_list") or []:
+                a_pol = str(asset.get("policy_id") or "").strip().lower()
+                a_name = str(asset.get("asset_name") or "").strip().lower()
+                if a_pol == pol and (not aname or a_name == aname):
+                    received_raw += int(asset.get("quantity") or 0)
+        else:
+            received_raw += int(out.get("value") or 0)
+
+    if received_raw < int(min_raw_units):
+        raise ValueError(
+            f"Transaction {clean_tx[:12]}... sent {received_raw} ADO units to deposit wallet, "
+            f"but at least {int(min_raw_units)} units are required."
+        )
+    return {
+        "verified": True,
+        "tx_hash": clean_tx,
+        "deposit_address": dest,
+        "received_raw_units": received_raw,
+        "block_height": tx.get("block_height"),
+    }
+
+
 def _normalize_koios_utxos(rows: list) -> list:
     out = []
     for r in rows or []:

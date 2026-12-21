@@ -567,6 +567,43 @@ async function depositBountyPoolOnChain({ walletKey, amountAda }) {
   };
 }
 
+async function sendAdoTokensOnChain({ walletKey, depositAddress, adoUnit, adoRawUnits, licenseId, onProgress }) {
+  const report = typeof onProgress === 'function' ? onProgress : () => {};
+  if (!depositAddress) {
+    throw new Error('ADO deposit wallet is not configured on this server yet.');
+  }
+  const ctx = await initConnectedLucid(walletKey, report);
+  const { bp, lucid, walletAddr } = ctx;
+  const units = BigInt(adoRawUnits || 0);
+  if (units <= 0n) {
+    throw new Error('ADO token amount must be greater than zero.');
+  }
+  const assets = adoUnit
+    ? { lovelace: 2_000_000n, [adoUnit]: units }
+    : { lovelace: units };
+
+  report('Building Cardano ADO payment tx...');
+  let txBuilder = lucid.newTx().pay.ToAddress(depositAddress, assets);
+  if (licenseId) {
+    txBuilder = txBuilder.attachMetadata(674, { msg: ['Adosia STL License ' + String(licenseId)] });
+  }
+  const tx = await txBuilder.complete();
+
+  report('Confirm ADO payment in ' + ctx.walletKey.toUpperCase() + '...');
+  const signed = await tx.sign.withWallet().complete();
+  report('Submitting ADO payment to Cardano ' + bp.network + '...');
+  const txHash = await signed.submit();
+  return {
+    action: 'PayADO',
+    txHash,
+    walletAddress: walletAddr,
+    depositAddress,
+    adoRawUnits: units.toString(),
+    network: bp.network,
+    explorerUrl: bp.explorer_tx_prefix + txHash,
+  };
+}
+
 window.AdosiaCardanoTx = {
   fetchCardanoBlueprint,
   preloadCryptoLibs,
@@ -575,4 +612,5 @@ window.AdosiaCardanoTx = {
   requestCooldownOnChain,
   withdrawBondOnChain,
   depositBountyPoolOnChain,
+  sendAdoTokensOnChain,
 };

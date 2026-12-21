@@ -2148,13 +2148,61 @@
         claimBtn.disabled = myC <= 0;
         claimBtn.textContent = myC > 0 ? ('Claim ' + myC + ' ADA Now') : 'Claim Earned ADA';
       }
-      var fundDrawer = document.getElementById('bpAdminFundDrawer');
-      if (fundDrawer) {
-        fundDrawer.style.display = pool.is_admin ? 'block' : 'none';
+      var claimTabPill = document.getElementById('qcTabPill-claim');
+      if (claimTabPill) {
+        if (myC > 0) {
+          claimTabPill.style.display = 'inline-flex';
+          claimTabPill.className = 'shop-tab-pill ok';
+          claimTabPill.textContent = myC + ' ADA';
+        } else {
+          claimTabPill.style.display = 'none';
+        }
       }
-      renderBountyClaims(pool.my_claims || []);
+      var claimsArr = pool.my_claims || [];
+      var histTabPill = document.getElementById('qcTabPill-history');
+      if (histTabPill) {
+        if (claimsArr.length > 0) {
+          histTabPill.style.display = 'inline-flex';
+          histTabPill.className = 'shop-tab-pill';
+          histTabPill.textContent = String(claimsArr.length);
+        } else {
+          histTabPill.style.display = 'none';
+        }
+      }
+      var fundTabBtn = document.getElementById('bpAdminFundTabBtn');
+      if (fundTabBtn) {
+        fundTabBtn.style.display = pool.is_admin ? 'inline-flex' : 'none';
+      }
+      renderBountyClaims(claimsArr);
     } catch (_) {}
   }
+
+  function setQcSubTab(tabName) {
+    var next = (tabName === 'claim' || tabName === 'history' || tabName === 'fund') ? tabName : 'submit';
+    document.querySelectorAll('.shop-subtab[data-qc-tab]').forEach(function (btn) {
+      var isAct = btn.dataset.qcTab === next;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    document.querySelectorAll('.qc-tab-pane[data-qc-pane]').forEach(function (pane) {
+      pane.classList.toggle('active', pane.dataset.qcPane === next);
+    });
+  }
+  document.querySelectorAll('.shop-subtab[data-qc-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      setQcSubTab(btn.dataset.qcTab);
+    });
+  });
+  document.querySelectorAll('.quick-pool-pill').forEach(function (pill) {
+    pill.addEventListener('click', function () {
+      var val = pill.dataset.quickPool || '100';
+      var inp = document.getElementById('bpDepositAda');
+      if (inp) inp.value = val;
+      document.querySelectorAll('.quick-pool-pill').forEach(function (p) {
+        p.classList.toggle('active', p === pill);
+      });
+    });
+  });
 
   function renderBountyClaims(claims) {
     var wrap = document.getElementById('bpClaimsList');
@@ -6071,11 +6119,47 @@
         var cardBtn = document.getElementById('btnLicPayCard');
         if (cardBtn) cardBtn.textContent = 'Pay $' + Number(dr.card_total_usd || lic.price_usd).toFixed(2) + ' with Card / Apple Pay';
 
+        // Populate ADO (Adosia Token) payment tab
+        var ado = pay.ado || {};
+        var adoSum = document.getElementById('licAdoSummary');
+        var adoAddrBox = document.getElementById('licAdoAddrBox');
+        var adoAddrTxt = document.getElementById('licAdoAddrText');
+        var adoWalletBtn = document.getElementById('btnLicPayAdoWallet');
+        var adoSbBtn = document.getElementById('btnLicPayAdoSandbox');
+        var adoManual = document.getElementById('licAdoManualDrawer');
+        var adoSt = document.getElementById('licAdoStatus');
+        if (adoSt) { adoSt.className = 'hw-status'; adoSt.textContent = ''; }
+        var adoAmt = Number(ado.amount_ado || 0);
+        if (adoSum) {
+          adoSum.innerHTML =
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">' +
+              '<span>Total in Adosia Tokens (Cardano ' + escapeHtml(ado.network_title || 'Preprod') + ')</span>' +
+              '<strong class="ado-amt num">' + adoAmt.toLocaleString() + ' ADO</strong>' +
+            '</div>' +
+            '<div style="font-size:0.75rem;color:#94a3b8">' +
+              'Rate: $' + Number(ado.usd_rate || 0.02).toFixed(4) + '/ADO &middot; Instant .STL .ZIP download + license certificate once confirmed.' +
+            '</div>';
+        }
+        if (adoAddrBox && adoAddrTxt) {
+          if (ado.deposit_address) {
+            var da = String(ado.deposit_address);
+            adoAddrBox.style.display = 'flex';
+            adoAddrTxt.textContent = da.length > 26 ? (da.slice(0, 14) + '...' + da.slice(-10)) : da;
+            adoAddrTxt.title = da;
+            adoAddrTxt.dataset.fullAddr = da;
+          } else {
+            adoAddrBox.style.display = 'none';
+          }
+        }
+        if (adoWalletBtn) {
+          adoWalletBtn.style.display = ado.enabled ? 'block' : 'none';
+          adoWalletBtn.textContent = 'Pay ' + adoAmt.toLocaleString() + ' ADO with Cardano Wallet';
+        }
+        if (adoManual) adoManual.style.display = ado.enabled ? 'block' : 'none';
+        if (adoSbBtn) adoSbBtn.style.display = ado.enabled ? 'none' : 'block';
+
         // Switch to riverArk tab by default
-        document.getElementById('btnLicRailRa').classList.add('active');
-        document.getElementById('btnLicRailCard').classList.remove('active');
-        document.getElementById('licRailRaBody').style.display = 'block';
-        document.getElementById('licRailCardBody').style.display = 'none';
+        setLicPayRail('ra');
 
         // Poll for live riverArk payment settlement
         stopLicPolling();
@@ -6096,20 +6180,152 @@
     });
   }
 
+  function setLicPayRail(rail) {
+    var bRa = document.getElementById('btnLicRailRa');
+    var bCard = document.getElementById('btnLicRailCard');
+    var bAdo = document.getElementById('btnLicRailAdo');
+    var dRa = document.getElementById('licRailRaBody');
+    var dCard = document.getElementById('licRailCardBody');
+    var dAdo = document.getElementById('licRailAdoBody');
+    if (bRa) bRa.classList.toggle('active', rail === 'ra');
+    if (bCard) bCard.classList.toggle('active', rail === 'card');
+    if (bAdo) bAdo.classList.toggle('active', rail === 'ado');
+    if (dRa) dRa.style.display = rail === 'ra' ? 'block' : 'none';
+    if (dCard) dCard.style.display = rail === 'card' ? 'block' : 'none';
+    if (dAdo) dAdo.style.display = rail === 'ado' ? 'block' : 'none';
+  }
   var btnLicRailRa = document.getElementById('btnLicRailRa');
   var btnLicRailCard = document.getElementById('btnLicRailCard');
-  if (btnLicRailRa && btnLicRailCard) {
-    btnLicRailRa.addEventListener('click', function () {
-      btnLicRailRa.classList.add('active');
-      btnLicRailCard.classList.remove('active');
-      document.getElementById('licRailRaBody').style.display = 'block';
-      document.getElementById('licRailCardBody').style.display = 'none';
+  var btnLicRailAdo = document.getElementById('btnLicRailAdo');
+  if (btnLicRailRa) btnLicRailRa.addEventListener('click', function () { setLicPayRail('ra'); });
+  if (btnLicRailCard) btnLicRailCard.addEventListener('click', function () { setLicPayRail('card'); });
+  if (btnLicRailAdo) btnLicRailAdo.addEventListener('click', function () { setLicPayRail('ado'); });
+
+  var btnCopyAdoAddr = document.getElementById('btnCopyAdoAddr');
+  if (btnCopyAdoAddr) {
+    btnCopyAdoAddr.addEventListener('click', function () {
+      var el = document.getElementById('licAdoAddrText');
+      var full = (el && el.dataset.fullAddr) || '';
+      if (full && navigator.clipboard) {
+        navigator.clipboard.writeText(full).then(function () { toast('ADO deposit address copied!', 'ok'); });
+      }
     });
-    btnLicRailCard.addEventListener('click', function () {
-      btnLicRailCard.classList.add('active');
-      btnLicRailRa.classList.remove('active');
-      document.getElementById('licRailCardBody').style.display = 'block';
-      document.getElementById('licRailRaBody').style.display = 'none';
+  }
+
+  async function verifyAndUnlockAdoLicense(txHash, isSandbox, triggerBtn) {
+    if (!activeLicOrder || !activeLicOrder.license) return;
+    var stEl = document.getElementById('licAdoStatus');
+    var orig = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.classList.add('is-busy');
+      triggerBtn.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>Verifying ADO payment...</span>';
+    }
+    try {
+      var res = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/pay-ado', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tx_hash: txHash || '', sandbox: !!isSandbox }),
+      });
+      if (res && res.license && res.license.payment_status === 'paid') {
+        showLicDoneStep(res.license);
+        toast('ADO payment verified - .STL download unlocked!', 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+      if (stEl) {
+        stEl.className = 'hw-status show err';
+        stEl.textContent = err.message;
+      }
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.classList.remove('is-busy');
+        triggerBtn.textContent = orig;
+      }
+    }
+  }
+
+  var btnLicPayAdoWallet = document.getElementById('btnLicPayAdoWallet');
+  if (btnLicPayAdoWallet) {
+    btnLicPayAdoWallet.addEventListener('click', async function () {
+      if (!activeLicOrder || !activeLicOrder.license || !activeLicOrder.payment || !activeLicOrder.payment.ado) return;
+      var ado = activeLicOrder.payment.ado;
+      var stEl = document.getElementById('licAdoStatus');
+      var orig = btnLicPayAdoWallet.textContent;
+      function setBusy(msg) {
+        btnLicPayAdoWallet.disabled = true;
+        btnLicPayAdoWallet.classList.add('is-busy');
+        btnLicPayAdoWallet.innerHTML = '<span class="btn-spin" aria-hidden="true"></span><span>' + escapeHtml(msg) + '</span>';
+        if (stEl) { stEl.className = 'hw-status show'; stEl.textContent = msg; }
+      }
+      try {
+        if (!window.AdosiaCardanoTx || typeof window.AdosiaCardanoTx.sendAdoTokensOnChain !== 'function') {
+          throw new Error('Cardano wallet module is still loading. Try again in a moment.');
+        }
+        setBusy('Connecting Cardano wallet...');
+        var txRes = await window.AdosiaCardanoTx.sendAdoTokensOnChain({
+          walletKey: getSavedWalletKey(),
+          depositAddress: ado.deposit_address,
+          adoUnit: ado.unit,
+          adoRawUnits: ado.raw_units,
+          licenseId: activeLicOrder.license.license_id,
+          onProgress: setBusy,
+        });
+        if (stEl) {
+          stEl.className = 'hw-status show ok';
+          stEl.innerHTML = 'ADO tx submitted! Waiting for Cardano confirmation... <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 18)) + '...</a>';
+        }
+        var txInp = document.getElementById('licAdoTxInput');
+        if (txInp) txInp.value = txRes.txHash;
+        // Poll Koios verification for up to ~60s until tx lands in a block
+        var verified = false;
+        for (var attempt = 0; attempt < 8; attempt++) {
+          setBusy('Waiting for block confirmation (' + (attempt + 1) + '/8)...');
+          await new Promise(function (r) { setTimeout(r, attempt === 0 ? 6000 : 8000); });
+          try {
+            var res = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/pay-ado', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tx_hash: txRes.txHash }),
+            });
+            if (res && res.license && res.license.payment_status === 'paid') {
+              verified = true;
+              showLicDoneStep(res.license);
+              toast('ADO payment confirmed - .STL download unlocked!', 'ok');
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!verified && stEl) {
+          stEl.className = 'hw-status show';
+          stEl.textContent = 'Transaction submitted (' + txRes.txHash.slice(0, 16) + '...). Click "Verify & Unlock" below once it confirms on Cardano.';
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+        if (stEl) { stEl.className = 'hw-status show err'; stEl.textContent = err.message; }
+      } finally {
+        btnLicPayAdoWallet.disabled = false;
+        btnLicPayAdoWallet.classList.remove('is-busy');
+        btnLicPayAdoWallet.textContent = orig;
+      }
+    });
+  }
+
+  var btnLicPayAdoSandbox = document.getElementById('btnLicPayAdoSandbox');
+  if (btnLicPayAdoSandbox) {
+    btnLicPayAdoSandbox.addEventListener('click', function () {
+      verifyAndUnlockAdoLicense('', true, btnLicPayAdoSandbox);
+    });
+  }
+
+  var btnLicVerifyAdoTx = document.getElementById('btnLicVerifyAdoTx');
+  if (btnLicVerifyAdoTx) {
+    btnLicVerifyAdoTx.addEventListener('click', function () {
+      var txInp = document.getElementById('licAdoTxInput');
+      var txh = txInp ? txInp.value.trim() : '';
+      if (!txh) { toast('Paste your 64-character Cardano tx hash first.', 'err'); return; }
+      verifyAndUnlockAdoLicense(txh, false, btnLicVerifyAdoTx);
     });
   }
 

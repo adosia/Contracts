@@ -3834,6 +3834,17 @@ class SpaceFabDB:
             ).fetchone()
         return dict(r) if r else None
 
+    def find_license_by_payment_ref(self, payment_ref: str) -> Optional[Dict[str, Any]]:
+        ref = str(payment_ref or "").strip()
+        if not ref:
+            return None
+        with self._lock, self._connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM digital_licenses WHERE stripe_payment_intent_id = ? LIMIT 1",
+                (ref,),
+            ).fetchone()
+        return dict(r) if r else None
+
     def mark_digital_license_paid(
         self,
         license_id: str,
