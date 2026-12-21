@@ -5634,10 +5634,12 @@ details.co-adv-drawer {
   background: rgba(245, 158, 11, 0.2);
   color: #fbbf24;
 }
-.shop-tab-pane {
+.shop-tab-pane,
+.des-tab-pane {
   display: none;
 }
-.shop-tab-pane.active {
+.shop-tab-pane.active,
+.des-tab-pane.active {
   display: block;
 }
 .wallet-role-tag {

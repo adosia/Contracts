@@ -2524,14 +2524,35 @@
   // Designer Publishing Studio (Single Part & Multi-Part Kit + Pre-Flight)
   // ---------------------------------------------------------------------------
 
+  var activeDesignerSubTab = 'publish';
+  function setDesignerSubTab(tabName) {
+    var next = (tabName === 'packs' || tabName === 'earnings' || tabName === 'payouts') ? tabName : 'publish';
+    activeDesignerSubTab = next;
+    document.querySelectorAll('.shop-subtab[data-des-tab]').forEach(function (btn) {
+      var isAct = btn.dataset.desTab === next;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    document.querySelectorAll('.des-tab-pane[data-des-pane]').forEach(function (pane) {
+      pane.classList.toggle('active', pane.dataset.desPane === next);
+    });
+  }
+  document.querySelectorAll('.shop-subtab[data-des-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      setDesignerSubTab(btn.dataset.desTab);
+    });
+  });
+
   document.querySelectorAll('#designerModeSeg .seg-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
       state.designerMode = btn.dataset.dmode;
       document.querySelectorAll('#designerModeSeg .seg-btn').forEach(function (b) {
         b.classList.toggle('active', b === btn);
       });
-      document.getElementById('btnDesPublish').textContent =
-        state.designerMode === 'kit' ? 'Publish Multi-Part Kit to Marketplace' : 'Publish Verified Design to Marketplace';
+      var pubBtn = document.getElementById('btnDesPublish');
+      if (pubBtn) {
+        pubBtn.textContent = state.designerMode === 'kit' ? 'Publish Multi-Part Kit' : 'Publish Design';
+      }
     });
   });
 
@@ -2547,7 +2568,10 @@
 
   function renderDesignerPreflightList() {
     var wrap = document.getElementById('desPreflightList');
-    document.getElementById('desFileCount').textContent = state.designerFiles.length + ' file(s) verified';
+    var cntEl = document.getElementById('desFileCount');
+    if (cntEl) cntEl.textContent = state.designerFiles.length + (state.designerFiles.length === 1 ? ' file' : ' files');
+    var clearBtn = document.getElementById('btnDesClearFiles');
+    if (clearBtn) clearBtn.style.display = state.designerFiles.length > 0 ? 'inline-block' : 'none';
     wrap.innerHTML = '';
     state.designerFiles.forEach(function (entry, idx) {
       var pf = entry.preflight;
@@ -2624,9 +2648,12 @@
     renderDesignerPreflightList();
   }
 
-  document.getElementById('btnDesPickFiles').addEventListener('click', function () {
-    document.getElementById('desFileInput').click();
-  });
+  var pickFilesBtn = document.getElementById('btnDesPickFiles');
+  if (pickFilesBtn) {
+    pickFilesBtn.addEventListener('click', function () {
+      document.getElementById('desFileInput').click();
+    });
+  }
   var desDz = document.getElementById('desDropzone');
   if (desDz) {
     desDz.addEventListener('click', function () { document.getElementById('desFileInput').click(); });
@@ -2638,11 +2665,14 @@
       handleDesignerFiles(e.dataTransfer.files);
     });
   }
-  document.getElementById('btnDesClearFiles').addEventListener('click', function () {
-    state.designerFiles = [];
-    document.getElementById('desFileInput').value = '';
-    renderDesignerPreflightList();
-  });
+  var clearFilesBtn = document.getElementById('btnDesClearFiles');
+  if (clearFilesBtn) {
+    clearFilesBtn.addEventListener('click', function () {
+      state.designerFiles = [];
+      document.getElementById('desFileInput').value = '';
+      renderDesignerPreflightList();
+    });
+  }
   document.getElementById('desFileInput').addEventListener('change', function (e) {
     handleDesignerFiles(e.target.files);
   });
@@ -2728,8 +2758,19 @@
         var b = [];
         if (p.has_riverark) b.push('<span class="badge green">riverArk Live</span>');
         if (p.has_stripe) b.push('<span class="badge blue">Stripe Live</span>');
-        if (!b.length) b.push('<span class="badge">Sandbox Payouts</span>');
+        if (!b.length) b.push('<span class="badge">Not Connected</span>');
         badgesEl.innerHTML = b.join('');
+      }
+      var payPill = document.getElementById('desTabPill-payouts');
+      if (payPill) {
+        var liveCnt = (p.has_riverark ? 1 : 0) + (p.has_stripe ? 1 : 0);
+        if (liveCnt > 0) {
+          payPill.style.display = 'inline-flex';
+          payPill.className = 'shop-tab-pill ok';
+          payPill.innerHTML = '&#10003;';
+        } else {
+          payPill.style.display = 'none';
+        }
       }
     } catch (_) {}
   }
@@ -2758,12 +2799,43 @@
 
   async function loadDesignerEarnings() {
     loadDesignerPayouts();
+    // Sync category select with full live catalog categories if available
+    var desCatSel = document.getElementById('desCategory');
+    if (desCatSel && Array.isArray(state.categories) && state.categories.length > 5 && desCatSel.dataset.synced !== '1') {
+      var curVal = desCatSel.value;
+      var names = state.categories
+        .map(function (c) { return typeof c === 'string' ? c : (c && (c.name || c.category) || ''); })
+        .filter(function (n) { return n && n.toLowerCase() !== 'all'; })
+        .sort();
+      if (names.length) {
+        desCatSel.innerHTML = names.map(function (n) { return '<option>' + escapeHtml(n) + '</option>'; }).join('');
+        if (curVal && names.indexOf(curVal) !== -1) desCatSel.value = curVal;
+        desCatSel.dataset.synced = '1';
+      }
+    }
     try {
       var data = await api('/api/designer/earnings');
-      document.getElementById('desKpiTxs').textContent = String(data.total_cardano_txs || 0);
-      document.getElementById('desKpiAda').textContent = (data.total_royalties_ada || 0).toFixed(1) + ' ADA';
+      var adaTot = Number(data.total_royalties_ada || 0);
+      var licTot = Number(data.total_license_sales_usd || 0);
+      var txTot = Number(data.total_cardano_txs || 0);
+      document.getElementById('desKpiTxs').textContent = String(txTot);
+      document.getElementById('desKpiAda').textContent = adaTot.toFixed(1) + ' ADA';
       var licKpi = document.getElementById('desKpiLicUsd');
-      if (licKpi) licKpi.textContent = '$' + Number(data.total_license_sales_usd || 0).toFixed(2);
+      if (licKpi) licKpi.textContent = '$' + licTot.toFixed(2);
+      var hdrAda = document.getElementById('desHdrAda');
+      if (hdrAda) hdrAda.textContent = adaTot.toFixed(1) + ' ADA';
+      var hdrLic = document.getElementById('desHdrLicUsd');
+      if (hdrLic) hdrLic.textContent = '$' + licTot.toFixed(2);
+      var earnPill = document.getElementById('desTabPill-earnings');
+      if (earnPill) {
+        if (adaTot > 0 || licTot > 0) {
+          earnPill.style.display = 'inline-flex';
+          earnPill.className = 'shop-tab-pill ok';
+          earnPill.textContent = adaTot > 0 ? (adaTot.toFixed(0) + ' ADA') : ('$' + licTot.toFixed(0));
+        } else {
+          earnPill.style.display = 'none';
+        }
+      }
       var wrap = document.getElementById('designerEarningsList');
       var list = data.earnings || [];
       var licSales = data.license_sales || [];

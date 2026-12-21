@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221i" />
+  <link rel="stylesheet" href="/styles.css?v=20261221j" />
 </head>
 <body>
   <header class="topbar">
@@ -616,140 +616,159 @@
     </section>
 
     <!-- ================================================================
-         TAB 3: DESIGNER PUBLISHING STUDIO (AUTH-GATED)
+         TAB 3: DESIGNER PUBLISHING STUDIO (AUTH-GATED, CLEAN 4-TAB STUDIO)
          ================================================================ -->
     <section id="tab-designer" class="tab-panel">
       <div id="designerAuthGate" class="portal-auth-gate" style="display:none"></div>
 
-      <div id="designerWorkspace">
-      <div class="des-header">
+      <div id="designerWorkspace" class="shop-settings-wrap">
+      <div class="op-topbar">
         <div>
-          <h2 class="des-title">Designer Studio</h2>
-          <p class="des-sub">Upload watertight 3D models or multi-part kits and earn automatic ADA royalties every time a maker prints and ships your design.</p>
+          <h2 class="op-title">Designer Studio</h2>
+          <p class="op-sub">Publish .STL designs, bundle packs, and track print royalties &amp; license sales.</p>
         </div>
-        <div class="seg-group des-mode-seg" id="designerModeSeg">
-          <button class="seg-btn active" data-dmode="single" type="button">Individual Design</button>
-          <button class="seg-btn" data-dmode="kit" type="button">Kit / Design Pack</button>
+        <div class="op-stat-pills" style="gap:6px">
+          <div class="op-stat-pill"><span>Royalties</span><strong id="desHdrAda" class="num green">0 ADA</strong></div>
+          <div class="op-stat-pill"><span>Licenses</span><strong id="desHdrLicUsd" class="num green">$0.00</strong></div>
         </div>
       </div>
 
       <div id="designerAuthBanner" class="role-auth-banner"></div>
 
-      <div class="ops-grid">
-        <div class="panel">
-          <form id="designerForm" class="des-form">
-            <!-- Step 1: Drop STL Files First -->
-            <div class="des-step">
-              <div class="des-step-head">
-                <span class="des-step-num">1</span>
-                <span class="des-step-lbl">Upload 3D Model Files (.STL)</span>
-                <span id="desFileCount" class="des-step-meta">0 files verified</span>
-              </div>
-              <input id="desFileInput" type="file" accept=".stl" multiple style="display:none" />
-              <div id="desDropzone" class="des-dropzone" role="button" tabindex="0">
-                <svg class="des-dz-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
-                <div class="des-dz-title">Drop .STL file(s) here or click to browse</div>
-                <div class="des-dz-sub">Instant watertight manifold &amp; 220&times;220&times;250 mm build-plate check</div>
-              </div>
-              <div class="des-file-actions">
-                <button id="btnDesPickFiles" class="btn btn-secondary btn-sm" type="button">+ Add .STL File(s)</button>
-                <button id="btnDesClearFiles" class="btn btn-secondary btn-sm" type="button">Clear Files</button>
-              </div>
-              <div id="desPreflightList" class="des-preflight-list"></div>
-            </div>
+      <div class="shop-subtabs" role="tablist" aria-label="Designer Studio sections">
+        <button id="desTabBtn-publish" class="shop-subtab active" type="button" role="tab" aria-selected="true" data-des-tab="publish">
+          <span>Publish</span>
+        </button>
+        <button id="desTabBtn-packs" class="shop-subtab" type="button" role="tab" aria-selected="false" data-des-tab="packs">
+          <span>Design Packs</span>
+        </button>
+        <button id="desTabBtn-earnings" class="shop-subtab" type="button" role="tab" aria-selected="false" data-des-tab="earnings">
+          <span>Earnings</span>
+          <span id="desTabPill-earnings" class="shop-tab-pill" style="display:none"></span>
+        </button>
+        <button id="desTabBtn-payouts" class="shop-subtab" type="button" role="tab" aria-selected="false" data-des-tab="payouts">
+          <span>Payouts</span>
+          <span id="desTabPill-payouts" class="shop-tab-pill" style="display:none"></span>
+        </button>
+      </div>
 
-            <!-- Step 2: Essential Listing Info -->
-            <div class="des-step">
-              <div class="des-step-head">
-                <span class="des-step-num">2</span>
-                <span class="des-step-lbl">Listing Details</span>
-              </div>
-              <div class="field-grid">
-                <div class="field-full">
-                  <label class="f-lbl" for="desName">Design / Kit Title</label>
-                  <input id="desName" type="text" placeholder="e.g. Modular Solar Cable Gland Kit" required />
-                </div>
-                <div>
-                  <label class="f-lbl" for="desCategory">Category</label>
-                  <select id="desCategory">
-                    <option>Doomsday &amp; Off-Grid</option>
-                    <option>Landscaping &amp; Irrigation</option>
-                    <option>Field Tools</option>
-                    <option>Workshop &amp; tools</option>
-                    <option>Home repair &amp; spares</option>
-                    <option>Kitchen &amp; dining</option>
-                    <option>Storage &amp; organization</option>
-                    <option>Electronics &amp; maker</option>
-                    <option>Aerospace &amp; Hardware</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="f-lbl" for="desMaterial">Recommended Material</label>
-                  <select id="desMaterial">
-                    <option value="PETG">PETG (Tough / Outdoor)</option>
-                    <option value="ASA">ASA (UV-Resistant Outdoor / Auto)</option>
-                    <option value="PLA">PLA (Precision / Indoor)</option>
-                    <option value="ABS">ABS (Heat Resistant)</option>
-                    <option value="TPU">TPU (Flexible / Gasket)</option>
-                  </select>
-                </div>
-                <div class="field-full">
-                  <label class="f-lbl" for="desDescription">Description &amp; Print Notes</label>
-                  <input id="desDescription" type="text" placeholder="What it does, orientation, clearances, or extra hardware needed..." />
-                </div>
+      <!-- 1. PUBLISH DESIGN / KIT -->
+      <div id="desSection-publish" class="panel shop-card des-tab-pane active" data-des-pane="publish">
+        <div class="panel-head" style="margin-bottom:14px">
+          <div>
+            <h2>Publish a Design</h2>
+            <p>Drop watertight .STL files for instant geometry &amp; build-plate verification.</p>
+          </div>
+          <div class="seg-group des-mode-seg" id="designerModeSeg">
+            <button class="seg-btn active" data-dmode="single" type="button">Single</button>
+            <button class="seg-btn" data-dmode="kit" type="button">Multi-Part Kit</button>
+          </div>
+        </div>
+
+        <form id="designerForm" class="des-form">
+          <div class="des-step">
+            <div class="des-step-head">
+              <span class="des-step-lbl">1. Model Files (.STL)</span>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span id="desFileCount" class="des-step-meta">0 files</span>
+                <button id="btnDesClearFiles" class="btn-link-muted" type="button" style="display:none;font-size:0.74rem">Clear</button>
               </div>
             </div>
+            <input id="desFileInput" type="file" accept=".stl" multiple style="display:none" />
+            <div id="desDropzone" class="des-dropzone" role="button" tabindex="0">
+              <svg class="des-dz-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15V4M8 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round"/></svg>
+              <div class="des-dz-title">Drop .STL file(s) here or click to browse</div>
+              <div class="des-dz-sub">Automatic watertight manifold &amp; 220&times;220&times;250 mm build-plate check</div>
+            </div>
+            <div id="desPreflightList" class="des-preflight-list"></div>
+          </div>
 
-            <!-- Step 3: Royalty & Digital .STL Download Pricing -->
-            <div class="des-step">
-              <div class="des-step-head">
-                <span class="des-step-num">3</span>
-                <span class="des-step-lbl">Royalties &amp; Lifetime .STL Downloads</span>
+          <div class="des-step">
+            <div class="des-step-head">
+              <span class="des-step-lbl">2. Listing Details</span>
+            </div>
+            <div class="field-grid">
+              <div class="field-full">
+                <label class="f-lbl" for="desName">Title</label>
+                <input id="desName" type="text" placeholder="e.g. Modular Solar Cable Gland Kit" required />
               </div>
-              <div class="field-grid">
-                <div class="field-full">
-                  <label class="f-lbl" for="desAddress">Your Cardano Payout Address</label>
-                  <input id="desAddress" type="text" placeholder="addr1q... (receives direct P2P ADA on every shipped print)" />
-                </div>
-                <div>
-                  <label class="f-lbl" for="desRoyalty">Royalty per Print (ADA)</label>
-                  <input id="desRoyalty" type="number" min="0" max="50" step="0.01" value="2.0" />
-                </div>
-                <div>
-                  <label class="f-lbl" for="desHandle">Creator Handle</label>
-                  <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
-                </div>
+              <div>
+                <label class="f-lbl" for="desCategory">Category</label>
+                <select id="desCategory">
+                  <option>Workshop &amp; tools</option>
+                  <option>Home repair &amp; spares</option>
+                  <option>Storage &amp; organization</option>
+                  <option>Electronics &amp; maker</option>
+                  <option>Homelab &amp; Network Racks</option>
+                  <option>Kitchen &amp; dining</option>
+                  <option>Field Tools</option>
+                  <option>Landscaping &amp; Irrigation</option>
+                  <option>Doomsday &amp; Off-Grid</option>
+                  <option>Aerospace &amp; Hardware</option>
+                </select>
               </div>
+              <div>
+                <label class="f-lbl" for="desMaterial">Recommended Material</label>
+                <select id="desMaterial">
+                  <option value="PETG">PETG (Tough / Outdoor)</option>
+                  <option value="ASA">ASA (UV-Resistant Outdoor / Auto)</option>
+                  <option value="PLA">PLA (Precision / Indoor)</option>
+                  <option value="ABS">ABS (Heat Resistant)</option>
+                  <option value="TPU">TPU (Flexible / Gasket)</option>
+                </select>
+              </div>
+              <div class="field-full">
+                <label class="f-lbl" for="desDescription">Description &amp; Print Notes</label>
+                <input id="desDescription" type="text" placeholder="What it fits, orientation, clearances, or hardware needed..." />
+              </div>
+            </div>
+          </div>
 
-              <div class="des-stl-pricing-box">
-                <label class="shop-free-ship-toggle">
-                  <input id="desSellDownloads" type="checkbox" />
-                  <span><strong>Sell Lifetime .STL Downloads</strong> (direct to your riverArk / Stripe account)</span>
-                </label>
-                <div id="desDownloadPriceInputs" class="field-grid" style="display:none;margin-top:10px">
-                  <div>
-                    <label class="f-lbl" for="desPersonalUsd">Personal (Non-Commercial) Lifetime ($)</label>
-                    <input id="desPersonalUsd" type="number" min="0" max="500" step="0.01" placeholder="e.g. 4.99 (0 = off)" />
-                  </div>
-                  <div>
-                    <label class="f-lbl" for="desCommercialUsd">Commercial (Operator / Maker) Lifetime ($)</label>
-                    <input id="desCommercialUsd" type="number" min="0" max="2000" step="0.01" placeholder="e.g. 29.00 (0 = off)" />
-                  </div>
-                </div>
+          <div class="des-step">
+            <div class="des-step-head">
+              <span class="des-step-lbl">3. Pricing &amp; Royalties</span>
+            </div>
+            <div class="field-grid">
+              <div class="field-full">
+                <label class="f-lbl" for="desAddress">Cardano Royalty Address</label>
+                <input id="desAddress" type="text" placeholder="addr1... or addr_test1... (receives automatic ADA when prints ship)" />
+              </div>
+              <div>
+                <label class="f-lbl" for="desRoyalty">Print Royalty (ADA)</label>
+                <input id="desRoyalty" type="number" min="0" max="50" step="0.01" value="2.0" />
+              </div>
+              <div>
+                <label class="f-lbl" for="desHandle">Creator Handle</label>
+                <input id="desHandle" type="text" value="Community Designer" placeholder="@yourhandle" />
               </div>
             </div>
 
-            <!-- Optional Metadata Drawer (Keeps Main Form Clean) -->
-            <details class="pdp-drawer">
-              <summary class="pdp-drawer-sum">
-                <span class="pdp-drawer-title">Optional Metadata</span>
-                <span class="pdp-drawer-val">Tagline, License, Tags</span>
-              </summary>
-              <div class="pdp-drawer-body">
+            <div class="des-stl-pricing-box">
+              <label class="shop-free-ship-toggle">
+                <input id="desSellDownloads" type="checkbox" />
+                <span><strong>Sell Lifetime .STL Downloads</strong> (direct payout via riverArk or Stripe)</span>
+              </label>
+              <div id="desDownloadPriceInputs" class="field-grid" style="display:none;margin-top:10px">
+                <div>
+                  <label class="f-lbl" for="desPersonalUsd">Personal Lifetime ($)</label>
+                  <input id="desPersonalUsd" type="number" min="0" max="500" step="0.01" placeholder="e.g. 4.99 (0 = off)" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="desCommercialUsd">Commercial Lifetime ($)</label>
+                  <input id="desCommercialUsd" type="number" min="0" max="2000" step="0.01" placeholder="e.g. 29.00 (0 = off)" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <details class="shop-inline-details" style="flex:1;min-width:240px">
+              <summary>Optional metadata (tagline, license, tags)</summary>
+              <div class="shop-inline-details-body">
                 <div class="field-grid">
                   <div class="field-full">
                     <label class="f-lbl" for="desTagline">Short Card Tagline</label>
-                    <input id="desTagline" type="text" placeholder="One-line summary shown on the Marketplace card" />
+                    <input id="desTagline" type="text" placeholder="One-line summary shown on the catalog card" />
                   </div>
                   <div>
                     <label class="f-lbl" for="desLicense">License</label>
@@ -766,129 +785,115 @@
                 </div>
               </div>
             </details>
-
-            <button type="submit" id="btnDesPublish" class="btn btn-cta">
-              Publish Design to Marketplace
+            <button type="submit" id="btnDesPublish" class="btn btn-cta" style="width:auto;padding:10px 24px">
+              Publish Design
             </button>
-          </form>
-        </div>
-
-        <div style="display:flex;flex-direction:column;gap:20px">
-          <div class="panel">
-            <div class="panel-head" style="margin-bottom:12px">
-              <div>
-                <h2>Creator Payout Accounts</h2>
-                <p>Direct USD &amp; Bitcoin settlement when shoppers or makers buy your .STL licenses.</p>
-              </div>
-              <div id="desPayoutStatusBadges" style="display:flex;gap:6px;flex-wrap:wrap"></div>
-            </div>
-            <form id="desPayoutForm">
-              <div class="field-grid">
-                <div class="field-full">
-                  <label class="f-lbl" for="desRiverArkKey">riverArk Merchant API Key (Verified Cash App &amp; Bitcoin / Strike)</label>
-                  <input id="desRiverArkKey" type="password" placeholder="16-char key from ark.riverark.io (blank = Sandbox)" />
-                </div>
-                <div>
-                  <label class="f-lbl" for="desStripeId">Stripe Connect Account ID</label>
-                  <input id="desStripeId" type="text" placeholder="acct_1... (Card / Apple Pay)" />
-                </div>
-                <div>
-                  <label class="f-lbl" for="desCurrency">Currency</label>
-                  <select id="desCurrency">
-                    <option value="USD" selected>USD ($)</option>
-                    <option value="EUR">EUR (&euro;)</option>
-                    <option value="GBP">GBP (&pound;)</option>
-                    <option value="CAD">CAD (CA$)</option>
-                    <option value="AUD">AUD (A$)</option>
-                    <option value="CHF">CHF</option>
-                    <option value="JPY">JPY (&yen;)</option>
-                  </select>
-                </div>
-              </div>
-              <div style="margin-top:12px;display:flex;justify-content:flex-end">
-                <button class="btn btn-secondary btn-sm" type="submit">Save Payout Accounts</button>
-              </div>
-            </form>
           </div>
+        </form>
+      </div>
 
-          <div class="panel">
-            <div class="panel-head" style="margin-bottom:12px">
-              <div>
-                <h2>Create a Design Pack</h2>
-                <p>Bundle 2+ published designs into one lifetime .STL download pack.</p>
-              </div>
-            </div>
-            <form id="desPackForm">
-              <div class="field-grid">
-                <div class="field-full">
-                  <label class="f-lbl" for="desPackName">Pack Title</label>
-                  <input id="desPackName" type="text" placeholder="e.g. Complete Workshop Pegboard Bundle" required />
-                </div>
-                <div class="field-full">
-                  <label class="f-lbl" for="desPackDesc">Short Description</label>
-                  <input id="desPackDesc" type="text" placeholder="What buyers &amp; print shops get in this pack..." />
-                </div>
-                <div class="field-full">
-                  <label class="f-lbl">Add Designs to Pack (min 2)</label>
-                  <div style="display:flex;gap:8px;align-items:center">
-                    <select id="desPackDesignSelect" style="flex:1"></select>
-                    <button id="btnAddPackDesign" class="btn btn-secondary btn-sm" type="button" style="white-space:nowrap">+ Add</button>
-                  </div>
-                  <div id="desPackChips" class="test-bed-chips" style="margin-top:8px"></div>
-                </div>
-                <div>
-                  <label class="f-lbl" for="desPackPersUsd">Personal Lifetime ($)</label>
-                  <input id="desPackPersUsd" type="number" min="0" step="0.01" placeholder="e.g. 14.99" />
-                </div>
-                <div>
-                  <label class="f-lbl" for="desPackCommUsd">Commercial Lifetime ($)</label>
-                  <input id="desPackCommUsd" type="number" min="0" step="0.01" placeholder="e.g. 59.00" />
-                </div>
-              </div>
-              <div style="margin-top:12px;display:flex;justify-content:flex-end">
-                <button class="btn btn-cta btn-sm" style="width:auto;padding:9px 18px" type="submit">Publish Design Pack</button>
-              </div>
-            </form>
-          </div>
-
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Creator Earnings</h2>
-                <p>Live ADA print royalties and direct lifetime .STL license sales.</p>
-              </div>
-            </div>
-            <div class="ops-kpi-strip" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px">
-              <div class="kpi-card">
-                <span class="kpi-label">SHIPPED PRINTS</span>
-                <strong id="desKpiTxs" class="kpi-val num blue">0</strong>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">ADA ROYALTIES</span>
-                <strong id="desKpiAda" class="kpi-val num green">0 ADA</strong>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">STL LICENSES</span>
-                <strong id="desKpiLicUsd" class="kpi-val num green">$0.00</strong>
-              </div>
-            </div>
-            <div id="designerEarningsList"></div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>How Royalties Work</h2>
-                <p>Zero invoices or payout requests - settled automatically on shipment.</p>
-              </div>
-            </div>
-            <div class="flow-steps">
-              <div class="flow-step"><strong>1. Shopper orders in USD</strong> using Visa, Apple Pay, or riverArk.</div>
-              <div class="flow-step"><strong>2. Local maker prints &amp; ships</strong> your part with carrier tracking.</div>
-              <div class="flow-step"><strong>3. Instant ADA payout</strong> lands directly in your Cardano wallet when shipment confirms.</div>
-            </div>
+      <!-- 2. DESIGN PACKS -->
+      <div id="desSection-packs" class="panel shop-card des-tab-pane" data-des-pane="packs">
+        <div class="panel-head" style="margin-bottom:14px">
+          <div>
+            <h2>Create a Design Pack</h2>
+            <p>Bundle 2+ published designs into one discounted lifetime .STL download pack.</p>
           </div>
         </div>
+        <form id="desPackForm">
+          <div class="field-grid">
+            <div class="field-full">
+              <label class="f-lbl" for="desPackName">Pack Title</label>
+              <input id="desPackName" type="text" placeholder="e.g. Complete Workshop Pegboard Bundle" required />
+            </div>
+            <div class="field-full">
+              <label class="f-lbl" for="desPackDesc">Short Description</label>
+              <input id="desPackDesc" type="text" placeholder="What shoppers &amp; print shops get in this bundle..." />
+            </div>
+            <div class="field-full">
+              <label class="f-lbl">Included Designs (min 2)</label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <select id="desPackDesignSelect" style="flex:1"></select>
+                <button id="btnAddPackDesign" class="btn btn-secondary btn-sm" type="button" style="white-space:nowrap">+ Add</button>
+              </div>
+              <div id="desPackChips" class="test-bed-chips" style="margin-top:8px"></div>
+            </div>
+            <div>
+              <label class="f-lbl" for="desPackPersUsd">Personal Lifetime ($)</label>
+              <input id="desPackPersUsd" type="number" min="0" step="0.01" placeholder="e.g. 14.99" />
+            </div>
+            <div>
+              <label class="f-lbl" for="desPackCommUsd">Commercial Lifetime ($)</label>
+              <input id="desPackCommUsd" type="number" min="0" step="0.01" placeholder="e.g. 59.00" />
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end">
+            <button class="btn btn-cta btn-sm" style="width:auto;padding:9px 20px" type="submit">Publish Design Pack</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 3. CREATOR EARNINGS -->
+      <div id="desSection-earnings" class="panel shop-card des-tab-pane" data-des-pane="earnings">
+        <div class="panel-head" style="margin-bottom:14px">
+          <div>
+            <h2>Creator Earnings</h2>
+            <p>Live ADA print royalties and direct lifetime .STL license sales.</p>
+          </div>
+        </div>
+        <div class="ops-kpi-strip" style="grid-template-columns:repeat(3,1fr);margin-bottom:16px">
+          <div class="kpi-card">
+            <span class="kpi-label">SHIPPED PRINTS</span>
+            <strong id="desKpiTxs" class="kpi-val num blue">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">ADA ROYALTIES</span>
+            <strong id="desKpiAda" class="kpi-val num green">0 ADA</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">.STL LICENSES</span>
+            <strong id="desKpiLicUsd" class="kpi-val num green">$0.00</strong>
+          </div>
+        </div>
+        <div id="designerEarningsList"></div>
+      </div>
+
+      <!-- 4. CREATOR PAYOUT ACCOUNTS -->
+      <div id="desSection-payouts" class="panel shop-card des-tab-pane" data-des-pane="payouts">
+        <div class="panel-head" style="margin-bottom:14px">
+          <div>
+            <h2>Creator Payout Accounts</h2>
+            <p>Direct USD &amp; Bitcoin settlement when shoppers or makers buy your .STL licenses.</p>
+          </div>
+          <div id="desPayoutStatusBadges" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+        </div>
+        <form id="desPayoutForm">
+          <div class="field-grid">
+            <div class="field-full">
+              <label class="f-lbl" for="desRiverArkKey">riverArk Merchant API Key (Verified Cash App &amp; Bitcoin)</label>
+              <input id="desRiverArkKey" type="password" placeholder="16-char key from ark.riverark.io (optional)" />
+            </div>
+            <div>
+              <label class="f-lbl" for="desStripeId">Stripe Connect Account ID</label>
+              <input id="desStripeId" type="text" placeholder="acct_1... (Card / Apple Pay)" />
+            </div>
+            <div>
+              <label class="f-lbl" for="desCurrency">Currency</label>
+              <select id="desCurrency">
+                <option value="USD" selected>USD ($)</option>
+                <option value="EUR">EUR (&euro;)</option>
+                <option value="GBP">GBP (&pound;)</option>
+                <option value="CAD">CAD (CA$)</option>
+                <option value="AUD">AUD (A$)</option>
+                <option value="CHF">CHF</option>
+                <option value="JPY">JPY (&yen;)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end">
+            <button class="btn btn-cta btn-sm" style="width:auto;padding:9px 20px" type="submit">Save Payout Accounts</button>
+          </div>
+        </form>
       </div>
       </div>
     </section>
@@ -1947,7 +1952,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221i"></script>
-  <script src="/app.js?v=20261221i"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221j"></script>
+  <script src="/app.js?v=20261221j"></script>
 </body>
 </html>
