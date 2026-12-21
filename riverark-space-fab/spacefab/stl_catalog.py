@@ -189,8 +189,11 @@ class ModelStats:
         )
         out["license"] = str(meta.get("license") or "MIT Open Hardware")
         out["designer_user_id"] = str(meta.get("designer_user_id") or "")
-        out["personal_download_usd"] = round(max(0.0, float(meta.get("personal_download_usd") or 0.0)), 2)
-        out["commercial_license_usd"] = round(max(0.0, float(meta.get("commercial_license_usd") or 0.0)), 2)
+        # Default lifetime .STL download pricing for single components: $0.25 personal / $9.95 commercial
+        raw_p = meta.get("personal_download_usd")
+        raw_c = meta.get("commercial_license_usd")
+        out["personal_download_usd"] = round(max(0.0, float(0.25 if raw_p is None else raw_p)), 2)
+        out["commercial_license_usd"] = round(max(0.0, float(9.95 if raw_c is None else raw_c)), 2)
         guards = infer_safety_guardrails(
             self.name,
             f"{out['tagline']} {out['description']}",
@@ -772,8 +775,15 @@ class ModelCatalog:
             ),
             "license": str(meta.get("license") or "MIT Open Hardware"),
             "designer_user_id": str(meta.get("designer_user_id") or ""),
-            "personal_download_usd": round(max(0.0, float(meta.get("personal_download_usd") or 0.0)), 2),
-            "commercial_license_usd": round(max(0.0, float(meta.get("commercial_license_usd") or 0.0)), 2),
+            # Default lifetime .STL download pricing for kits: $9.95 personal / $99.95 commercial
+            "personal_download_usd": round(
+                max(0.0, float(9.95 if meta.get("personal_download_usd") is None else meta.get("personal_download_usd"))),
+                2,
+            ),
+            "commercial_license_usd": round(
+                max(0.0, float(99.95 if meta.get("commercial_license_usd") is None else meta.get("commercial_license_usd"))),
+                2,
+            ),
         }
         self._kit_cache[ckey] = (st.st_mtime, base)
         return base

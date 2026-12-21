@@ -3454,21 +3454,46 @@ def make_handler(app: SpaceFabApp):
                         kind = parts_seg[2]
                         slug = url_unquote(parts_seg[3])
                         req_mat = (qs.get("material") or [""])[0].strip().upper()
+                        req_lh = (qs.get("layer_height") or ["0.20"])[0].strip() or "0.20"
+                        try:
+                            req_infill = max(5, min(100, int((qs.get("infill_pct") or ["20"])[0] or "20")))
+                        except ValueError:
+                            req_infill = 20
+                        req_supports = (qs.get("supports") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+                        try:
+                            req_qty = max(1, min(100, int((qs.get("quantity") or ["1"])[0] or "1")))
+                        except ValueError:
+                            req_qty = 1
+                        req_ship = (qs.get("shipping_method") or ["usps_ground"])[0].strip() or "usps_ground"
                         try:
                             if kind == "kit":
-                                item = app.catalog.get_kit(slug)
-                                rec_mat = req_mat or str(item.get("recommended_material") or "PETG")
-                                if rec_mat != (item.get("quote") or {}).get("material"):
-                                    item = app.catalog.get_kit(slug, material=rec_mat)
+                                base_item = app.catalog.get_kit(slug)
+                                rec_mat = req_mat or str(base_item.get("recommended_material") or "PETG")
+                                item = app.catalog.get_kit(
+                                    slug,
+                                    material=rec_mat,
+                                    layer_height=req_lh,
+                                    infill_pct=req_infill,
+                                    supports=req_supports,
+                                    quantity=req_qty,
+                                    shipping_method=req_ship,
+                                )
                                 ver = app.db.get_design_reviews(f"kit:{item['kit_id']}")["verification"]
                                 item["verification"] = ver
                                 self._send_json(200, {"kind": "kit", "slug": item["kit_id"], "item": item}, extra_headers=[("Access-Control-Allow-Origin", "*")])
                                 return
                             if kind == "single":
-                                item = app.catalog.get_single_item(slug)
-                                rec_mat = req_mat or str(item.get("recommended_material") or "PETG")
-                                if rec_mat != (item.get("quote") or {}).get("material"):
-                                    item = app.catalog.get_single_item(slug, material=rec_mat)
+                                base_item = app.catalog.get_single_item(slug)
+                                rec_mat = req_mat or str(base_item.get("recommended_material") or "PETG")
+                                item = app.catalog.get_single_item(
+                                    slug,
+                                    material=rec_mat,
+                                    layer_height=req_lh,
+                                    infill_pct=req_infill,
+                                    supports=req_supports,
+                                    quantity=req_qty,
+                                    shipping_method=req_ship,
+                                )
                                 ver = app.db.get_design_reviews(f"single:{item['model_id']}")["verification"]
                                 item["verification"] = ver
                                 self._send_json(200, {"kind": "single", "slug": item["model_id"], "item": item}, extra_headers=[("Access-Control-Allow-Origin", "*")])

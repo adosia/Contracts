@@ -1517,8 +1517,56 @@
     }
   }
 
+  var studioQuoteSeq = 0;
+  async function refreshSelectedItemQuote() {
+    var cur = state.selectedItemObj;
+    if (!cur) return false;
+    var kind = cur.item_type === 'kit' ? 'kit' : 'single';
+    var slug = kind === 'kit' ? cur.kit_id : cur.model_id;
+    if (!slug) return false;
+    var mySeq = ++studioQuoteSeq;
+    setPdpPriceLoading(true);
+    try {
+      var qParams = new URLSearchParams({
+        material: state.material,
+        layer_height: state.layerHeight,
+        infill_pct: String(state.infillPct),
+        supports: state.supports ? '1' : '0',
+        quantity: String(state.quantity),
+        shipping_method: state.shippingMethod,
+      }).toString();
+      var res = await api('/api/item/' + kind + '/' + encodeURIComponent(slug) + '?' + qParams);
+      if (mySeq !== studioQuoteSeq) return true;
+      if (res && res.item) {
+        state.selectedItemObj = res.item;
+        state.selectedKey = itemKey(res.item);
+        // Also update matching entry in state.items if present
+        for (var i = 0; i < state.items.length; i++) {
+          if (itemKey(state.items[i]) === state.selectedKey) {
+            state.items[i] = res.item;
+            break;
+          }
+        }
+        renderSelectedItem(false);
+        flashPdpPricePop();
+      }
+      setPdpPriceLoading(false);
+      return true;
+    } catch (err) {
+      if (mySeq === studioQuoteSeq) setPdpPriceLoading(false);
+      return false;
+    }
+  }
+
   async function loadCatalog(opts) {
     var forceFresh = Boolean(opts && opts.force);
+    // When viewing a product in Studio, re-quote THAT exact item immediately via /api/item/...
+    // so changing filament, layer height, infill, supports, or quantity always updates the price
+    // (even for deep-linked /p/kit/... items not in page 1 of state.items!).
+    if (state.activeTab === 'studio' && state.selectedItemObj && !forceFresh) {
+      var okStudio = await refreshSelectedItemQuote();
+      if (okStudio) return;
+    }
     var params = {
       material: state.material,
       layer_height: state.layerHeight,
@@ -1886,6 +1934,22 @@
     }
 
     // Populate Below-the-Fold Overview, Full Kit BOM & Technical Specs tabs
+    function renderBulletNotesHtml(rawText) {
+      var clean = String(rawText || '').trim();
+      if (!clean) return '';
+      // Split on newlines, semicolons, or sentence breaks (preserving decimals like 0.2 mm)
+      var rawParts = clean
+        .replace(/\r\n/g, '\n')
+        .split(/\n+|;\s+|\.(?=\s+[A-Z0-9])/g)
+        .map(function (s) { return s.replace(/^[\s•\-*]+/, '').trim(); })
+        .filter(Boolean);
+      if (!rawParts.length) return '';
+      return '<ul class="pdp-bullet-list">' + rawParts.map(function (pt) {
+        var line = /[.!?]$/.test(pt) ? pt : (pt + '.');
+        return '<li>' + escapeHtml(line) + '</li>';
+      }).join('') + '</ul>';
+    }
+
     var ovBody = document.getElementById('pdpOverviewBody');
     if (ovBody) {
       var cards = [];
@@ -1894,18 +1958,26 @@
         escapeHtml(item.description || item.tagline || 'Watertight functional 3D printable hardware verified for desktop FDM printing.') +
         '</p></div>'
       );
-      if (item.assembly_notes || item.print_notes) {
+      if (item.assembly_notes) {
         cards.push(
-          '<div class="pdp-info-card"><h4>Assembly &amp; Print Notes</h4><p>' +
-          escapeHtml(item.assembly_notes || item.print_notes) +
-          '</p></div>'
+          '<div class="pdp-info-card"><h4>Assembly Notes</h4>' +
+          renderBulletNotesHtml(item.assembly_notes) +
+          '</div>'
+        );
+      }
+      if (item.print_notes && item.print_notes !== item.assembly_notes) {
+        cards.push(
+          '<div class="pdp-info-card"><h4>Print Notes</h4>' +
+          renderBulletNotesHtml(item.print_notes) +
+          '</div>'
         );
       }
       if (item.hardware_needed && item.hardware_needed.length) {
         cards.push(
-          '<div class="pdp-info-card"><h4>Off-the-Shelf Hardware Needed</h4><p>' +
-          escapeHtml(item.hardware_needed.join(' · ')) +
-          '</p></div>'
+          '<div class="pdp-info-card"><h4>Off-the-Shelf Hardware Needed</h4>' +
+          '<ul class="pdp-bullet-list">' + item.hardware_needed.map(function (h) {
+            return '<li>' + escapeHtml(h) + '</li>';
+          }).join('') + '</ul></div>'
         );
       }
       ovBody.innerHTML = cards.join('');
@@ -2005,7 +2077,7 @@
       '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Set by maker</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
-      (isKit ? 'Buy Kit - $' : 'Buy Now - $') + itemPriceFinal.toFixed(2) + ' USD';
+      (isKit ? 'Build Kit - $' : 'Build Now - $') + itemPriceFinal.toFixed(2) + ' USD';
 
     renderPdpDigitalLicenseCard(item);
     renderPrinterSelector();
@@ -5920,14 +5992,20 @@
       }
     }
 
+    var quickStlBtn = document.getElementById('btnQuickBuyStl');
+    var quickStlPrice = document.getElementById('btnQuickStlPrice');
     if (!box || !tiersWrap) return;
     if (pUsd <= 0 && cUsd <= 0) {
       box.style.display = 'none';
+      if (quickStlBtn) quickStlBtn.style.display = 'none';
       return;
     }
     box.style.display = 'flex';
     if (pdpSelectedLicenseTier === 'personal' && pUsd <= 0) pdpSelectedLicenseTier = 'commercial';
     if (pdpSelectedLicenseTier === 'commercial' && cUsd <= 0) pdpSelectedLicenseTier = 'personal';
+    var startStlPrice = pUsd > 0 ? pUsd : cUsd;
+    if (quickStlBtn) quickStlBtn.style.display = 'inline-flex';
+    if (quickStlPrice) quickStlPrice.textContent = '$' + startStlPrice.toFixed(2);
 
     var pills = [];
     if (pUsd > 0) {
@@ -5964,6 +6042,13 @@
   var btnBuyStlEl = document.getElementById('btnBuyStlLicense');
   if (btnBuyStlEl) {
     btnBuyStlEl.addEventListener('click', function () {
+      var item = currentItem();
+      if (item) openLicenseCheckoutModal(item, pdpSelectedLicenseTier);
+    });
+  }
+  var btnQuickStlEl = document.getElementById('btnQuickBuyStl');
+  if (btnQuickStlEl) {
+    btnQuickStlEl.addEventListener('click', function () {
       var item = currentItem();
       if (item) openLicenseCheckoutModal(item, pdpSelectedLicenseTier);
     });

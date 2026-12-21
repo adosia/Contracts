@@ -5660,6 +5660,81 @@ details.co-adv-drawer {
   font-size: 1.15rem;
   color: #7dd3fc;
 }
+.cta-dual-cart-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+}
+.btn-stl-cart,
+.btn-build-cart {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 0.84rem;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.btn-stl-cart {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(56, 189, 248, 0.12));
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+  box-shadow: 0 4px 16px rgba(14, 165, 233, 0.16);
+}
+.btn-stl-cart:hover {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.34), rgba(56, 189, 248, 0.2));
+  border-color: rgba(125, 211, 252, 0.8);
+  transform: translateY(-1px);
+}
+.btn-build-cart {
+  background: rgba(30, 41, 59, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: #f8fafc;
+}
+.btn-build-cart:hover {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(148, 163, 184, 0.55);
+  transform: translateY(-1px);
+}
+.cta-cart-ic {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.cta-cart-price {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.24);
+  color: #7dd3fc;
+}
+.stl-dl-card.is-prominent {
+  border: 1px solid rgba(56, 189, 248, 0.44);
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.12), rgba(15, 23, 42, 0.82));
+  box-shadow: 0 8px 26px rgba(14, 165, 233, 0.12);
+}
+.pdp-bullet-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.pdp-bullet-list li {
+  padding-left: 2px;
+}
+.pdp-bullet-list li::marker {
+  color: #38bdf8;
+}
 .wallet-role-tag {
   display: inline-block;
   vertical-align: middle;

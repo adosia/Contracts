@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221k" />
+  <link rel="stylesheet" href="/styles.css?v=20261221m" />
 </head>
 <body>
   <header class="topbar">
@@ -468,34 +468,50 @@
             <button id="fitCheckTip" class="info-tip" type="button" aria-label="Measurement guide" data-tip="Measure across the outside of your part with calipers or a ruler before ordering to confirm an exact fit.">?</button>
           </div>
 
-          <!-- Primary Purchase Actions (Above the fold, clean & direct) -->
+          <!-- Primary Purchase Actions (Above the fold, prominent + STL & + BUILD buttons) -->
           <div class="checkout-cta-stack">
             <button id="checkoutBtn" class="btn btn-cta" type="button">
-              Buy Now - $0.00 USD
+              Build Now - $0.00 USD
             </button>
-            <button id="btnAddStudioToCart" class="btn btn-secondary" style="width:100%" type="button">
-              + Add Print to Cart
-            </button>
+            <div class="cta-dual-cart-row">
+              <button id="btnQuickBuyStl" class="btn btn-stl-cart" type="button" style="display:none">
+                <svg class="cta-cart-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/>
+                  <circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/>
+                  <circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/>
+                </svg>
+                <span>+ STL</span>
+                <span id="btnQuickStlPrice" class="cta-cart-price num"></span>
+              </button>
+              <button id="btnAddStudioToCart" class="btn btn-build-cart" type="button">
+                <svg class="cta-cart-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/>
+                  <circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/>
+                  <circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/>
+                </svg>
+                <span>+ BUILD</span>
+              </button>
+            </div>
           </div>
 
-          <!-- Sleek Lifetime Digital .STL Download Card (shown when creator offers downloads) -->
-          <div id="pdpDigitalLicenseBox" class="stl-dl-card" style="display:none">
+          <!-- Prominent Lifetime Digital .STL Download Card -->
+          <div id="pdpDigitalLicenseBox" class="stl-dl-card is-prominent" style="display:none">
             <div class="stl-dl-head">
               <div class="stl-dl-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
                   <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
                 </svg>
               </div>
               <div style="flex:1;min-width:0">
                 <div class="stl-dl-title">Buy Lifetime .STL Files</div>
-                <div class="stl-dl-sub">Direct from creator &middot; Instant .ZIP + license certificate</div>
+                <div class="stl-dl-sub">Print yourself &middot; Instant .ZIP download + license certificate (riverArk, Card, or ADO)</div>
               </div>
             </div>
             <div id="pdpLicenseTiers" class="stl-dl-tiers"></div>
             <button id="btnBuyStlLicense" class="stl-dl-cta" type="button">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5"/><path d="M4 14.5v1A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-1"/></svg>
-              <span id="btnBuyStlLicenseLbl">Buy .STL Download</span>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>
+              <span id="btnBuyStlLicenseLbl">+ STL Download</span>
             </button>
           </div>
 
@@ -2023,7 +2039,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221l"></script>
-  <script src="/app.js?v=20261221l"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221m"></script>
+  <script src="/app.js?v=20261221m"></script>
 </body>
 </html>
