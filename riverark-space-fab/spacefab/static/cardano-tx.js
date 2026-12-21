@@ -146,11 +146,20 @@ async function initConnectedLucid(preferredWalletKey, onProgress) {
   };
 }
 
-async function findOwnBondUtxo(lucid, Data, operatorBondAddr, operatorPkh) {
+async function findOwnBondUtxo(lucid, Data, operatorBondAddr, operatorPkh, policyId) {
   const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
   const targetPkh = String(operatorPkh || '').toLowerCase();
+  const refPrefix = String(policyId || '').toLowerCase() + CIP68_REF_PREFIX;
   for (const u of scriptUtxos) {
-    if (!u || !u.datum) continue;
+    if (!u || !u.datum || !u.assets) continue;
+    // Security Audit LOW-2: Require an authentic CIP-68 (100) Reference NFT
+    // minted under `policyId` so junk UTxOs sent to the script address with a
+    // forged datum cannot DoS an operator's top-up / cooldown / withdraw flow.
+    const refUnits = Object.entries(u.assets).filter(([unit, qty]) => {
+      const lu = String(unit || '').toLowerCase();
+      return lu.startsWith(refPrefix) && BigInt(qty) === 1n;
+    });
+    if (refUnits.length !== 1) continue;
     try {
       const d = Data.from(u.datum);
       if (d && Array.isArray(d.fields) && String(d.fields[0] || '').toLowerCase() === targetPkh) {
@@ -206,7 +215,7 @@ async function lockBondOnChain({ walletKey, accountId, regionCode, bondAda, acti
   }
 
   // Check if THIS operator already has a live bond UTxO at the shared protocol-staked script address
-  const existing = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
+  const existing = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh, policyId);
 
   if (existing && existing.datum) {
     // TopUp existing account bond on-chain (any positive amount >= 10 ADA)
@@ -337,7 +346,7 @@ async function getConnectedWalletInfo(preferredWalletKey) {
 async function requestCooldownOnChain({ walletKey, expectedPkh, expectedAddress, onProgress }) {
   const report = typeof onProgress === 'function' ? onProgress : () => {};
   const ctx = await initConnectedLucid(walletKey, report);
-  const { bp, lucid, Constr, Data, validator, details, operatorBondAddr } = ctx;
+  const { bp, lucid, Constr, Data, validator, policyId, details, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
   if (expectedPkh && String(expectedPkh).toLowerCase() !== String(pkh).toLowerCase()) {
     const tail = expectedAddress ? ('...' + String(expectedAddress).slice(-10)) : (String(expectedPkh).slice(0, 12) + '...');
@@ -345,7 +354,7 @@ async function requestCooldownOnChain({ walletKey, expectedPkh, expectedAddress,
   }
 
   report('Locating your on-chain bond UTxO...');
-  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
+  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh, policyId);
   if (!target || !target.datum) {
     throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
   }
@@ -396,7 +405,7 @@ async function requestCooldownOnChain({ walletKey, expectedPkh, expectedAddress,
 async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, onProgress }) {
   const report = typeof onProgress === 'function' ? onProgress : () => {};
   const ctx = await initConnectedLucid(walletKey, report);
-  const { bp, lucid, Constr, Data, validator, details, walletAddr, operatorBondAddr } = ctx;
+  const { bp, lucid, Constr, Data, validator, policyId, details, walletAddr, operatorBondAddr } = ctx;
   const pkh = details.paymentCredential.hash;
   if (expectedPkh && String(expectedPkh).toLowerCase() !== String(pkh).toLowerCase()) {
     const tail = expectedAddress ? ('...' + String(expectedAddress).slice(-10)) : (String(expectedPkh).slice(0, 12) + '...');
@@ -404,7 +413,7 @@ async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, on
   }
 
   report('Locating your on-chain bond UTxO...');
-  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh);
+  const target = await findOwnBondUtxo(lucid, Data, operatorBondAddr, pkh, policyId);
   if (!target || !target.datum) {
     throw new Error('No live bond UTxO found for your wallet at ' + operatorBondAddr + ' on ' + bp.network + '.');
   }

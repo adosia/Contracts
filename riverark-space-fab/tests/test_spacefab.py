@@ -122,7 +122,8 @@ endsolid cube
 
 
 class TestAikenCrossLanguageVectors(unittest.TestCase):
-    """Guarantees byte-for-byte parity with `printer-bond/validators/printer_bond.ak`."""
+    """Guarantees byte-for-byte parity with `printer-bond/validators/printer_bond.ak`
+    and `printer-bond/validators/test_print_pool.ak` (v2.1 hardened)."""
 
     def test_ed25519_matches_aiken_validator_tests(self) -> None:
         oracle = Ed25519ShippingOracle.from_hex_seed("11" * 32)
@@ -130,16 +131,24 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             oracle.vkey_hex,
             "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
         )
+        policy_id = bytes.fromhex("44" * 28)
+        ref_name = bytes.fromhex(
+            "000643b07d84d0dc2cad16c2c8a2ca8bd904f9162faae5d137f0506d38492398"
+        )
+        expires_at = 1_800_000_000_000
 
         ship = oracle.sign_shipment(
             machine_id="ADOSIA-PRINTER-01",
             nonce=1,
             count=3,
             batch_hash=bytes.fromhex("aa" * 32),
+            policy_id=policy_id,
+            ref_name=ref_name,
+            expires_at=expires_at,
         )
         self.assertEqual(
             ship["signature_hex"],
-            "6516eebb25da6ba30bb43fe1db678dcad9597fbac0feb113a76e303b19a60d5fccea6bb71626ff020a028445c772915357a9bb9995f47429dbe34ad07215f809",
+            "a5f4a240692c8ccd6a336d73d89310bac87d4f499869e2bf9798400fe055082f4e39f001bcd03c3f430f7c28a35a69d4e554bb0f6580cbca4d01c1ab6be61f01",
         )
         self.assertTrue(
             Ed25519ShippingOracle.verify(
@@ -152,10 +161,13 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             nonce=1,
             slash_lovelace=50_000_000,
             order_hash=bytes.fromhex("bb" * 32),
+            policy_id=policy_id,
+            ref_name=ref_name,
+            expires_at=expires_at,
         )
         self.assertEqual(
             slash["signature_hex"],
-            "c43af230d32e7e2729eb4c4068cd9da650ffbd58db086ae37457d6e4a04601dbeddf9a49f63ab18f3825b94ef8f65f7104ed748a2d9332a07248350fed9c2b07",
+            "cdb33a91733a1b978522e68f3f04cbe9bb0dbc34a8994d12cda1016b5d64ec0bf9a04cb9dce6e006b224ff0103f807f86416d0618450808e385181550f8c7505",
         )
         self.assertTrue(
             Ed25519ShippingOracle.verify(
@@ -172,10 +184,13 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             royalty_lovelace=3_000_000,
             oracle_fee_pkh_hex="66" * 28,
             oracle_fee_lovelace=500_000,
+            policy_id=policy_id,
+            ref_name=ref_name,
+            expires_at=expires_at,
         )
         self.assertEqual(
             roy["signature_hex"],
-            "079c33defedfbc0947beaa1cd69c981b19c20bf2958195c0176b83e0cac046dbb26d013ad6a5d810890b7dd6902103f283f1bc1ea6ecfa49962a14b7f1ecfb03",
+            "9c01d24b9d15ceb2563503f22a5906aef0b2d6c26ed43339f59d36b3ae79f80ebe497255f1af7bc3c541020d4ee543aeaf1ae92359eef02964c75c09b11e260e",
         )
         self.assertTrue(
             Ed25519ShippingOracle.verify(
@@ -190,10 +205,13 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             treasury_lovelace=40_000_000,
             backup_operator_pkh_hex="aa" * 28,
             order_hash=bytes.fromhex("cc" * 32),
+            policy_id=policy_id,
+            ref_name=ref_name,
+            expires_at=expires_at,
         )
         self.assertEqual(
             reprint["signature_hex"],
-            "9a25ae37468a5a047485208cf37949fa5ebec8e20f18eadee935f266937c9e63382ffb439194728bf3f2fe0eda0307ad1c046140f599b87fd133941c58c12c08",
+            "4c446401f3c6d8063f3903c673a35bdfdb4f00a38bc7cf71a5c334843f2ec25a0251269cb814506641ffc9c85658cd2de51798f867a796b7a4aa46b3ccede207",
         )
         self.assertTrue(
             Ed25519ShippingOracle.verify(
@@ -208,10 +226,12 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             utxo_output_index=0,
             reward_lovelace=5_000_000,
             evidence_sha256_hex="dd" * 32,
+            script_hash_hex="33" * 28,
+            expires_at=expires_at,
         )
         self.assertEqual(
             tp_claim["signature_hex"],
-            "96fb7ffbc6d554d97c2436ae6b859f780f922909c997d21377f8f50de7becc928e0740a70000bed5195b43298243a6ea69b72895209b50a1aac494c99a9b7d08",
+            "6361045e3d69485bdf24421f4490b3648d8e7d1b9c455a2df01127c0d55b8616cdd760b58edcc4ae57f85c7df271ea2e2c6c6c44378d44ec9ea20d84b173ea04",
         )
         self.assertTrue(
             Ed25519ShippingOracle.verify(

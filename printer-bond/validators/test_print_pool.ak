@@ -1,5 +1,6 @@
 use aiken/collection/list
 use aiken/crypto.{VerificationKey, VerificationKeyHash, verify_ed25519_signature}
+use aiken/interval.{Finite}
 use aiken/primitive/bytearray
 use cardano/address.{Address, Script, VerificationKey as VkCred}
 use cardano/assets.{lovelace_of}
@@ -12,11 +13,13 @@ use cardano/transaction.{
 /// Admin-funded, multi-UTxO safe, works identically on Preprod and Mainnet:
 /// 1. Only the authorized Adosia admin (`sponsor_pkh`) can top up (`FundPool`)
 ///    or withdraw (`WithdrawPool`) pool UTxOs.
-/// 2. Admin may split the pool across multiple UTxOs for parallel claims in the
-///    same block without contention.
+/// 2. Admin may split the pool across multiple UTxOs for parallel claims in
+///    separate transactions; each tx may spend at most ONE pool UTxO to prevent
+///    double-satisfaction drains.
 /// 3. Makers print catalog designs, upload photo evidence (`evidence_hash`),
-///    and receive an Ed25519-signed oracle voucher bound to the exact pool UTxO
-///    (`own_ref`), making cross-UTxO replay mathematically impossible.
+///    and receive an expiring Ed25519-signed oracle voucher bound to the exact
+///    script hash + pool UTxO (`own_ref`), and the payout output must carry
+///    `InlineDatum(own_ref)` to prevent cross-validator double-satisfaction.
 pub type PoolParams {
   /// 32-byte Ed25519 public key of the Adosia test-print verification oracle.
   oracle_vkey: VerificationKey,
@@ -36,11 +39,12 @@ pub type PoolDatum {
 pub type PoolRedeemer {
   /// Admin tops up an existing pool UTxO with additional ADA (requires sponsor_pkh signature).
   FundPool { added_lovelace: Int }
-  /// Maker claims an oracle-verified test-print bounty bound to `own_ref`.
+  /// Maker claims an expiring, domain-separated oracle-verified test-print bounty bound to `own_ref`.
   ClaimTestPrintBounty {
     operator_pkh: VerificationKeyHash,
     reward_lovelace: Int,
     evidence_hash: ByteArray,
+    expires_at: Int,
     signature: ByteArray,
   }
   /// Admin reclaims unspent pool funds (requires sponsor_pkh signature).
@@ -55,15 +59,25 @@ fn int_to_u64_be(n: Int) -> ByteArray {
   bytearray.from_int_big_endian(n, 8)
 }
 
+fn tx_upper_bound_ms(tx: Transaction) -> Int {
+  expect Finite(upper) = tx.validity_range.upper_bound.bound_type
+  upper
+}
+
 /// Canonical domain-separated message signed by the oracle (matches Python `sign_test_print_claim`).
-/// Bound directly to `own_ref` (tx_hash + output_index) so multi-UTxO pools are 100% replay-proof.
+/// Bound directly to `script_hash`, `own_ref`, and `expires_at` so cross-script, cross-UTxO,
+/// and expired replays are mathematically impossible.
 pub fn test_print_claim_message(
+  script_hash: ByteArray,
   own_ref: OutputReference,
   operator_pkh: VerificationKeyHash,
   reward_lovelace: Int,
+  expires_at: Int,
   evidence_hash: ByteArray,
 ) -> ByteArray {
-  #"544553545f5052494e545f434c41494d7c"
+  #"544553545f5052494e545f434c41494d3a76327c"
+    |> bytearray.concat(script_hash)
+    |> bytearray.concat(#"7c")
     |> bytearray.concat(own_ref.transaction_id)
     |> bytearray.concat(#"7c")
     |> bytearray.concat(int_to_u32_be(own_ref.output_index))
@@ -72,15 +86,24 @@ pub fn test_print_claim_message(
     |> bytearray.concat(#"7c")
     |> bytearray.concat(int_to_u64_be(reward_lovelace))
     |> bytearray.concat(#"7c")
+    |> bytearray.concat(int_to_u64_be(expires_at))
+    |> bytearray.concat(#"7c")
     |> bytearray.concat(evidence_hash)
 }
 
-fn lovelace_paid_to_pkh(outputs: List<Output>, pkh: VerificationKeyHash) -> Int {
+/// Sum lovelace paid to `VerificationKey(pkh)` ONLY on outputs tagged with
+/// `InlineDatum(own_ref)` so cross-validator double-satisfaction is impossible.
+fn lovelace_paid_to_pkh_tagged(
+  outputs: List<Output>,
+  pkh: VerificationKeyHash,
+  own_ref: OutputReference,
+) -> Int {
+  let expected_datum = InlineDatum(own_ref)
   list.foldl(
     outputs,
     0,
     fn(out, acc) {
-      if out.address.payment_credential == VkCred(pkh) {
+      if out.address.payment_credential == VkCred(pkh) && out.datum == expected_datum {
         acc + lovelace_of(out.value)
       } else {
         acc
@@ -108,10 +131,17 @@ validator test_print_pool(params: PoolParams) {
     expect Some(datum) = datum_opt
     expect Some(own_input) = find_input(tx.inputs, own_ref)
     let own_address = own_input.output.address
+    expect Script(own_script_hash) = own_address.payment_credential
     let in_lovelace = lovelace_of(own_input.output.value)
 
     when redeemer is {
       FundPool { added_lovelace } -> {
+        let own_pool_inputs =
+          list.filter(
+            tx.inputs,
+            fn(i) { i.output.address.payment_credential == Script(own_script_hash) },
+          )
+        expect [_single_pool_in] = own_pool_inputs
         let signed_by_sponsor =
           list.has(tx.extra_signatories, params.sponsor_pkh)
         let cont = find_continuing_pool_output(tx.outputs, own_address)
@@ -129,19 +159,31 @@ validator test_print_pool(params: PoolParams) {
         operator_pkh,
         reward_lovelace,
         evidence_hash,
+        expires_at,
         signature,
       } -> {
+        // Strict single-pool-input guard prevents multi-UTxO double-satisfaction drains.
+        let own_pool_inputs =
+          list.filter(
+            tx.inputs,
+            fn(i) { i.output.address.payment_credential == Script(own_script_hash) },
+          )
+        expect [_single_pool_in] = own_pool_inputs
+
+        let upper = tx_upper_bound_ms(tx)
         let msg =
           test_print_claim_message(
+            own_script_hash,
             own_ref,
             operator_pkh,
             reward_lovelace,
+            expires_at,
             evidence_hash,
           )
         let sig_ok =
           verify_ed25519_signature(params.oracle_vkey, msg, signature)
         let paid_ok =
-          lovelace_paid_to_pkh(tx.outputs, operator_pkh) >= reward_lovelace
+          lovelace_paid_to_pkh_tagged(tx.outputs, operator_pkh, own_ref) >= reward_lovelace
         let remaining = in_lovelace - reward_lovelace
         let cont_ok =
           if remaining >= 2_000_000 {
@@ -160,6 +202,8 @@ validator test_print_pool(params: PoolParams) {
         and {
           (reward_lovelace > 0)?,
           (in_lovelace >= reward_lovelace)?,
+          (upper <= expires_at)?,
+          (bytearray.length(operator_pkh) == 28)?,
           (bytearray.length(evidence_hash) == 32)?,
           sig_ok?,
           paid_ok?,
@@ -177,7 +221,7 @@ validator test_print_pool(params: PoolParams) {
 }
 
 // -----------------------------------------------------------------------------
-// Unit Tests (Cross-Language Ed25519 Parity + Admin-Only Fund + Multi-UTxO Safe)
+// Unit Tests (Cross-Language Ed25519 Parity + Security Audit PoC Regressions)
 // -----------------------------------------------------------------------------
 
 const pool_test_oracle_vkey: ByteArray =
@@ -195,8 +239,12 @@ const pool_test_script_hash: ByteArray =
 const pool_test_evidence_hash: ByteArray =
   #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
+const pool_test_expires_at: Int = 1_800_000_000_000
+
+const pool_test_now: Int = 1_799_000_000_000
+
 const pool_test_claim_sig: ByteArray =
-  #"96fb7ffbc6d554d97c2436ae6b859f780f922909c997d21377f8f50de7becc928e0740a70000bed5195b43298243a6ea69b72895209b50a1aac494c99a9b7d08"
+  #"6361045e3d69485bdf24421f4490b3648d8e7d1b9c455a2df01127c0d55b8616cdd760b58edcc4ae57f85c7df271ea2e2c6c6c44378d44ec9ea20d84b173ea04"
 
 fn pool_test_params() -> PoolParams {
   PoolParams {
@@ -255,6 +303,15 @@ fn make_pool_output(datum: PoolDatum, lovelace: Int) -> Output {
     address: pool_test_addr(),
     value: assets.from_lovelace(lovelace),
     datum: InlineDatum(datum),
+    reference_script: None,
+  }
+}
+
+fn make_tagged_payout(pkh: ByteArray, lovelace: Int, ref: OutputReference) -> Output {
+  Output {
+    address: address.from_verification_key(pkh),
+    value: assets.from_lovelace(lovelace),
+    datum: InlineDatum(ref),
     reference_script: None,
   }
 }
@@ -322,7 +379,75 @@ test claim_bounty_pays_operator_and_increments_nonce() {
       total_claimed_lovelace: 5_000_000,
       claims_paid: 1,
     }
-  let op_out =
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, pool_test_ref())
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
+      signature: pool_test_claim_sig,
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_double_satisfaction_two_pool_utxos() fail {
+  // Security Audit HIGH-1 PoC: spending two 100 ADA pool UTxOs in one tx with
+  // a single 95 ADA continuing output and 5 ADA payout must FAIL!
+  let datum = pool_base_datum()
+  let next_datum =
+    PoolDatum {
+      claim_nonce: 1,
+      total_claimed_lovelace: 5_000_000,
+      claims_paid: 1,
+    }
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, pool_test_ref())
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [
+        make_pool_input_ref(pool_test_ref(), datum, 100_000_000),
+        make_pool_input_ref(pool_test_ref_other_utxo(), datum, 100_000_000),
+      ],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
+      signature: pool_test_claim_sig,
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_untagged_payout_output() fail {
+  // Security Audit MED-2 PoC: payout output without InlineDatum(own_ref) must FAIL!
+  let datum = pool_base_datum()
+  let next_datum =
+    PoolDatum {
+      claim_nonce: 1,
+      total_claimed_lovelace: 5_000_000,
+      claims_paid: 1,
+    }
+  let untagged_out =
     Output {
       address: address.from_verification_key(pool_test_operator_pkh),
       value: assets.from_lovelace(5_000_000),
@@ -333,7 +458,8 @@ test claim_bounty_pays_operator_and_increments_nonce() {
     Transaction {
       ..transaction.placeholder,
       inputs: [make_pool_input(datum, 100_000_000)],
-      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      outputs: [make_pool_output(next_datum, 95_000_000), untagged_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
     }
   test_print_pool.spend(
     pool_test_params(),
@@ -342,6 +468,38 @@ test claim_bounty_pays_operator_and_increments_nonce() {
       operator_pkh: pool_test_operator_pkh,
       reward_lovelace: 5_000_000,
       evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
+      signature: pool_test_claim_sig,
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_expired_voucher() fail {
+  let datum = pool_base_datum()
+  let next_datum =
+    PoolDatum {
+      claim_nonce: 1,
+      total_claimed_lovelace: 5_000_000,
+      claims_paid: 1,
+    }
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, pool_test_ref())
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_expires_at, pool_test_expires_at + 10_000),
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
       signature: pool_test_claim_sig,
     },
     pool_test_ref(),
@@ -358,18 +516,13 @@ test claim_bounty_rejects_replay_against_other_utxo() fail {
       total_claimed_lovelace: 5_000_000,
       claims_paid: 1,
     }
-  let op_out =
-    Output {
-      address: address.from_verification_key(pool_test_operator_pkh),
-      value: assets.from_lovelace(5_000_000),
-      datum: NoDatum,
-      reference_script: None,
-    }
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, other_ref)
   let tx =
     Transaction {
       ..transaction.placeholder,
       inputs: [make_pool_input_ref(other_ref, datum, 100_000_000)],
       outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
     }
   test_print_pool.spend(
     pool_test_params(),
@@ -378,6 +531,7 @@ test claim_bounty_rejects_replay_against_other_utxo() fail {
       operator_pkh: pool_test_operator_pkh,
       reward_lovelace: 5_000_000,
       evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
       signature: pool_test_claim_sig,
     },
     other_ref,
@@ -393,18 +547,13 @@ test claim_bounty_rejects_forged_signature() fail {
       total_claimed_lovelace: 5_000_000,
       claims_paid: 1,
     }
-  let op_out =
-    Output {
-      address: address.from_verification_key(pool_test_operator_pkh),
-      value: assets.from_lovelace(5_000_000),
-      datum: NoDatum,
-      reference_script: None,
-    }
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, pool_test_ref())
   let tx =
     Transaction {
       ..transaction.placeholder,
       inputs: [make_pool_input(datum, 100_000_000)],
       outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
     }
   test_print_pool.spend(
     pool_test_params(),
@@ -413,6 +562,7 @@ test claim_bounty_rejects_forged_signature() fail {
       operator_pkh: pool_test_operator_pkh,
       reward_lovelace: 5_000_000,
       evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
       signature: #"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     },
     pool_test_ref(),
@@ -428,18 +578,13 @@ test claim_bounty_rejects_underpaid_operator() fail {
       total_claimed_lovelace: 5_000_000,
       claims_paid: 1,
     }
-  let op_out =
-    Output {
-      address: address.from_verification_key(pool_test_operator_pkh),
-      value: assets.from_lovelace(2_000_000),
-      datum: NoDatum,
-      reference_script: None,
-    }
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 2_000_000, pool_test_ref())
   let tx =
     Transaction {
       ..transaction.placeholder,
       inputs: [make_pool_input(datum, 100_000_000)],
       outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
     }
   test_print_pool.spend(
     pool_test_params(),
@@ -448,6 +593,7 @@ test claim_bounty_rejects_underpaid_operator() fail {
       operator_pkh: pool_test_operator_pkh,
       reward_lovelace: 5_000_000,
       evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
       signature: pool_test_claim_sig,
     },
     pool_test_ref(),

@@ -71,8 +71,13 @@ pub type PrinterDatum {
 pub type BondRedeemer {
   /// Operator adds ADA to increase their USD order cap (and reactivates if >= min_bond).
   TopUp { added_lovelace: Int }
-  /// Records one or more carrier-verified shipments using a signed oracle attestation.
-  RecordShipments { count: Int, batch_hash: ByteArray, signature: ByteArray }
+  /// Records one or more carrier-verified shipments using a signed, expiring oracle attestation.
+  RecordShipments {
+    count: Int,
+    batch_hash: ByteArray,
+    expires_at: Int,
+    signature: ByteArray,
+  }
   /// Records carrier-verified shipment(s) AND atomically enforces direct P2P ADA
   /// royalty payout to the 3D design creator (+ optional protocol oracle fee) funded
   /// from the operator's separate Royalty/Gas wallet without draining their ADA bond.
@@ -83,18 +88,26 @@ pub type BondRedeemer {
     royalty_lovelace: Int,
     oracle_fee_pkh: VerificationKeyHash,
     oracle_fee_lovelace: Int,
+    expires_at: Int,
     signature: ByteArray,
   }
   /// Slashes bond natively to the Cardano Protocol Treasury on a missed deadline.
-  Slash { order_hash: ByteArray, slash_lovelace: Int, signature: ByteArray }
+  Slash {
+    order_hash: ByteArray,
+    slash_lovelace: Int,
+    expires_at: Int,
+    signature: ByteArray,
+  }
   /// Self-healing rescue: splits a missed-deadline slash between a Backup Operator B
   /// (paid directly in ADA to reprint & ship the buyer's kit) and the Cardano Protocol
-  /// Treasury (via Conway `tx.treasury_donation`) so collusion is strictly unprofitable.
+  /// Treasury (via Conway `tx.treasury_donation`, strictly >= 40% even when clamped)
+  /// so collusion is mathematically unprofitable.
   SlashToReprintBounty {
     order_hash: ByteArray,
     bounty_lovelace: Int,
     treasury_lovelace: Int,
     backup_operator_pkh: VerificationKeyHash,
+    expires_at: Int,
     signature: ByteArray,
   }
   /// Operator requests exit, entering `Cooldown` so in-flight orders can clear.
@@ -124,51 +137,71 @@ pub fn user_token_name(suffix: ByteArray) -> ByteArray {
   bytearray.concat(cip68_user_prefix, suffix)
 }
 
-/// Deterministic Ed25519 payload verified for `RecordShipments`.
+/// Deterministic Ed25519 payload verified for `RecordShipments` (v2: bound to policy_id, ref_name, expires_at).
 ///
-/// Format: `"ADOSIA:SHIP:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || batch_hash`
+/// Format: `"ADOSIA:SHIP:v2|" || policy_id || "|" || ref_name || "|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || be64(expires_at) || "|" || batch_hash`
 pub fn shipment_message(
+  policy_id: ByteArray,
+  ref_name: ByteArray,
   machine_id: ByteArray,
   nonce: Int,
   count: Int,
+  expires_at: Int,
   batch_hash: ByteArray,
 ) -> ByteArray {
   let sep = #"7c"
-  #"41444f5349413a534849503a76317c"
+  #"41444f5349413a534849503a76327c"
+    |> bytearray.concat(policy_id)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(ref_name)
+    |> bytearray.concat(sep)
     |> bytearray.concat(machine_id)
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(count, 8))
     |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(expires_at, 8))
+    |> bytearray.concat(sep)
     |> bytearray.concat(batch_hash)
 }
 
-/// Deterministic Ed25519 payload verified for `Slash`.
+/// Deterministic Ed25519 payload verified for `Slash` (v2: bound to policy_id, ref_name, expires_at).
 ///
-/// Format: `"ADOSIA:SLASH:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(slash_lovelace) || "|" || order_hash`
+/// Format: `"ADOSIA:SLASH:v2|" || policy_id || "|" || ref_name || "|" || machine_id || "|" || be64(nonce) || "|" || be64(slash_lovelace) || "|" || be64(expires_at) || "|" || order_hash`
 pub fn slash_message(
+  policy_id: ByteArray,
+  ref_name: ByteArray,
   machine_id: ByteArray,
   nonce: Int,
   slash_lovelace: Int,
+  expires_at: Int,
   order_hash: ByteArray,
 ) -> ByteArray {
   let sep = #"7c"
-  #"41444f5349413a534c4153483a76317c"
+  #"41444f5349413a534c4153483a76327c"
+    |> bytearray.concat(policy_id)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(ref_name)
+    |> bytearray.concat(sep)
     |> bytearray.concat(machine_id)
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(slash_lovelace, 8))
     |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(expires_at, 8))
+    |> bytearray.concat(sep)
     |> bytearray.concat(order_hash)
 }
 
-/// Deterministic Ed25519 payload verified for `RecordShipmentWithRoyalty`.
+/// Deterministic Ed25519 payload verified for `RecordShipmentWithRoyalty` (v2).
 ///
 /// Format:
-///   `"ADOSIA:SHIPROYALTY:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || designer_pkh || "|" || be64(royalty_lovelace) || "|" || oracle_fee_pkh || "|" || be64(oracle_fee_lovelace) || "|" || batch_hash`
+///   `"ADOSIA:SHIPROYALTY:v2|" || policy_id || "|" || ref_name || "|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || designer_pkh || "|" || be64(royalty_lovelace) || "|" || oracle_fee_pkh || "|" || be64(oracle_fee_lovelace) || "|" || be64(expires_at) || "|" || batch_hash`
 pub fn shipment_royalty_message(
+  policy_id: ByteArray,
+  ref_name: ByteArray,
   machine_id: ByteArray,
   nonce: Int,
   count: Int,
@@ -176,10 +209,15 @@ pub fn shipment_royalty_message(
   royalty_lovelace: Int,
   oracle_fee_pkh: VerificationKeyHash,
   oracle_fee_lovelace: Int,
+  expires_at: Int,
   batch_hash: ByteArray,
 ) -> ByteArray {
   let sep = #"7c"
-  #"41444f5349413a53484950524f59414c54593a76317c"
+  #"41444f5349413a53484950524f59414c54593a76327c"
+    |> bytearray.concat(policy_id)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(ref_name)
+    |> bytearray.concat(sep)
     |> bytearray.concat(machine_id)
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
@@ -194,23 +232,32 @@ pub fn shipment_royalty_message(
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(oracle_fee_lovelace, 8))
     |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(expires_at, 8))
+    |> bytearray.concat(sep)
     |> bytearray.concat(batch_hash)
 }
 
-/// Deterministic Ed25519 payload verified for `SlashToReprintBounty`.
+/// Deterministic Ed25519 payload verified for `SlashToReprintBounty` (v2).
 ///
 /// Format:
-///   `"ADOSIA:REPRINT:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(bounty_lovelace) || "|" || be64(treasury_lovelace) || "|" || backup_operator_pkh || "|" || order_hash`
+///   `"ADOSIA:REPRINT:v2|" || policy_id || "|" || ref_name || "|" || machine_id || "|" || be64(nonce) || "|" || be64(bounty_lovelace) || "|" || be64(treasury_lovelace) || "|" || backup_operator_pkh || "|" || be64(expires_at) || "|" || order_hash`
 pub fn reprint_bounty_message(
+  policy_id: ByteArray,
+  ref_name: ByteArray,
   machine_id: ByteArray,
   nonce: Int,
   bounty_lovelace: Int,
   treasury_lovelace: Int,
   backup_operator_pkh: VerificationKeyHash,
+  expires_at: Int,
   order_hash: ByteArray,
 ) -> ByteArray {
   let sep = #"7c"
-  #"41444f5349413a52455052494e543a76317c"
+  #"41444f5349413a52455052494e543a76327c"
+    |> bytearray.concat(policy_id)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(ref_name)
+    |> bytearray.concat(sep)
     |> bytearray.concat(machine_id)
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(nonce, 8))
@@ -220,6 +267,8 @@ pub fn reprint_bounty_message(
     |> bytearray.concat(bytearray.from_int_big_endian(treasury_lovelace, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(backup_operator_pkh)
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(expires_at, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(order_hash)
 }

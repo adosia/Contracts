@@ -1623,6 +1623,34 @@ class SpaceFabApp:
             },
         }
 
+    def _active_cardano_manifest(self) -> Dict[str, Any]:
+        for d in (
+            self.data_dir / "blueprints",
+            ROOT_DIR.parent / "printer-bond",
+            ROOT_DIR / "printer-bond",
+        ):
+            mf = d / "deployment.json"
+            if mf.is_file():
+                try:
+                    return json.loads(mf.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+        return {}
+
+    def _printer_v2_binding(self, printer: Dict[str, Any]) -> Tuple[str, str]:
+        """Return (policy_id_hex, ref_name_hex) for v2 domain-separated oracle signing."""
+        manifest = self._active_cardano_manifest()
+        policy_id = str(manifest.get("policy_id") or "").strip().lower()
+        asset = str(printer.get("cip68_asset_id") or "").strip().lower()
+        ref_name = ""
+        if len(asset) == 120:
+            if not policy_id:
+                policy_id = asset[:56]
+            ref_name = asset[56:]
+        elif len(asset) == 64:
+            ref_name = asset
+        return (policy_id if len(policy_id) == 56 else "", ref_name if len(ref_name) == 64 else "")
+
     def ship_order_and_attest(
         self, order_id: str, carrier: str, tracking_number: str
     ) -> Dict[str, Any]:
@@ -1658,6 +1686,7 @@ class SpaceFabApp:
             "designer": str(order.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)[:48],
             "royalty_ada": str(round(royalty_ada, 2)),
         }
+        policy_id_hex, ref_name_hex = self._printer_v2_binding(printer)
         if royalty_ada > 0 or oracle_fee_ada > 0:
             attestation = self.oracle.sign_shipment_with_royalty(
                 machine_id=order["machine_id"],
@@ -1669,6 +1698,8 @@ class SpaceFabApp:
                 oracle_fee_pkh_hex=DEFAULT_ORACLE_FEE_PKH,
                 oracle_fee_lovelace=int(round(oracle_fee_ada * LOVELACE_PER_ADA)),
                 tx_metadata_6810=tx_meta_6810,
+                policy_id=policy_id_hex,
+                ref_name=ref_name_hex,
             )
         else:
             attestation = self.oracle.sign_shipment(
@@ -1676,6 +1707,8 @@ class SpaceFabApp:
                 nonce=next_nonce,
                 count=1,
                 batch_hash=batch_hash,
+                policy_id=policy_id_hex,
+                ref_name=ref_name_hex,
             )
         return self.db.apply_shipment_attestation(
             machine_id=order["machine_id"],
@@ -1704,11 +1737,14 @@ class SpaceFabApp:
         slash_lovelace = int(round(slash_ada * LOVELACE_PER_ADA))
         next_nonce = int(printer["attestation_nonce"]) + 1
         order_hash = hash32(f"{order_id}|MISSED_DEADLINE|{order['invoice_ref']}")
+        policy_id_hex, ref_name_hex = self._printer_v2_binding(printer)
         attestation = self.oracle.sign_slash(
             machine_id=order["machine_id"],
             nonce=next_nonce,
             slash_lovelace=slash_lovelace,
             order_hash=order_hash,
+            policy_id=policy_id_hex,
+            ref_name=ref_name_hex,
         )
         res = self.db.apply_slash_attestation(
             machine_id=order["machine_id"],
@@ -1903,6 +1939,7 @@ class SpaceFabApp:
 
         next_nonce = int(orig["attestation_nonce"]) + 1
         order_hash = hash32(f"{order_id}|REPRINT_BOUNTY|{orig['machine_id']}|{backup['machine_id']}")
+        policy_id_hex, ref_name_hex = self._printer_v2_binding(orig)
         attestation = self.oracle.sign_reprint_bounty(
             machine_id=orig["machine_id"],
             nonce=next_nonce,
@@ -1910,6 +1947,8 @@ class SpaceFabApp:
             treasury_lovelace=treasury_lovelace,
             backup_operator_pkh_hex=backup["operator_pkh"],
             order_hash=order_hash,
+            policy_id=policy_id_hex,
+            ref_name=ref_name_hex,
         )
         res = self.db.apply_reprint_bounty_rescue(
             original_machine_id=orig["machine_id"],
@@ -1948,10 +1987,12 @@ class SpaceFabApp:
         if designer_pkh == str(printer.get("operator_pkh") or "").strip():
             raise ValueError("Operator and designer share the same PKH; self-slash is not applicable.")
 
+        # Maintain on-chain >= 40% Cardano Treasury share (treasury * 3 >= bounty * 2)
         designer_payout_ada = max(2.0, round(royalty_ada * 1.5, 2))
-        treasury_ada = max(1.0, round(royalty_ada * 0.5, 2))
+        treasury_ada = max(1.4, round(designer_payout_ada * (2.0 / 3.0) + 0.01, 2))
         next_nonce = int(printer["attestation_nonce"]) + 1
         order_hash = hash32(f"{order_id}|UNPAID_ROYALTY|{designer_pkh}|{royalty_ada:.2f}")
+        policy_id_hex, ref_name_hex = self._printer_v2_binding(printer)
         attestation = self.oracle.sign_reprint_bounty(
             machine_id=printer["machine_id"],
             nonce=next_nonce,
@@ -1959,6 +2000,8 @@ class SpaceFabApp:
             treasury_lovelace=int(round(treasury_ada * LOVELACE_PER_ADA)),
             backup_operator_pkh_hex=designer_pkh,
             order_hash=order_hash,
+            policy_id=policy_id_hex,
+            ref_name=ref_name_hex,
         )
         return self.db.apply_royalty_slash_attestation(
             machine_id=printer["machine_id"],
@@ -4461,12 +4504,15 @@ def make_handler(app: SpaceFabApp):
                         except Exception:
                             pkh = ""
                     latest_ev = (pool.get("my_claims") or [{}])[0].get("evidence_sha256", "")
+                    manifest = app._active_cardano_manifest()
+                    pool_script_hash = str(manifest.get("bounty_pool_script_hash") or "").strip().lower()
                     voucher = app.oracle.sign_test_print_claim(
                         operator_pkh_hex=pkh,
                         utxo_tx_hash_hex=str(body.get("utxo_tx_hash") or ""),
                         utxo_output_index=int(body.get("utxo_output_index") or 0),
                         reward_lovelace=int(round(claimable_ada * 1_000_000)),
                         evidence_sha256_hex=latest_ev,
+                        script_hash_hex=pool_script_hash if len(pool_script_hash) == 56 else "",
                     )
                     res = app.db.claim_earned_bounty_ada(
                         user_id=user["user_id"],

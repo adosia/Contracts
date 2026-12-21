@@ -1,13 +1,14 @@
 """Cardano ADA Printer Bond, CIP-68 Reputation, and Ed25519 Shipping Oracle.
 
-Produces Ed25519 signatures over the EXACT byte sequences verified on-chain by
-`printer-bond/validators/printer_bond.ak` (Plutus V3):
+Produces Ed25519 signatures over the EXACT v2 domain-separated byte sequences
+verified on-chain by `printer-bond/validators/printer_bond.ak` and
+`printer-bond/validators/test_print_pool.ak` (Plutus V3):
 
-  shipment_message:
-    "ADOSIA:SHIP:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || batch_hash_32b
+  shipment_message (v2):
+    "ADOSIA:SHIP:v2|" || policy_id_28b || "|" || ref_name_32b || "|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || be64(expires_at) || "|" || batch_hash_32b
 
-  slash_message:
-    "ADOSIA:SLASH:v1|" || machine_id || "|" || be64(nonce) || "|" || be64(slash_lovelace) || "|" || order_hash_32b
+  slash_message (v2):
+    "ADOSIA:SLASH:v2|" || policy_id_28b || "|" || ref_name_32b || "|" || machine_id || "|" || be64(nonce) || "|" || be64(slash_lovelace) || "|" || be64(expires_at) || "|" || order_hash_32b
 """
 
 from __future__ import annotations
@@ -32,10 +33,28 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
+import time
+
 LOVELACE_PER_ADA = 1_000_000
 MIN_BOND_ADA = 200.0
 DEFAULT_ADA_USD = 0.65
 COOLDOWN_SECONDS = 7 * 24 * 3600  # 7 days (604_800_000 ms in printer_bond.ak)
+DEFAULT_VOUCHER_TTL_MS = 72 * 3600 * 1000  # 72h default oracle signature expiry
+ZERO_POLICY_ID = b"\x00" * 28
+ZERO_REF_NAME = b"\x00" * 32
+
+
+def _norm_fixed_bytes(val: Any, length: int, default: bytes) -> bytes:
+    if val is None or val == "" or val == b"":
+        return default
+    if isinstance(val, (bytes, bytearray)):
+        b = bytes(val)
+    else:
+        clean = str(val).strip().lower().removeprefix("0x")
+        b = bytes.fromhex(clean) if clean else default
+    if len(b) != length:
+        raise ValueError(f"Expected {length} bytes, got {len(b)}")
+    return b
 
 
 def shipment_message(
@@ -43,16 +62,27 @@ def shipment_message(
     nonce: int,
     count: int,
     batch_hash: bytes,
+    policy_id: bytes = ZERO_POLICY_ID,
+    ref_name: bytes = ZERO_REF_NAME,
+    expires_at: int = 0,
 ) -> bytes:
     if len(batch_hash) != 32:
         raise ValueError("batch_hash must be 32 bytes")
+    pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+    ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
     return (
-        b"ADOSIA:SHIP:v1|"
+        b"ADOSIA:SHIP:v2|"
+        + pol
+        + b"|"
+        + ref
+        + b"|"
         + machine_id.encode("utf-8")
         + b"|"
         + struct.pack(">Q", nonce)
         + b"|"
         + struct.pack(">Q", count)
+        + b"|"
+        + struct.pack(">Q", int(expires_at))
         + b"|"
         + batch_hash
     )
@@ -63,16 +93,27 @@ def slash_message(
     nonce: int,
     slash_lovelace: int,
     order_hash: bytes,
+    policy_id: bytes = ZERO_POLICY_ID,
+    ref_name: bytes = ZERO_REF_NAME,
+    expires_at: int = 0,
 ) -> bytes:
     if len(order_hash) != 32:
         raise ValueError("order_hash must be 32 bytes")
+    pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+    ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
     return (
-        b"ADOSIA:SLASH:v1|"
+        b"ADOSIA:SLASH:v2|"
+        + pol
+        + b"|"
+        + ref
+        + b"|"
         + machine_id.encode("utf-8")
         + b"|"
         + struct.pack(">Q", nonce)
         + b"|"
         + struct.pack(">Q", slash_lovelace)
+        + b"|"
+        + struct.pack(">Q", int(expires_at))
         + b"|"
         + order_hash
     )
@@ -87,6 +128,9 @@ def shipment_royalty_message(
     oracle_fee_pkh: bytes,
     oracle_fee_lovelace: int,
     batch_hash: bytes,
+    policy_id: bytes = ZERO_POLICY_ID,
+    ref_name: bytes = ZERO_REF_NAME,
+    expires_at: int = 0,
 ) -> bytes:
     if len(designer_pkh) != 28:
         raise ValueError("designer_pkh must be 28 bytes")
@@ -94,8 +138,14 @@ def shipment_royalty_message(
         raise ValueError("oracle_fee_pkh must be 28 bytes")
     if len(batch_hash) != 32:
         raise ValueError("batch_hash must be 32 bytes")
+    pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+    ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
     return (
-        b"ADOSIA:SHIPROYALTY:v1|"
+        b"ADOSIA:SHIPROYALTY:v2|"
+        + pol
+        + b"|"
+        + ref
+        + b"|"
         + machine_id.encode("utf-8")
         + b"|"
         + struct.pack(">Q", nonce)
@@ -109,6 +159,8 @@ def shipment_royalty_message(
         + oracle_fee_pkh
         + b"|"
         + struct.pack(">Q", oracle_fee_lovelace)
+        + b"|"
+        + struct.pack(">Q", int(expires_at))
         + b"|"
         + batch_hash
     )
@@ -135,13 +187,22 @@ def reprint_bounty_message(
     treasury_lovelace: int,
     backup_operator_pkh: bytes,
     order_hash: bytes,
+    policy_id: bytes = ZERO_POLICY_ID,
+    ref_name: bytes = ZERO_REF_NAME,
+    expires_at: int = 0,
 ) -> bytes:
     if len(backup_operator_pkh) != 28:
         raise ValueError("backup_operator_pkh must be 28 bytes")
     if len(order_hash) != 32:
         raise ValueError("order_hash must be 32 bytes")
+    pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+    ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
     return (
-        b"ADOSIA:REPRINT:v1|"
+        b"ADOSIA:REPRINT:v2|"
+        + pol
+        + b"|"
+        + ref
+        + b"|"
         + machine_id.encode("utf-8")
         + b"|"
         + struct.pack(">Q", nonce)
@@ -151,6 +212,8 @@ def reprint_bounty_message(
         + struct.pack(">Q", treasury_lovelace)
         + b"|"
         + backup_operator_pkh
+        + b"|"
+        + struct.pack(">Q", int(expires_at))
         + b"|"
         + order_hash
     )
@@ -244,15 +307,24 @@ class Ed25519ShippingOracle:
         nonce: int,
         count: int,
         batch_hash: bytes,
+        policy_id: Any = ZERO_POLICY_ID,
+        ref_name: Any = ZERO_REF_NAME,
+        expires_at: Optional[int] = None,
     ) -> Dict[str, Any]:
-        msg = shipment_message(machine_id, nonce, count, batch_hash)
+        exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
+        pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+        ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
+        msg = shipment_message(machine_id, nonce, count, batch_hash, policy_id=pol, ref_name=ref, expires_at=exp_ms)
         sig = self._sk.sign(msg)
         return {
             "kind": "RecordShipments",
             "oracle_vkey": self.vkey_hex,
+            "policy_id": pol.hex(),
+            "ref_name": ref.hex(),
             "machine_id": machine_id,
             "nonce": nonce,
             "count": count,
+            "expires_at": exp_ms,
             "batch_hash": batch_hash.hex(),
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
@@ -261,6 +333,7 @@ class Ed25519ShippingOracle:
                 "fields": [
                     {"int": count},
                     {"bytes": batch_hash.hex()},
+                    {"int": exp_ms},
                     {"bytes": sig.hex()},
                 ],
             },
@@ -277,7 +350,13 @@ class Ed25519ShippingOracle:
         oracle_fee_pkh_hex: str,
         oracle_fee_lovelace: int,
         tx_metadata_6810: Optional[Dict[str, Any]] = None,
+        policy_id: Any = ZERO_POLICY_ID,
+        ref_name: Any = ZERO_REF_NAME,
+        expires_at: Optional[int] = None,
     ) -> Dict[str, Any]:
+        exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
+        pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+        ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
         designer_bytes = bytes.fromhex(designer_pkh_hex)
         oracle_bytes = bytes.fromhex(oracle_fee_pkh_hex)
         msg = shipment_royalty_message(
@@ -289,14 +368,20 @@ class Ed25519ShippingOracle:
             oracle_fee_pkh=oracle_bytes,
             oracle_fee_lovelace=oracle_fee_lovelace,
             batch_hash=batch_hash,
+            policy_id=pol,
+            ref_name=ref,
+            expires_at=exp_ms,
         )
         sig = self._sk.sign(msg)
         return {
             "kind": "RecordShipmentWithRoyalty",
             "oracle_vkey": self.vkey_hex,
+            "policy_id": pol.hex(),
+            "ref_name": ref.hex(),
             "machine_id": machine_id,
             "nonce": nonce,
             "count": count,
+            "expires_at": exp_ms,
             "batch_hash": batch_hash.hex(),
             "designer_pkh": designer_pkh_hex,
             "royalty_lovelace": royalty_lovelace,
@@ -316,6 +401,7 @@ class Ed25519ShippingOracle:
                     {"int": royalty_lovelace},
                     {"bytes": oracle_fee_pkh_hex},
                     {"int": oracle_fee_lovelace},
+                    {"int": exp_ms},
                     {"bytes": sig.hex()},
                 ],
             },
@@ -327,15 +413,24 @@ class Ed25519ShippingOracle:
         nonce: int,
         slash_lovelace: int,
         order_hash: bytes,
+        policy_id: Any = ZERO_POLICY_ID,
+        ref_name: Any = ZERO_REF_NAME,
+        expires_at: Optional[int] = None,
     ) -> Dict[str, Any]:
-        msg = slash_message(machine_id, nonce, slash_lovelace, order_hash)
+        exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
+        pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+        ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
+        msg = slash_message(machine_id, nonce, slash_lovelace, order_hash, policy_id=pol, ref_name=ref, expires_at=exp_ms)
         sig = self._sk.sign(msg)
         return {
             "kind": "Slash",
             "oracle_vkey": self.vkey_hex,
+            "policy_id": pol.hex(),
+            "ref_name": ref.hex(),
             "machine_id": machine_id,
             "nonce": nonce,
             "slash_lovelace": slash_lovelace,
+            "expires_at": exp_ms,
             "order_hash": order_hash.hex(),
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
@@ -344,6 +439,7 @@ class Ed25519ShippingOracle:
                 "fields": [
                     {"bytes": order_hash.hex()},
                     {"int": slash_lovelace},
+                    {"int": exp_ms},
                     {"bytes": sig.hex()},
                 ],
             },
@@ -357,7 +453,13 @@ class Ed25519ShippingOracle:
         treasury_lovelace: int,
         backup_operator_pkh_hex: str,
         order_hash: bytes,
+        policy_id: Any = ZERO_POLICY_ID,
+        ref_name: Any = ZERO_REF_NAME,
+        expires_at: Optional[int] = None,
     ) -> Dict[str, Any]:
+        exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
+        pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
+        ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
         backup_bytes = bytes.fromhex(backup_operator_pkh_hex)
         msg = reprint_bounty_message(
             machine_id=machine_id,
@@ -366,16 +468,22 @@ class Ed25519ShippingOracle:
             treasury_lovelace=treasury_lovelace,
             backup_operator_pkh=backup_bytes,
             order_hash=order_hash,
+            policy_id=pol,
+            ref_name=ref,
+            expires_at=exp_ms,
         )
         sig = self._sk.sign(msg)
         return {
             "kind": "SlashToReprintBounty",
             "oracle_vkey": self.vkey_hex,
+            "policy_id": pol.hex(),
+            "ref_name": ref.hex(),
             "machine_id": machine_id,
             "nonce": nonce,
             "bounty_lovelace": bounty_lovelace,
             "treasury_lovelace": treasury_lovelace,
             "backup_operator_pkh": backup_operator_pkh_hex,
+            "expires_at": exp_ms,
             "order_hash": order_hash.hex(),
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
@@ -386,6 +494,7 @@ class Ed25519ShippingOracle:
                     {"int": bounty_lovelace},
                     {"int": treasury_lovelace},
                     {"bytes": backup_operator_pkh_hex},
+                    {"int": exp_ms},
                     {"bytes": sig.hex()},
                 ],
             },
@@ -398,8 +507,14 @@ class Ed25519ShippingOracle:
         utxo_output_index: int,
         reward_lovelace: int,
         evidence_sha256_hex: str,
+        script_hash_hex: str = "",
+        expires_at: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Sign an Ed25519 Test-Print Bounty Claim voucher bound to a specific pool UTxO (`own_ref`)."""
+        """Sign an Ed25519 Test-Print Bounty Claim voucher (v2: bound to script_hash, own_ref, expires_at)."""
+        exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
+        sh_clean = (script_hash_hex or ("0" * 56)).strip().lower()
+        if len(sh_clean) != 56:
+            sh_clean = hashlib.blake2b(sh_clean.encode("utf-8"), digest_size=28).hexdigest()
         pkh_clean = (operator_pkh_hex or ("0" * 56)).strip().lower()
         if len(pkh_clean) != 56:
             pkh_clean = hashlib.blake2b(pkh_clean.encode("utf-8"), digest_size=28).hexdigest()
@@ -410,7 +525,9 @@ class Ed25519ShippingOracle:
         if len(ev_clean) != 64:
             ev_clean = hashlib.sha256(ev_clean.encode("utf-8")).hexdigest()
         msg = (
-            b"TEST_PRINT_CLAIM|"
+            b"TEST_PRINT_CLAIM:v2|"
+            + bytes.fromhex(sh_clean)
+            + b"|"
             + bytes.fromhex(txh_clean)
             + b"|"
             + int(utxo_output_index).to_bytes(4, "big")
@@ -419,16 +536,20 @@ class Ed25519ShippingOracle:
             + b"|"
             + int(reward_lovelace).to_bytes(8, "big")
             + b"|"
+            + int(exp_ms).to_bytes(8, "big")
+            + b"|"
             + bytes.fromhex(ev_clean)
         )
         sig = self._sk.sign(msg)
         return {
             "kind": "ClaimTestPrintBounty",
             "oracle_vkey": self.vkey_hex,
+            "script_hash": sh_clean,
             "utxo_tx_hash": txh_clean,
             "utxo_output_index": int(utxo_output_index),
             "operator_pkh": pkh_clean,
             "reward_lovelace": reward_lovelace,
+            "expires_at": exp_ms,
             "evidence_hash": ev_clean,
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
@@ -438,6 +559,7 @@ class Ed25519ShippingOracle:
                     {"bytes": pkh_clean},
                     {"int": reward_lovelace},
                     {"bytes": ev_clean},
+                    {"int": exp_ms},
                     {"bytes": sig.hex()},
                 ],
             },

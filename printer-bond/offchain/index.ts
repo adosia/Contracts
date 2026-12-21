@@ -110,10 +110,28 @@ async function initLucid() {
   return { lucid, network };
 }
 
+function encodeOutputRefTag(txHash: string, outputIndex: number): string {
+  return Data.to(new Constr(0, [txHash, BigInt(outputIndex)]));
+}
+
+function findAuthenticBondUtxo(utxos: any[], policyId: string, refNameHex?: string) {
+  const prefix = (policyId + CIP68_REF_PREFIX).toLowerCase();
+  const exact = refNameHex ? (policyId + refNameHex).toLowerCase() : null;
+  return utxos.find((u) => {
+    if (!u || !u.datum || !u.assets) return false;
+    const refs = Object.entries(u.assets).filter(([unit, qty]) => {
+      const lu = String(unit).toLowerCase();
+      if (exact) return lu === exact && BigInt(qty as any) === 1n;
+      return lu.startsWith(prefix) && BigInt(qty as any) === 1n;
+    });
+    return refs.length === 1;
+  });
+}
+
 async function main() {
   const [cmd, arg1, arg2, arg3] = process.argv.slice(2);
   if (!cmd) {
-    console.log("Usage: tsx index.ts <register|topup|ship|slash|cooldown|withdraw> [args...]");
+    console.log("Usage: tsx index.ts <register|ship|ship-royalty|slash|reprint-bounty> [args...]");
     process.exit(0);
   }
 
@@ -123,11 +141,15 @@ async function main() {
   const details = getAddressDetails(walletAddr);
   if (!details.paymentCredential) throw new Error("Wallet has no payment credential.");
 
-  // Attach the operator's OWN staking credential to the script address so bonded ADA earns staking yield!
+  // Split payment & staking credentials: script payment hash + Adosia protocol staking key
+  const protocolStakeHash = String(manifest?.params?.protocol_stake_key_hash || manifest?.protocol_stake_key_hash || "").trim();
+  const protocolStakeCred = protocolStakeHash
+    ? { type: "Key" as const, hash: protocolStakeHash }
+    : undefined;
   const operatorBondAddr = credentialToAddress(
     network,
     { type: "Script", hash: policyId },
-    details.stakeCredential
+    protocolStakeCred
   );
 
   if (cmd === "register") {
@@ -183,8 +205,8 @@ async function main() {
     if (!arg1) throw new Error("Pass path to RecordShipments attestation JSON.");
     const att = JSON.parse(fs.readFileSync(arg1, "utf8"));
     const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
-    const target = scriptUtxos.find((u) => u.datum);
-    if (!target || !target.datum) throw new Error(`No bond UTxO found at ${operatorBondAddr}`);
+    const target = findAuthenticBondUtxo(scriptUtxos, policyId, att.ref_name);
+    if (!target || !target.datum) throw new Error(`No authentic bond UTxO found at ${operatorBondAddr}`);
 
     const d = Data.from(target.datum) as Constr<Data>;
     const fields = [...d.fields];
@@ -201,13 +223,18 @@ async function main() {
         fields[8],
       ])
     );
-    const redeemer = Data.to(new Constr(1, [BigInt(att.count), att.batch_hash, att.signature_hex]));
+    const expiresAt = BigInt(att.expires_at);
+    const redeemer = Data.to(
+      new Constr(1, [BigInt(att.count), att.batch_hash, expiresAt, att.signature_hex])
+    );
+    const validToMs = Math.min(Number(expiresAt), Date.now() + 10 * 60 * 1000);
 
     const tx = await lucid
       .newTx()
       .collectFrom([target], redeemer)
       .attach.SpendingValidator(validator)
       .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, target.assets)
+      .validTo(validToMs)
       .complete();
 
     const txHash = await (await tx.sign.withWallet().complete()).submit();
@@ -220,8 +247,8 @@ async function main() {
     if (!arg1) throw new Error("Pass path to RecordShipmentWithRoyalty attestation JSON.");
     const att = JSON.parse(fs.readFileSync(arg1, "utf8"));
     const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
-    const target = scriptUtxos.find((u) => u.datum);
-    if (!target || !target.datum) throw new Error(`No bond UTxO found at ${operatorBondAddr}`);
+    const target = findAuthenticBondUtxo(scriptUtxos, policyId, att.ref_name);
+    if (!target || !target.datum) throw new Error(`No authentic bond UTxO found at ${operatorBondAddr}`);
 
     const d = Data.from(target.datum) as Constr<Data>;
     const fields = [...d.fields];
@@ -240,6 +267,7 @@ async function main() {
     );
     const royaltyLov = BigInt(att.royalty_lovelace || 0);
     const oracleFeeLov = BigInt(att.oracle_fee_lovelace || 0);
+    const expiresAt = BigInt(att.expires_at);
     const redeemer = Data.to(
       new Constr(2, [
         BigInt(att.count),
@@ -248,30 +276,34 @@ async function main() {
         royaltyLov,
         att.oracle_fee_pkh,
         oracleFeeLov,
+        expiresAt,
         att.signature_hex,
       ])
     );
+    const tagDatum = { kind: "inline" as const, value: encodeOutputRefTag(target.txHash, target.outputIndex) };
+    const validToMs = Math.min(Number(expiresAt), Date.now() + 10 * 60 * 1000);
 
     let txBuilder = lucid
       .newTx()
       .collectFrom([target], redeemer)
       .attach.SpendingValidator(validator)
-      .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, target.assets);
+      .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, target.assets)
+      .validTo(validToMs);
 
     if (att.designer_pkh === att.oracle_fee_pkh) {
       const combined = royaltyLov + oracleFeeLov;
       if (combined > 0n) {
         const destAddr = credentialToAddress(network, { type: "Key", hash: att.designer_pkh });
-        txBuilder = txBuilder.pay.ToAddress(destAddr, { lovelace: combined });
+        txBuilder = txBuilder.pay.ToAddressWithData(destAddr, tagDatum, { lovelace: combined });
       }
     } else {
       if (royaltyLov > 0n) {
         const designerAddr = credentialToAddress(network, { type: "Key", hash: att.designer_pkh });
-        txBuilder = txBuilder.pay.ToAddress(designerAddr, { lovelace: royaltyLov });
+        txBuilder = txBuilder.pay.ToAddressWithData(designerAddr, tagDatum, { lovelace: royaltyLov });
       }
       if (oracleFeeLov > 0n) {
         const oracleAddr = credentialToAddress(network, { type: "Key", hash: att.oracle_fee_pkh });
-        txBuilder = txBuilder.pay.ToAddress(oracleAddr, { lovelace: oracleFeeLov });
+        txBuilder = txBuilder.pay.ToAddressWithData(oracleAddr, tagDatum, { lovelace: oracleFeeLov });
       }
     }
 
@@ -302,8 +334,8 @@ async function main() {
     if (!arg1) throw new Error("Pass path to Slash attestation JSON.");
     const att = JSON.parse(fs.readFileSync(arg1, "utf8"));
     const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
-    const target = scriptUtxos.find((u) => u.datum);
-    if (!target || !target.datum) throw new Error(`No bond UTxO found at ${operatorBondAddr}`);
+    const target = findAuthenticBondUtxo(scriptUtxos, policyId, att.ref_name);
+    if (!target || !target.datum) throw new Error(`No authentic bond UTxO found at ${operatorBondAddr}`);
 
     const d = Data.from(target.datum) as Constr<Data>;
     const fields = [...d.fields];
@@ -327,8 +359,10 @@ async function main() {
         nextStatus,
       ])
     );
-    const redeemer = Data.to(new Constr(3, [att.order_hash, reqSlash, att.signature_hex]));
+    const expiresAt = BigInt(att.expires_at);
+    const redeemer = Data.to(new Constr(3, [att.order_hash, reqSlash, expiresAt, att.signature_hex]));
     const nextAssets = { ...target.assets, lovelace: target.assets.lovelace - actualSlash };
+    const validToMs = Math.min(Number(expiresAt), Date.now() + 10 * 60 * 1000);
 
     const tx = await lucid
       .newTx()
@@ -336,6 +370,7 @@ async function main() {
       .attach.SpendingValidator(validator)
       .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, nextAssets)
       .addTreasuryDonation(actualSlash)
+      .validTo(validToMs)
       .complete();
 
     const txHash = await (await tx.sign.withWallet().complete()).submit();
@@ -354,18 +389,22 @@ async function main() {
     if (!arg1) throw new Error("Pass path to SlashToReprintBounty attestation JSON.");
     const att = JSON.parse(fs.readFileSync(arg1, "utf8"));
     const scriptUtxos = await lucid.utxosAt(operatorBondAddr);
-    const target = scriptUtxos.find((u) => u.datum);
-    if (!target || !target.datum) throw new Error(`No bond UTxO found at ${operatorBondAddr}`);
+    const target = findAuthenticBondUtxo(scriptUtxos, policyId, att.ref_name);
+    if (!target || !target.datum) throw new Error(`No authentic bond UTxO found at ${operatorBondAddr}`);
 
     const d = Data.from(target.datum) as Constr<Data>;
     const fields = [...d.fields];
     const oldBond = fields[3] as bigint;
     const reqBounty = BigInt(att.bounty_lovelace);
     const reqTreasury = BigInt(att.treasury_lovelace);
-    const actualBounty = reqBounty < oldBond ? reqBounty : oldBond;
-    const remAfterBounty = oldBond - actualBounty;
-    const actualTreasury = reqTreasury < remAfterBounty ? reqTreasury : remAfterBounty;
-    const remainingBond = oldBond - actualBounty - actualTreasury;
+    const requestedTotal = reqBounty + reqTreasury;
+    const actualTotalSlash = requestedTotal < oldBond ? requestedTotal : oldBond;
+    const proportionalTreasury = (actualTotalSlash * reqTreasury + requestedTotal - 1n) / requestedTotal;
+    const min40PctTreasury = (actualTotalSlash * 40n + 99n) / 100n;
+    const maxTreas = proportionalTreasury > min40PctTreasury ? proportionalTreasury : min40PctTreasury;
+    const actualTreasury = maxTreas < actualTotalSlash ? maxTreas : actualTotalSlash;
+    const actualBounty = actualTotalSlash - actualTreasury;
+    const remainingBond = oldBond - actualTotalSlash;
     const minBond = BigInt(manifest.params.min_bond_lovelace);
     const nextStatus = remainingBond < minBond ? new Constr(2, []) : (fields[8] as Constr<Data>);
 
@@ -382,12 +421,14 @@ async function main() {
         nextStatus,
       ])
     );
+    const expiresAt = BigInt(att.expires_at);
     const redeemer = Data.to(
       new Constr(4, [
         att.order_hash,
         reqBounty,
         reqTreasury,
         att.backup_operator_pkh,
+        expiresAt,
         att.signature_hex,
       ])
     );
@@ -395,20 +436,21 @@ async function main() {
       type: "Key",
       hash: att.backup_operator_pkh,
     });
+    const tagDatum = { kind: "inline" as const, value: encodeOutputRefTag(target.txHash, target.outputIndex) };
     const nextAssets = {
       ...target.assets,
-      lovelace: target.assets.lovelace - actualBounty - actualTreasury,
+      lovelace: target.assets.lovelace - actualTotalSlash,
     };
+    const validToMs = Math.min(Number(expiresAt), Date.now() + 10 * 60 * 1000);
 
     let txBuilder = lucid
       .newTx()
       .collectFrom([target], redeemer)
       .attach.SpendingValidator(validator)
       .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, nextAssets)
-      .pay.ToAddress(backupAddr, { lovelace: actualBounty });
-    if (actualTreasury > 0n) {
-      txBuilder = txBuilder.addTreasuryDonation(actualTreasury);
-    }
+      .pay.ToAddressWithData(backupAddr, tagDatum, { lovelace: actualBounty })
+      .addTreasuryDonation(actualTreasury)
+      .validTo(validToMs);
     const tx = await txBuilder.complete();
     const txHash = await (await tx.sign.withWallet().complete()).submit();
     console.log(
