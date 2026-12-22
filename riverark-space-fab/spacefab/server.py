@@ -356,9 +356,16 @@ class SpaceFabApp:
                 f"({material} is disabled for heat/durability safety)."
             )
 
+        color_mode = str(payload.get("color_mode") or "single").strip().lower()
+        if color_mode not in ("single", "split_parts", "layer_swap", "ams_inlay"):
+            color_mode = "single"
+        accent_color = str(payload.get("accent_color") or "").strip()[:32]
+        mc_unit_fee = 4.0 if color_mode == "ams_inlay" else (2.0 if color_mode in ("split_parts", "layer_swap") else 0.0)
+        mc_surcharge = round(mc_unit_fee * quantity, 2)
+
         # Re-quote shipping for the buyer's region (US / EU / UK / CA)
         reg_ship = get_shipping_price(shipping_method, float(quote["filament_grams"]), region=buyer_region)
-        reg_total = round(float(quote["subtotal_usd"]) + float(reg_ship["price_usd"]), 2)
+        reg_total = round(float(quote["subtotal_usd"]) + mc_surcharge + float(reg_ship["price_usd"]), 2)
         royalty_plan = build_cardano_royalty_plan(
             [
                 {
@@ -378,6 +385,8 @@ class SpaceFabApp:
             parts_list=parts_list,
             material=material,
             color=color,
+            color_mode=color_mode,
+            accent_color=accent_color,
             layer_height=layer_height,
             infill_pct=infill_pct,
             supports=supports,
@@ -490,6 +499,13 @@ class SpaceFabApp:
                     }
                 ]
 
+            l_cmode = str(line.get("color_mode") or "single").strip().lower()
+            if l_cmode not in ("single", "split_parts", "layer_swap", "ams_inlay"):
+                l_cmode = "single"
+            l_accent = str(line.get("accent_color") or "").strip()[:32]
+            l_mc_fee = round((4.0 if l_cmode == "ams_inlay" else (2.0 if l_cmode in ("split_parts", "layer_swap") else 0.0)) * l_qty, 2)
+            line_print = round(line_print + l_mc_fee, 2)
+
             priced.append(
                 {
                     "item_type": l_type,
@@ -497,6 +513,8 @@ class SpaceFabApp:
                     "name": name,
                     "material": l_mat,
                     "color": l_col,
+                    "color_mode": l_cmode,
+                    "accent_color": l_accent,
                     "layer_height": l_lh,
                     "infill_pct": l_inf,
                     "supports": l_sup,
@@ -843,6 +861,8 @@ class SpaceFabApp:
                 parts_list=g_parts,
                 material=str(glines[0]["material"]),
                 color=str(glines[0]["color"]),
+                color_mode=str(glines[0].get("color_mode") or "single"),
+                accent_color=str(glines[0].get("accent_color") or ""),
                 layer_height=str(glines[0]["layer_height"]),
                 infill_pct=int(glines[0]["infill_pct"]),
                 supports=any(bool(x["supports"]) for x in glines),
@@ -908,6 +928,8 @@ class SpaceFabApp:
         required_materials: Optional[List[str]] = None,
         royalty_plan: Optional[Dict[str, Any]] = None,
         ra_creator_fee_waiver_usd: float = 0.0,
+        color_mode: str = "single",
+        accent_color: str = "",
     ) -> Dict[str, Any]:
         req_mats = sorted({str(m).strip().upper() for m in (required_materials or [material]) if str(m).strip()})
         requested_mid = (machine_id or "").strip()
@@ -937,6 +959,8 @@ class SpaceFabApp:
                 "parts_json": json.dumps(parts_list),
                 "material": material,
                 "color": color,
+                "color_mode": color_mode,
+                "accent_color": accent_color,
                 "layer_height": layer_height,
                 "infill_pct": infill_pct,
                 "supports": 1 if supports else 0,
@@ -1095,6 +1119,8 @@ class SpaceFabApp:
             "parts_json": json.dumps(parts_list),
             "material": material,
             "color": color,
+            "color_mode": color_mode,
+            "accent_color": accent_color,
             "layer_height": layer_height,
             "infill_pct": infill_pct,
             "supports": 1 if supports else 0,
@@ -2062,6 +2088,12 @@ class SpaceFabApp:
             return RiverArkClient(
                 api_key=ra_key,
                 base_url=str(payouts.get("designer_riverark_base_url") or "https://ark.riverark.io"),
+            ), False
+        platform_key = os.environ.get("RIVERARK_API_KEY", "").strip()
+        if platform_key:
+            return RiverArkClient(
+                api_key=platform_key,
+                base_url=os.environ.get("RIVERARK_BASE_URL", "https://ark.riverark.io").strip() or "https://ark.riverark.io",
             ), False
         return self.sandbox_riverark, True
 
@@ -3618,6 +3650,13 @@ def make_handler(app: SpaceFabApp):
                         except ValueError:
                             req_qty = 1
                         req_ship = (qs.get("shipping_method") or ["usps_ground"])[0].strip() or "usps_ground"
+                        req_cmode = (qs.get("color_mode") or ["single"])[0].strip().lower()
+                        if req_cmode not in ("single", "split_parts", "layer_swap", "ams_inlay"):
+                            req_cmode = "single"
+                        mc_extra = round(
+                            (4.0 if req_cmode == "ams_inlay" else (2.0 if req_cmode in ("split_parts", "layer_swap") else 0.0)) * req_qty,
+                            2,
+                        )
                         try:
                             if kind == "kit":
                                 base_item = app.catalog.get_kit(slug)
@@ -3631,6 +3670,11 @@ def make_handler(app: SpaceFabApp):
                                     quantity=req_qty,
                                     shipping_method=req_ship,
                                 )
+                                if mc_extra > 0 and isinstance(item.get("quote"), dict):
+                                    item["quote"]["multi_color_usd"] = mc_extra
+                                    item["quote"]["item_price_usd"] = round(float(item["quote"].get("item_price_usd") or item["quote"]["subtotal_usd"]) + mc_extra, 2)
+                                    item["quote"]["subtotal_usd"] = round(float(item["quote"]["subtotal_usd"]) + mc_extra, 2)
+                                    item["quote"]["total_usd"] = round(float(item["quote"]["total_usd"]) + mc_extra, 2)
                                 ver = app.db.get_design_reviews(f"kit:{item['kit_id']}")["verification"]
                                 item["verification"] = ver
                                 self._send_json(200, {"kind": "kit", "slug": item["kit_id"], "item": item}, extra_headers=[("Access-Control-Allow-Origin", "*")])
@@ -3647,6 +3691,11 @@ def make_handler(app: SpaceFabApp):
                                     quantity=req_qty,
                                     shipping_method=req_ship,
                                 )
+                                if mc_extra > 0 and isinstance(item.get("quote"), dict):
+                                    item["quote"]["multi_color_usd"] = mc_extra
+                                    item["quote"]["item_price_usd"] = round(float(item["quote"].get("item_price_usd") or item["quote"]["subtotal_usd"]) + mc_extra, 2)
+                                    item["quote"]["subtotal_usd"] = round(float(item["quote"]["subtotal_usd"]) + mc_extra, 2)
+                                    item["quote"]["total_usd"] = round(float(item["quote"]["total_usd"]) + mc_extra, 2)
                                 ver = app.db.get_design_reviews(f"single:{item['model_id']}")["verification"]
                                 item["verification"] = ver
                                 self._send_json(200, {"kind": "single", "slug": item["model_id"], "item": item}, extra_headers=[("Access-Control-Allow-Origin", "*")])
@@ -5128,6 +5177,7 @@ def make_handler(app: SpaceFabApp):
                     printer = app.db.update_printer_materials(
                         m_mats.group(1),
                         body.get("supported_materials"),
+                        multi_color_capable=body.get("multi_color_capable"),
                     )
                     self._send_json(200, {"printer": printer})
                     return

@@ -496,6 +496,7 @@ class SpaceFabDB:
                     "shop_currency": "TEXT NOT NULL DEFAULT 'USD'",
                     "free_shipping_enabled": "INTEGER NOT NULL DEFAULT 0",
                     "free_shipping_threshold": "REAL NOT NULL DEFAULT 0.0",
+                    "multi_color_capable": "INTEGER NOT NULL DEFAULT 0",
                 },
             )
             self._ensure_columns(
@@ -505,6 +506,7 @@ class SpaceFabDB:
                     "shop_currency": "TEXT NOT NULL DEFAULT 'USD'",
                     "free_shipping_enabled": "INTEGER NOT NULL DEFAULT 0",
                     "free_shipping_threshold": "REAL NOT NULL DEFAULT 0.0",
+                    "multi_color_capable": "INTEGER NOT NULL DEFAULT 0",
                 },
             )
             self._ensure_columns(
@@ -512,6 +514,8 @@ class SpaceFabDB:
                 "orders",
                 {
                     "color": "TEXT NOT NULL DEFAULT 'obsidian'",
+                    "color_mode": "TEXT NOT NULL DEFAULT 'single'",
+                    "accent_color": "TEXT NOT NULL DEFAULT ''",
                     "layer_height": "TEXT NOT NULL DEFAULT '0.20'",
                     "infill_pct": "INTEGER NOT NULL DEFAULT 20",
                     "supports": "INTEGER NOT NULL DEFAULT 0",
@@ -728,6 +732,7 @@ class SpaceFabDB:
         d["supported_materials"] = normalize_supported_materials(
             d.get("supported_materials_json"), allow_default=True
         )
+        d["multi_color_capable"] = bool(d.get("multi_color_capable", 0))
         rails = ["riverArk USD" + (" (Live)" if has_live_key else " (Sandbox)")]
         if d["accepts_card"]:
             rails.append("Visa/Apple Pay" + (" (Stripe Live)" if d["has_live_stripe"] else " (Card Sandbox)"))
@@ -881,6 +886,8 @@ class SpaceFabDB:
         else:
             supported_mats = list(ALL_MATERIALS)
         supported_mats_json = json.dumps(supported_mats)
+        multi_color_capable = 1 if data.get("multi_color_capable", False) else 0
+        has_mc_flag = "multi_color_capable" in data
 
         with self._lock, self._connect() as conn:
             existing = conn.execute(
@@ -905,7 +912,8 @@ class SpaceFabDB:
                         owner_user_id = CASE WHEN ? != '' THEN ? ELSE owner_user_id END,
                         price_multiplier = ?,
                         turnaround_hours = ?,
-                        postal_code = CASE WHEN ? != '' THEN ? ELSE postal_code END
+                        postal_code = CASE WHEN ? != '' THEN ? ELSE postal_code END,
+                        multi_color_capable = CASE WHEN ? = 1 THEN ? ELSE multi_color_capable END
                     WHERE machine_id = ?
                     """,
                     (
@@ -938,6 +946,8 @@ class SpaceFabDB:
                         turnaround_hours,
                         postal_code,
                         postal_code,
+                        1 if has_mc_flag else 0,
+                        multi_color_capable,
                         machine_id,
                     ),
                 )
@@ -952,8 +962,8 @@ class SpaceFabDB:
                         bambu_serial, bambu_access_code, stripe_account_id,
                         accepts_card, royalty_wallet_address, royalty_wallet_ada,
                         supported_materials_json, owner_user_id,
-                        price_multiplier, turnaround_hours, postal_code, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        price_multiplier, turnaround_hours, postal_code, multi_color_capable, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         machine_id,
@@ -981,6 +991,7 @@ class SpaceFabDB:
                         price_multiplier,
                         turnaround_hours,
                         postal_code,
+                        multi_color_capable,
                         now,
                     ),
                 )
@@ -998,19 +1009,30 @@ class SpaceFabDB:
                 )
         return self.get_printer(machine_id)  # type: ignore[return-value]
 
-    def update_printer_materials(self, machine_id: str, materials: Any) -> Dict[str, Any]:
-        """Update the filament materials a printer node supports for job routing."""
-        valid = normalize_supported_materials(materials, allow_default=False)
+    def update_printer_materials(
+        self,
+        machine_id: str,
+        materials: Any = None,
+        multi_color_capable: Any = None,
+    ) -> Dict[str, Any]:
+        """Update the filament materials and multi-color (AMS/MMU) capability of a printer node."""
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT machine_id FROM printers WHERE machine_id = ?", (machine_id,)
             ).fetchone()
             if not row:
                 raise KeyError(f"Printer not found: {machine_id}")
-            conn.execute(
-                "UPDATE printers SET supported_materials_json = ? WHERE machine_id = ?",
-                (json.dumps(valid), machine_id),
-            )
+            if materials is not None:
+                valid = normalize_supported_materials(materials, allow_default=False)
+                conn.execute(
+                    "UPDATE printers SET supported_materials_json = ? WHERE machine_id = ?",
+                    (json.dumps(valid), machine_id),
+                )
+            if multi_color_capable is not None:
+                conn.execute(
+                    "UPDATE printers SET multi_color_capable = ? WHERE machine_id = ?",
+                    (1 if bool(multi_color_capable) else 0, machine_id),
+                )
         return self.get_printer(machine_id)  # type: ignore[return-value]
 
     def update_printer_pricing(
@@ -1253,11 +1275,14 @@ class SpaceFabDB:
         row_data.setdefault("est_delivery_days", 4)
         row_data.setdefault("released_from", "")
         row_data.setdefault("ra_creator_fee_waiver_usd", 0.0)
+        row_data.setdefault("color_mode", "single")
+        row_data.setdefault("accent_color", "")
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO orders (
                     order_id, model_id, model_name, item_type, parts_json, material, color,
+                    color_mode, accent_color,
                     layer_height, infill_pct, supports, quantity,
                     total_usd, shipping_method, shipping_usd,
                     filament_grams, print_hours, machine_id,
@@ -1274,6 +1299,7 @@ class SpaceFabDB:
                     released_from, ra_creator_fee_waiver_usd
                 ) VALUES (
                     :order_id, :model_id, :model_name, :item_type, :parts_json, :material, :color,
+                    :color_mode, :accent_color,
                     :layer_height, :infill_pct, :supports, :quantity,
                     :total_usd, :shipping_method, :shipping_usd,
                     :filament_grams, :print_hours, :machine_id,

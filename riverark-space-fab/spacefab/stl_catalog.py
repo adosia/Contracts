@@ -56,6 +56,114 @@ def normalize_material(raw: str) -> str:
     return "PETG"
 
 
+def infer_multi_color_and_paint(
+    name: str,
+    description: str,
+    category: str = "",
+    *,
+    is_kit: bool = False,
+    part_count: int = 1,
+    explicit_mc: Any = None,
+    explicit_paint_note: str = "",
+) -> Tuple[Dict[str, Any], str]:
+    """Return (multi_color_info, paint_note) honoring explicit metadata with smart fallbacks."""
+    low = f"{name} {description} {category}".lower()
+
+    # 1. Paint / finishing note
+    paint_note = str(explicit_paint_note or "").strip()
+    if not paint_note:
+        if any(k in low for k in ("domino", "pip", "braille", "tactile", "measuring spoon", "measuring cup", "engraved", "embossed", "debossed", "recessed")):
+            paint_note = (
+                "Single-color prints look sharpest if you fill the recessed pips, numbers, or raised lettering "
+                "with a fine-tip acrylic paint pen and wipe the flat surface clean."
+            )
+        elif any(k in low for k in ("1:64", "1:12", "1:10", "28 mm", "28mm", "dungeon", "terrain", "miniature", "railroad", "scenery", "diorama", "cosplay", "scale model")):
+            paint_note = (
+                "Ships in solid filament color; primer and acrylic model paint or a dark wash are recommended "
+                "to bring out panel lines, trim, and scale details."
+            )
+        elif is_kit and part_count >= 2:
+            paint_note = (
+                "Looks best in Two-Tone (contrasting primary and accent colors) or with hand-painted accents on clips, labels, or trim."
+            )
+
+    # 2. Multi-color capability metadata
+    if isinstance(explicit_mc, dict) and explicit_mc.get("mode"):
+        mode = str(explicit_mc.get("mode")).strip().lower()
+        if mode not in ("split_parts", "layer_swap", "ams_inlay"):
+            mode = "split_parts"
+        ams_req = bool(explicit_mc.get("ams_required", mode == "ams_inlay"))
+        surcharge = 4.0 if mode == "ams_inlay" else 2.0
+        hint = str(explicit_mc.get("hint") or "").strip() or (
+            "Flush multi-color inlay printed on AMS / MMU capable makers."
+            if mode == "ams_inlay"
+            else (
+                f"Filament color swap at Z={explicit_mc['color_swap_z_mm']} mm for crisp contrasting text/details."
+                if mode == "layer_swap" and explicit_mc.get("color_swap_z_mm")
+                else "Contrasting accent color printed on separate parts or trim (works on any maker node)."
+            )
+        )
+        return (
+            {
+                "available": True,
+                "mode": mode,
+                "surcharge_usd": surcharge,
+                "ams_required": ams_req,
+                "color_swap_z_mm": explicit_mc.get("color_swap_z_mm"),
+                "accent_parts": list(explicit_mc.get("accent_parts") or []),
+                "default_primary_color": str(explicit_mc.get("default_primary_color") or ""),
+                "default_accent_color": str(explicit_mc.get("default_accent_color") or ""),
+                "hint": hint,
+            },
+            paint_note,
+        )
+
+    if any(k in low for k in ("status sign", "tactile", "braille", "marker", "tag", "label", "domino", "dice", "sign")):
+        return (
+            {
+                "available": True,
+                "mode": "layer_swap",
+                "surcharge_usd": 2.0,
+                "ams_required": False,
+                "color_swap_z_mm": None,
+                "accent_parts": [],
+                "default_primary_color": "",
+                "default_accent_color": "",
+                "hint": "Two-tone filament swap for crisp contrasting raised text, numbers, or markers (works on any maker node).",
+            },
+            paint_note,
+        )
+    if is_kit and part_count >= 2:
+        return (
+            {
+                "available": True,
+                "mode": "split_parts",
+                "surcharge_usd": 2.0,
+                "ams_required": False,
+                "color_swap_z_mm": None,
+                "accent_parts": [],
+                "default_primary_color": "",
+                "default_accent_color": "",
+                "hint": "Two-tone build: main body in Primary color, accent parts/clips/brackets in Accent color.",
+            },
+            paint_note,
+        )
+    return (
+        {
+            "available": False,
+            "mode": "single",
+            "surcharge_usd": 0.0,
+            "ams_required": False,
+            "color_swap_z_mm": None,
+            "accent_parts": [],
+            "default_primary_color": "",
+            "default_accent_color": "",
+            "hint": "",
+        },
+        paint_note,
+    )
+
+
 def infer_safety_guardrails(
     name: str,
     text: str,
@@ -204,6 +312,17 @@ class ModelStats:
         out["fit_check_prompt"] = guards["fit_check_prompt"]
         out["hardware_needed"] = list(meta.get("hardware_needed") or [])
         out["print_notes"] = str(meta.get("print_notes") or meta.get("notes") or "")
+        mc_info, p_note = infer_multi_color_and_paint(
+            self.name,
+            f"{out['tagline']} {out['description']} {out['print_notes']}",
+            out["category"],
+            is_kit=False,
+            part_count=1,
+            explicit_mc=meta.get("multi_color"),
+            explicit_paint_note=str(meta.get("paint_note") or ""),
+        )
+        out["multi_color"] = mc_info
+        out["paint_note"] = p_note
         raw_tags = meta.get("tags")
         if raw_tags:
             out["tags"] = [str(t).lower() for t in raw_tags]
@@ -765,12 +884,22 @@ class ModelCatalog:
             explicit_req=meta["required_materials"] if "required_materials" in meta else None,
             explicit_fit=str(meta["fit_check_prompt"] or "") if "fit_check_prompt" in meta else None,
         )
+        kit_cat = str(meta.get("category") or "Doomsday & Off-Grid")
+        mc_info, p_note = infer_multi_color_and_paint(
+            kit_name,
+            f"{meta.get('tagline', '')} {kit_desc} {kit_notes}",
+            kit_cat,
+            is_kit=True,
+            part_count=uniq_parts,
+            explicit_mc=meta.get("multi_color"),
+            explicit_paint_note=str(meta.get("paint_note") or ""),
+        )
         base = {
             "item_type": "kit",
             "kit_id": kit_id,
             "model_id": kit_id,
             "name": kit_name,
-            "category": str(meta.get("category") or "Doomsday & Off-Grid"),
+            "category": kit_cat,
             "tagline": str(meta.get("tagline") or ""),
             "description": kit_desc,
             "recommended_material": normalize_material(str(meta.get("recommended_material") or "PETG")),
@@ -780,6 +909,8 @@ class ModelCatalog:
             "fit_check_prompt": guards["fit_check_prompt"],
             "hardware_needed": list(meta.get("hardware_needed") or []),
             "print_notes": kit_notes,
+            "multi_color": mc_info,
+            "paint_note": p_note,
             "tags": [str(t).lower() for t in (meta.get("tags") or [])],
             "part_count": uniq_parts,
             "total_pieces": total_pieces,

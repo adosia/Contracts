@@ -47,6 +47,8 @@
     activePartIndex: -1,
     material: 'PETG',
     color: COLORS[0],
+    colorMode: 'single',
+    accentColor: COLORS[2] || COLORS[1],
     layerHeight: '0.20',
     infillPct: 20,
     supports: false,
@@ -829,14 +831,14 @@
       var hasDigitalStl = (pStlUsd > 0) || (cStlUsd > 0);
       var minStlUsd = pStlUsd > 0 ? pStlUsd : cStlUsd;
       var stlChipHtml = hasDigitalStl
-        ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg><span>+ STL</span><span class="stl-chip-price num">$' + minStlUsd.toFixed(2) + '</span></button>'
+        ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><span class="stl-chip-top"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg><span>+ STL</span></span><span class="stl-chip-price num">$' + minStlUsd.toFixed(2) + '</span></button>'
         : '';
 
       card.innerHTML =
         '<div class="thumb-stage' + (hasHero ? ' has-hero' : '') + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
           mediaHtml +
           (topLeftBadge ? '<div class="thumb-badges">' + topLeftBadge + '</div>' : '') +
-          '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>' +
+          (hasHero ? '' : '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>') +
         '</div>' +
         '<div class="product-body">' +
           '<div class="product-meta-row">' +
@@ -846,18 +848,18 @@
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           kitIncludesHtml +
-          '<div class="product-specs num">' +
-            matSpec +
-            '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
-            (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
+          '<div class="product-specs-row">' +
+            '<div class="product-specs num">' +
+              matSpec +
+              '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
+              (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
+            '</div>' +
+            stlChipHtml +
           '</div>' +
           '<div class="product-footer">' +
             '<div class="product-build-group">' +
               '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
-              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
-            '</div>' +
-            '<div class="product-actions">' +
-              stlChipHtml +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -929,7 +931,7 @@
 
   function addToCart(entry) {
     entry.cart_kind = 'build';
-    var sig = ['build', entry.item_type, entry.model_id, entry.material, entry.color, entry.layer_height, entry.infill_pct, entry.supports].join('|');
+    var sig = ['build', entry.item_type, entry.model_id, entry.material, entry.color, entry.color_mode || 'single', entry.accent_color || '', entry.layer_height, entry.infill_pct, entry.supports].join('|');
     var existing = state.cart.find(function (c) { return c._sig === sig; });
     if (existing) {
       existing.quantity += entry.quantity;
@@ -1084,8 +1086,9 @@
               (c.item_type === 'kit' ? '<span class="badge orange" style="font-size:0.63rem;padding:2px 6px">' + c.part_count + ' STLs</span>' : '') +
             '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' +
-              escapeHtml(c.material) + ' &middot; ' + escapeHtml(c.color_name || c.color) + ' &middot; ' +
-              escapeHtml(c.layer_height) + 'mm &middot; ' + c.infill_pct + '% infill' +
+              escapeHtml(c.material) + ' &middot; ' + escapeHtml(c.color_name || c.color) +
+              (c.color_mode && c.color_mode !== 'single' && c.accent_color_name ? (' + ' + escapeHtml(c.accent_color_name) + ' (Two-Tone)') : '') +
+              ' &middot; ' + escapeHtml(c.layer_height) + 'mm &middot; ' + c.infill_pct + '% infill' +
             '</div>' +
             '<div style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
               '<div class="qty-stepper">' +
@@ -1388,6 +1391,8 @@
               model_id: c.model_id,
               material: c.material,
               color: c.color,
+              color_mode: c.color_mode || 'single',
+              accent_color: c.accent_color || '',
               layer_height: c.layer_height,
               infill_pct: c.infill_pct,
               supports: c.supports,
@@ -1452,7 +1457,71 @@
       row.appendChild(btn);
     });
     document.getElementById('colorLabel').textContent = state.color.name;
+    renderAccentSwatches();
   }
+
+  function renderAccentSwatches() {
+    var row = document.getElementById('accentSwatchRow');
+    var lbl = document.getElementById('accentColorLabel');
+    if (!row) return;
+    row.innerHTML = '';
+    COLORS.forEach(function (c) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'swatch' + (c.id === state.accentColor.id ? ' active' : '');
+      btn.style.background = c.hex;
+      btn.title = c.name;
+      btn.addEventListener('click', function () {
+        state.accentColor = c;
+        if (lbl) lbl.textContent = c.name;
+        renderAccentSwatches();
+      });
+      row.appendChild(btn);
+    });
+    if (lbl) lbl.textContent = state.accentColor.name;
+  }
+
+  function syncColorModeUI(item) {
+    var wrap = document.getElementById('colorModeWrap');
+    var accWrap = document.getElementById('accentColorWrap');
+    var multiBtn = document.getElementById('btnColorModeMulti');
+    var hintEl = document.getElementById('accentColorHint');
+    if (!wrap) return;
+    var mc = (item && item.multi_color) || {};
+    if (!mc.available) {
+      wrap.style.display = 'none';
+      state.colorMode = 'single';
+      return;
+    }
+    wrap.style.display = 'block';
+    var modeCode = mc.mode || 'split_parts';
+    var fee = Number(mc.surcharge_usd || 2);
+    if (multiBtn) {
+      multiBtn.textContent = (modeCode === 'ams_inlay' ? 'Multi-Color AMS' : 'Two-Tone') + ' (+$' + fee.toFixed(0) + ')';
+      multiBtn.dataset.mcMode = modeCode;
+    }
+    var isMulti = state.colorMode !== 'single';
+    document.querySelectorAll('#colorModeSeg .seg-btn').forEach(function (b) {
+      var want = b.dataset.cmode === 'multi' ? isMulti : !isMulti;
+      b.classList.toggle('active', want);
+    });
+    if (accWrap) accWrap.style.display = isMulti ? 'block' : 'none';
+    if (hintEl) hintEl.textContent = mc.hint || 'Contrasting accent color for secondary parts, trim, or raised text.';
+  }
+
+  document.querySelectorAll('#colorModeSeg .seg-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var item = currentItem();
+      var mc = (item && item.multi_color) || {};
+      if (btn.dataset.cmode === 'multi' && mc.available) {
+        state.colorMode = mc.mode || 'split_parts';
+      } else {
+        state.colorMode = 'single';
+      }
+      syncColorModeUI(item);
+      loadCatalog();
+    });
+  });
 
   function syncMaterialButtons() {
     document.querySelectorAll('#materialSeg .seg-btn').forEach(function (b) {
@@ -1643,7 +1712,7 @@
     if (!item) return;
     var isKit = item.item_type === 'kit';
     var q = item.quote;
-    var perUnitPrint = round2((q.material_usd + q.machine_usd - (q.bundle_discount_usd || 0)) / Math.max(1, state.quantity));
+    var perUnitPrint = round2((q.material_usd + q.machine_usd - (q.bundle_discount_usd || 0) + (q.multi_color_usd || 0)) / Math.max(1, state.quantity));
     addToCart({
       item_type: item.item_type,
       kit_id: isKit ? item.kit_id : '',
@@ -1652,6 +1721,9 @@
       material: state.material,
       color: state.color.id,
       color_name: state.color.name,
+      color_mode: state.colorMode || 'single',
+      accent_color: state.colorMode && state.colorMode !== 'single' ? state.accentColor.id : '',
+      accent_color_name: state.colorMode && state.colorMode !== 'single' ? state.accentColor.name : '',
       layer_height: state.layerHeight,
       infill_pct: state.infillPct,
       supports: state.supports,
@@ -1747,6 +1819,7 @@
         supports: state.supports ? '1' : '0',
         quantity: String(state.quantity),
         shipping_method: state.shippingMethod,
+        color_mode: state.colorMode || 'single',
       }).toString();
       var res = await api('/api/item/' + kind + '/' + encodeURIComponent(slug) + '?' + qParams);
       if (mySeq !== studioQuoteSeq) return true;
@@ -2338,6 +2411,13 @@
           '</div>'
         );
       }
+      if (item.paint_note) {
+        cards.push(
+          '<div class="pdp-info-card paint-note-card"><h4>Painting &amp; Multi-Color Notes</h4><p>' +
+          escapeHtml(item.paint_note) +
+          '</p></div>'
+        );
+      }
       if (item.hardware_needed && item.hardware_needed.length) {
         cards.push(
           '<div class="pdp-info-card"><h4>Off-the-Shelf Hardware Needed</h4>' +
@@ -2434,13 +2514,20 @@
     var designerFeeRow = designerFeeUsd > 0
       ? '<div class="p-row"><span>Creator License Fee (' + escapeHtml(item.designer_handle || 'Designer') + ')</span><span class="num">$' + designerFeeUsd.toFixed(2) + '</span></div>'
       : '';
+    var mcFeeUsd = Number(q.multi_color_usd || 0);
+    var mcFeeRow = mcFeeUsd > 0
+      ? '<div class="p-row" style="color:#7dd3fc"><span>Two-Tone / Multi-Color (' + escapeHtml(state.color.name) + ' + ' + escapeHtml(state.accentColor.name) + ')</span><span class="num">$' + mcFeeUsd.toFixed(2) + '</span></div>'
+      : '';
     document.getElementById('priceSummary').innerHTML =
       '<div class="p-row"><span>Filament (' + escapeHtml(q.material) + ' &middot; ' + q.filament_grams + 'g)</span><span class="num">$' + q.material_usd.toFixed(2) + '</span></div>' +
       '<div class="p-row"><span>Print Time (' + q.layer_height + 'mm &middot; ' + q.print_hours + 'h)</span><span class="num">$' + q.machine_usd.toFixed(2) + '</span></div>' +
+      mcFeeRow +
       discountRow +
       designerFeeRow +
       '<div class="p-row total"><span>Item Price</span><span class="num">$' + itemPriceFinal.toFixed(2) + ' USD</span></div>' +
       '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Set by maker</span></div>';
+
+    syncColorModeUI(item);
 
     document.getElementById('checkoutBtn').textContent =
       'Commission Build - $' + itemPriceFinal.toFixed(2) + ' USD';
@@ -4109,7 +4196,10 @@
         return '<button type="button" class="mat-toggle-btn' + (on ? ' on' : '') + '" data-mat-node="' + escapeHtml(p.machine_id) + '" data-mat-code="' + m + '">' +
           (on ? '✓ ' : '+ ') + m +
         '</button>';
-      }).join('');
+      }).join('') +
+      '<button type="button" class="mat-toggle-btn is-ams' + (p.multi_color_capable ? ' on' : '') + '" data-ams-node="' + escapeHtml(p.machine_id) + '" title="Toggle AMS / MMU multi-color capability">' +
+        (p.multi_color_capable ? '✓ AMS Multi-Color' : '+ AMS Multi-Color') +
+      '</button>';
 
       var stCls = p.status === 'Active' ? 'green' : 'orange';
       var stLbl = p.status === 'AwaitingBond' ? 'Awaiting Account Bond' : p.status;
@@ -4195,6 +4285,24 @@
             body: JSON.stringify({ supported_materials: cur }),
           });
           toast(printer.display_name + ' now supports: ' + res.printer.supported_materials.join(', '), 'ok');
+          loadPrinters();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+
+    wrap.querySelectorAll('[data-ams-node]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var mid = btn.dataset.amsNode;
+        var printer = (state.operatorPrinters || []).find(function (x) { return x.machine_id === mid; });
+        if (!printer) return;
+        var nextMc = !printer.multi_color_capable;
+        try {
+          var res = await api('/api/printers/' + encodeURIComponent(mid) + '/materials', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ multi_color_capable: nextMc }),
+          });
+          toast(printer.display_name + (res.printer.multi_color_capable ? ' enabled for AMS Multi-Color prints!' : ' set to single-nozzle mode.'), 'ok');
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }
       });
@@ -5094,9 +5202,11 @@
       var mats = [];
       fd.forEach(function (v, k) {
         if (k === 'mat_opt') mats.push(v);
+        else if (k === 'multi_color_capable') body.multi_color_capable = true;
         else body[k] = v;
       });
       body.supported_materials = mats;
+      body.multi_color_capable = Boolean(body.multi_color_capable);
       try {
         var res = await api('/api/printers', {
           method: 'POST',
@@ -5218,6 +5328,8 @@
         model_id: item.model_id,
         material: state.material,
         color: state.color.id,
+        color_mode: state.colorMode || 'single',
+        accent_color: state.colorMode && state.colorMode !== 'single' ? state.accentColor.id : '',
         layer_height: state.layerHeight,
         infill_pct: state.infillPct,
         supports: state.supports,
@@ -5254,6 +5366,9 @@
       var dr = state.activeOrderResp.payment.dual_rail;
       var shown = rail === 'card' ? dr.card_total_usd : dr.riverark_total_usd;
       document.getElementById('modalPayAmt').textContent = '$' + shown.toFixed(2) + ' USD';
+    }
+    if (rail === 'riverark' && state.activeOrderResp && state.activeOrderResp.payment && state.activeOrderResp.payment.bolt11_qr && window.riverarkQR) {
+      window.riverarkQR.draw(document.getElementById('qrCanvas'), state.activeOrderResp.payment.bolt11_qr);
     }
   }
 
@@ -6715,13 +6830,22 @@
           '<span><strong>' + (batchCnt > 1 ? (batchCnt + ' Lifetime .STL Licenses') : (lic.license_tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime')) + '</strong></span>' +
           '<strong class="num" style="color:#7dd3fc">$' + payTotalUsd.toFixed(2) + ' ' + escapeHtml(lic.currency || 'USD') + '</strong>';
 
-        if (pay.bolt11_qr && window.renderRiverArkQR) {
-          window.renderRiverArkQR(document.getElementById('licQrCanvas'), pay.bolt11_qr);
+        if (pay.bolt11_qr && window.riverarkQR && typeof window.riverarkQR.draw === 'function') {
+          window.riverarkQR.draw(document.getElementById('licQrCanvas'), pay.bolt11_qr);
         }
         var ca = document.getElementById('btnLicCashApp');
         var st = document.getElementById('btnLicStrike');
+        var cpInv = document.getElementById('btnLicCopyInv');
         if (ca) ca.href = pay.cash_app_url || '#';
         if (st) st.href = pay.strike_url || pay.lightning_url || '#';
+        if (cpInv) {
+          cpInv.onclick = function () {
+            if (pay.bolt11 && navigator.clipboard) {
+              navigator.clipboard.writeText(pay.bolt11);
+              toast('Copied Bitcoin Lightning invoice to clipboard.', 'ok');
+            }
+          };
+        }
         var sbBtn = document.getElementById('btnLicConfirmSandbox');
         if (sbBtn) sbBtn.style.display = pay.sandbox ? 'block' : 'none';
         var cardNote = document.getElementById('licCardNote');

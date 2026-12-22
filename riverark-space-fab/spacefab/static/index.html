@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card, Bitcoin, or Cash App." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221r" />
+  <link rel="stylesheet" href="/styles.css?v=20261221s" />
 </head>
 <body>
   <header class="topbar">
@@ -449,6 +449,20 @@
           <div class="pdp-section">
             <div class="section-label"><span>Color</span><span id="colorLabel" class="val">Matte Black</span></div>
             <div id="swatchRow" class="swatch-row"></div>
+            <div id="colorModeWrap" class="color-mode-wrap" style="display:none">
+              <div id="colorModeSeg" class="seg-group color-mode-seg">
+                <button class="seg-btn active" data-cmode="single" type="button">Single Color</button>
+                <button id="btnColorModeMulti" class="seg-btn" data-cmode="multi" type="button">Two-Tone (+$2)</button>
+              </div>
+              <div id="accentColorWrap" class="accent-color-box" style="display:none">
+                <div class="section-label" style="margin-bottom:6px">
+                  <span>Accent Color</span>
+                  <span id="accentColorLabel" class="val">Safety Orange</span>
+                </div>
+                <div id="accentSwatchRow" class="swatch-row"></div>
+                <div id="accentColorHint" class="accent-color-hint"></div>
+              </div>
+            </div>
           </div>
 
           <div class="pdp-section">
@@ -1505,6 +1519,7 @@
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ABS" /><span>ABS</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="ASA" /><span>ASA</span></label>
               <label class="mat-check-pill"><input type="checkbox" name="mat_opt" value="TPU" /><span>TPU</span></label>
+              <label class="mat-check-pill is-ams"><input type="checkbox" id="printerRegMultiColor" name="multi_color_capable" value="1" /><span>AMS Multi-Color</span></label>
             </div>
             <button type="submit" class="btn btn-cta btn-sm" style="width:auto;padding:9px 20px">+ Add Printer</button>
           </div>
@@ -1999,6 +2014,7 @@
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
             <a id="btnLicCashApp" class="btn btn-green btn-sm" style="flex:1;text-align:center" href="#" target="_blank" rel="noopener">Pay with Cash App</a>
             <a id="btnLicStrike" class="btn btn-secondary btn-sm" style="flex:1;text-align:center" href="#" target="_blank" rel="noopener">Pay with Bitcoin</a>
+            <button id="btnLicCopyInv" class="btn btn-secondary btn-sm" style="flex:0 0 auto" type="button">Copy Invoice</button>
           </div>
           <button id="btnLicConfirmSandbox" class="btn btn-cta btn-sm" style="width:100%;margin-top:10px;display:none" type="button">Confirm Sandbox Payment (Unlock Download)</button>
         </div>
@@ -2058,7 +2074,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221r"></script>
-  <script src="/app.js?v=20261221r"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221s"></script>
+  <script src="/app.js?v=20261221s"></script>
 </body>
 </html>

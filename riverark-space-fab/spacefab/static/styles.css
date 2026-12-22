@@ -6284,21 +6284,43 @@ details.co-adv-drawer {
 }
 
 /* Sleek Lifetime Digital .STL Download Graphic Buttons & Checkout Sheet */
+.product-specs-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+}
+.product-specs-row .product-specs {
+  padding-top: 0;
+  margin-top: 0;
+}
 .btn-stl-chip {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.42);
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.44);
   background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(56, 189, 248, 0.06));
   color: #7dd3fc;
   font-family: inherit;
   font-size: 0.74rem;
   font-weight: 760;
   letter-spacing: 0.02em;
+  line-height: 1.15;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.15s ease;
+}
+.btn-stl-chip .stl-chip-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 .btn-stl-chip:hover {
   border-color: #38bdf8;
@@ -6307,8 +6329,38 @@ details.co-adv-drawer {
   transform: translateY(-1px);
 }
 .btn-stl-chip svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.color-mode-wrap {
+  margin-top: 10px;
+}
+.color-mode-seg {
+  grid-template-columns: 1fr 1fr;
+}
+.accent-color-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.06);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+.accent-color-hint {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+.mat-check-pill.is-ams span,
+.mat-toggle-btn.is-ams.on {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(14, 165, 233, 0.18);
+  color: #bae6fd;
+}
+.paint-note-card {
+  border-color: rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.06);
 }
 
 .stl-dl-card {
