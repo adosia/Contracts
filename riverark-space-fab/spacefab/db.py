@@ -3834,6 +3834,17 @@ class SpaceFabDB:
             ).fetchone()
         return dict(r) if r else None
 
+    def list_licenses_by_invoice_ref(self, invoice_ref: str) -> List[Dict[str, Any]]:
+        ref = str(invoice_ref or "").strip()
+        if not ref:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM digital_licenses WHERE invoice_ref = ? ORDER BY created_at ASC, license_id ASC",
+                (ref,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def find_license_by_payment_ref(self, payment_ref: str) -> Optional[Dict[str, Any]]:
         ref = str(payment_ref or "").strip()
         if not ref:
@@ -3861,17 +3872,31 @@ class SpaceFabDB:
             rail = payment_rail or str(row["payment_rail"] or "riverark")
             pi = stripe_payment_intent_id or str(row["stripe_payment_intent_id"] or "")
             paid_at = int(row["paid_at"] or now)
-            conn.execute(
-                """
-                UPDATE digital_licenses
-                SET payment_status = 'paid',
-                    payment_rail = ?,
-                    stripe_payment_intent_id = ?,
-                    paid_at = ?
-                WHERE license_id = ?
-                """,
-                (rail, pi, paid_at, str(license_id)),
-            )
+            inv_ref = str(row["invoice_ref"] or "").strip()
+            if inv_ref:
+                conn.execute(
+                    """
+                    UPDATE digital_licenses
+                    SET payment_status = 'paid',
+                        payment_rail = ?,
+                        stripe_payment_intent_id = ?,
+                        paid_at = COALESCE(paid_at, ?)
+                    WHERE invoice_ref = ?
+                    """,
+                    (rail, pi, paid_at, inv_ref),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE digital_licenses
+                    SET payment_status = 'paid',
+                        payment_rail = ?,
+                        stripe_payment_intent_id = ?,
+                        paid_at = ?
+                    WHERE license_id = ?
+                    """,
+                    (rail, pi, paid_at, str(license_id)),
+                )
         return self.get_digital_license(str(license_id))  # type: ignore[return-value]
 
     def increment_license_download(self, license_id: str) -> None:

@@ -815,15 +815,12 @@
           escapeHtml(names.join(', ')) + (rem > 0 ? ' +' + rem + ' more' : '') + '</div>';
       }
 
-      var dHandle = String(item.designer_handle || 'RiverArk Official').trim();
-      var isRaRoyaltyFree = !dHandle || dHandle.toLowerCase().indexOf('riverark') !== -1;
-      var priceSubTag = isRaRoyaltyFree
-        ? '<span class="royalty-free-tag" title="0% creator royalty fee when paying with riverArk"><i></i>0% royalty &middot; riverArk</span>'
-        : '<span class="creator-by-tag">by ' + escapeHtml(dHandle) + '</span>';
-
-      var hasDigitalStl = (Number(item.personal_download_usd || 0) > 0) || (Number(item.commercial_license_usd || 0) > 0);
+      var pStlUsd = Number(item.personal_download_usd || 0);
+      var cStlUsd = Number(item.commercial_license_usd || 0);
+      var hasDigitalStl = (pStlUsd > 0) || (cStlUsd > 0);
+      var minStlUsd = pStlUsd > 0 ? pStlUsd : cStlUsd;
       var stlChipHtml = hasDigitalStl
-        ? '<button class="btn-stl-chip" data-buystl="' + escapeHtml(key) + '" type="button" title="Buy lifetime .STL download (Personal or Commercial)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v8.5m0 0L6.8 8.3M10 11.5l3.2-3.2"/><path d="M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>STL</button>'
+        ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>+ STL</button>'
         : '';
 
       card.innerHTML =
@@ -848,12 +845,11 @@
           '<div class="product-footer">' +
             '<div class="product-price-col">' +
               '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
-              priceSubTag +
             '</div>' +
             '<div class="product-actions">' +
               stlChipHtml +
               '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">View</button>' +
-              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Cart') + '</button>' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -864,12 +860,15 @@
         state.activePartIndex = -1;
         switchTab('studio');
       }
-      var buyStlBtn = card.querySelector('[data-buystl]');
-      if (buyStlBtn) {
-        buyStlBtn.addEventListener('click', function (e) {
+      var addStlBtn = card.querySelector('[data-addstl]');
+      if (addStlBtn) {
+        addStlBtn.addEventListener('click', function (e) {
           e.preventDefault();
           e.stopPropagation();
-          openLicenseCheckoutModal(item);
+          addStlToCart(item, pStlUsd > 0 ? 'personal' : 'commercial');
+          var origHtml = addStlBtn.innerHTML;
+          addStlBtn.textContent = 'Added \u2713';
+          setTimeout(function () { if (addStlBtn.isConnected) addStlBtn.innerHTML = origHtml; }, 1200);
         });
       }
       var sealBtn = card.querySelector('[data-open-verify]');
@@ -904,7 +903,7 @@
           thumb_url: preThumb,
         });
         addBtn.textContent = 'Added ✓';
-        setTimeout(function () { if (addBtn.isConnected) addBtn.textContent = '+ Cart'; }, 1200);
+        setTimeout(function () { if (addBtn.isConnected) addBtn.textContent = '+ Build'; }, 1200);
       });
 
       grid.appendChild(card);
@@ -918,11 +917,12 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Multi-Item Procurement Cart with Real Backend Combined Shipping Box Packer
+  // Unified Shopping Cart (Physical Builds + Lifetime .STL Digital Downloads)
   // ---------------------------------------------------------------------------
 
   function addToCart(entry) {
-    var sig = [entry.item_type, entry.model_id, entry.material, entry.color, entry.layer_height, entry.infill_pct, entry.supports].join('|');
+    entry.cart_kind = 'build';
+    var sig = ['build', entry.item_type, entry.model_id, entry.material, entry.color, entry.layer_height, entry.infill_pct, entry.supports].join('|');
     var existing = state.cart.find(function (c) { return c._sig === sig; });
     if (existing) {
       existing.quantity += entry.quantity;
@@ -932,11 +932,68 @@
     }
     saveCart();
     renderCartDrawer();
-    toast('Added ' + entry.quantity + 'x ' + entry.name + ' to Procurement Cart.', 'ok');
+    toast('Added ' + entry.quantity + 'x ' + entry.name + ' (Build) to Cart.', 'ok');
+  }
+
+  function addStlToCart(item, preferredTier) {
+    if (!item) return false;
+    var pUsd = Number(item.personal_download_usd || 0);
+    var cUsd = Number(item.commercial_license_usd || 0);
+    if (pUsd <= 0 && cUsd <= 0) {
+      toast('Digital .STL download is not enabled for this design yet.', 'err');
+      return false;
+    }
+    var tier = preferredTier || (pUsd > 0 ? 'personal' : 'commercial');
+    if (tier === 'personal' && pUsd <= 0) tier = 'commercial';
+    if (tier === 'commercial' && cUsd <= 0) tier = 'personal';
+    var price = tier === 'commercial' ? cUsd : pUsd;
+    var dkey = itemKey(item);
+    var thumb = item.thumb_url || (item.preview_thumbs && item.preview_thumbs[0]) || THUMB_CACHE[dkey] || '';
+
+    var existing = state.cart.find(function (c) {
+      return c.cart_kind === 'stl' && c.design_key === dkey;
+    });
+    if (existing) {
+      if (existing.license_tier === tier) {
+        toast(item.name + ' (' + (tier === 'commercial' ? 'Commercial' : 'Personal') + ' .STL) is already in your Cart.', 'ok');
+        renderCartDrawer();
+        return true;
+      }
+      existing.license_tier = tier;
+      existing.unit_price_usd = round2(price);
+      existing.personal_download_usd = round2(pUsd);
+      existing.commercial_license_usd = round2(cUsd);
+      saveCart();
+      renderCartDrawer();
+      toast('Updated ' + item.name + ' .STL in Cart to ' + (tier === 'commercial' ? 'Commercial' : 'Personal') + ' ($' + price.toFixed(2) + ').', 'ok');
+      return true;
+    }
+
+    state.cart.push({
+      cart_kind: 'stl',
+      _sig: 'stl|' + dkey,
+      design_key: dkey,
+      item_type: item.item_type || 'single',
+      kit_id: item.item_type === 'kit' ? (item.kit_id || '') : '',
+      model_id: item.model_id || item.pack_id || '',
+      name: item.name || dkey,
+      designer_handle: item.designer_handle || 'RiverArk Official',
+      license_tier: tier,
+      personal_download_usd: round2(pUsd),
+      commercial_license_usd: round2(cUsd),
+      unit_price_usd: round2(price),
+      part_count: item.item_type === 'kit' ? (item.part_count || 1) : (item.design_count || 1),
+      quantity: 1,
+      thumb_url: thumb,
+    });
+    saveCart();
+    renderCartDrawer();
+    toast('Added ' + (tier === 'commercial' ? 'Commercial' : 'Personal') + ' .STL (' + item.name + ') to Cart!', 'ok');
+    return true;
   }
 
   function renderCartBadge() {
-    var count = state.cart.reduce(function (acc, c) { return acc + (c.quantity || 1); }, 0);
+    var count = state.cart.reduce(function (acc, c) { return acc + (c.cart_kind === 'stl' ? 1 : (c.quantity || 1)); }, 0);
     document.getElementById('cartBadgeCount').textContent = String(count);
   }
 
@@ -945,58 +1002,142 @@
     var cfg = document.getElementById('cartConfigSection');
     var sumBox = document.getElementById('cartSummaryBox');
     var btn = document.getElementById('btnCartCheckout');
+    var btnStl = document.getElementById('btnCartStlCheckout');
     var savBanner = document.getElementById('cartSavingsBanner');
     var freeWrap = document.getElementById('cartFreeShipWrap');
+    var digNotice = document.getElementById('cartDigitalNotice');
 
     if (!state.cart.length) {
-      list.innerHTML = '<div style="color:var(--text-3);font-size:0.86rem;text-align:center;padding:30px 10px">Your Procurement Cart is empty.<br/>Bundle kits &amp; parts for automatic single-box combined shipping savings.</div>';
+      list.innerHTML = '<div style="color:var(--text-3);font-size:0.86rem;text-align:center;padding:30px 10px">Your Shopping Cart is empty.<br/>Add 3D printed builds for combined box shipping, or add lifetime .STL files for instant download.</div>';
       cfg.style.display = 'none';
       savBanner.style.display = 'none';
       freeWrap.style.display = 'none';
+      if (digNotice) digNotice.style.display = 'none';
       sumBox.innerHTML = '<div class="p-row total"><span>Total</span><span class="num">$0.00 USD</span></div>';
       btn.disabled = true;
       btn.style.opacity = '0.5';
+      btn.textContent = 'Checkout Cart';
+      if (btnStl) btnStl.style.display = 'none';
       return;
     }
 
-    cfg.style.display = 'flex';
+    var buildEntries = [];
+    var stlEntries = [];
+    state.cart.forEach(function (c, idx) {
+      if (c.cart_kind === 'stl') stlEntries.push({ item: c, idx: idx });
+      else buildEntries.push({ item: c, idx: idx });
+    });
+
+    var hasBuilds = buildEntries.length > 0;
+    var hasStls = stlEntries.length > 0;
+    var stlSubtotalUsd = round2(stlEntries.reduce(function (acc, e) {
+      return acc + Number(e.item.unit_price_usd || 0);
+    }, 0));
+
+    cfg.style.display = hasBuilds ? 'flex' : 'none';
     btn.disabled = false;
     btn.style.opacity = '1';
     list.innerHTML = '';
 
-    state.cart.forEach(function (c, idx) {
-      var lineUsd = round2(c.unit_print_usd * c.quantity);
-      var thumbKey = c.item_type + ':' + c.model_id;
-      var thumbSrc = c.thumb_url || THUMB_CACHE[thumbKey] || '';
-      var isPng = Boolean(thumbSrc && thumbSrc.indexOf('/api/thumbs/') === 0);
-      var thumbHtml = thumbSrc
-        ? '<img class="cart-thumb' + (isPng ? ' png-thumb' : '') + '" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(c.name) + '" />'
-        : '<img class="cart-thumb" src="/assets/adosia-icon.png" alt="Adosia" style="padding:10px;opacity:0.65" />';
+    if (digNotice) {
+      if (hasStls && !hasBuilds) {
+        digNotice.style.display = 'block';
+        digNotice.innerHTML = '<strong>Instant Digital Delivery:</strong> $0 shipping &middot; Pay with riverArk, Card / Apple Pay, or ADO Token to unlock lifetime .ZIP downloads.';
+      } else {
+        digNotice.style.display = 'none';
+      }
+    }
 
-      var row = document.createElement('div');
-      row.className = 'cart-item';
-      row.innerHTML =
-        thumbHtml +
-        '<div style="flex:1;min-width:0">' +
-          '<div style="font-weight:680;font-size:0.86rem">' + escapeHtml(c.name) + ' ' +
-            (c.item_type === 'kit' ? '<span class="badge orange" style="font-size:0.63rem;padding:2px 6px">' + c.part_count + ' STLs</span>' : '') +
-          '</div>' +
-          '<div style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' +
-            escapeHtml(c.material) + ' &middot; ' + escapeHtml(c.color_name || c.color) + ' &middot; ' +
-            escapeHtml(c.layer_height) + 'mm &middot; ' + c.infill_pct + '% infill' +
-          '</div>' +
-          '<div style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
-            '<div class="qty-stepper">' +
-              '<button type="button" data-dec="' + idx + '">-</button>' +
-              '<span class="num" style="font-size:0.8rem">' + c.quantity + '</span>' +
-              '<button type="button" data-inc="' + idx + '">+</button>' +
+    function appendSectionHeader(label, rightTxt, isStl) {
+      var hdr = document.createElement('div');
+      hdr.className = 'cart-section-hdr' + (isStl ? ' is-stl' : '');
+      hdr.innerHTML = '<span>' + label + '</span><span class="num">' + rightTxt + '</span>';
+      list.appendChild(hdr);
+    }
+
+    if (hasBuilds) {
+      if (hasStls) appendSectionHeader('Physical 3D Builds (Shipped)', buildEntries.length + (buildEntries.length === 1 ? ' item' : ' items'), false);
+      buildEntries.forEach(function (entry) {
+        var c = entry.item;
+        var idx = entry.idx;
+        var lineUsd = round2(c.unit_print_usd * c.quantity);
+        var thumbKey = c.item_type + ':' + c.model_id;
+        var thumbSrc = c.thumb_url || THUMB_CACHE[thumbKey] || '';
+        var isPng = Boolean(thumbSrc && thumbSrc.indexOf('/api/thumbs/') === 0);
+        var thumbHtml = thumbSrc
+          ? '<img class="cart-thumb' + (isPng ? ' png-thumb' : '') + '" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(c.name) + '" />'
+          : '<img class="cart-thumb" src="/assets/adosia-icon.png" alt="Adosia" style="padding:10px;opacity:0.65" />';
+
+        var row = document.createElement('div');
+        row.className = 'cart-item';
+        row.innerHTML =
+          thumbHtml +
+          '<div style="flex:1;min-width:0">' +
+            '<div style="font-weight:680;font-size:0.86rem">' + escapeHtml(c.name) + ' ' +
+              (c.item_type === 'kit' ? '<span class="badge orange" style="font-size:0.63rem;padding:2px 6px">' + c.part_count + ' STLs</span>' : '') +
             '</div>' +
-            '<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.71rem" data-rm="' + idx + '">Remove</button>' +
+            '<div style="font-size:0.74rem;color:var(--text-2);margin-top:2px">' +
+              escapeHtml(c.material) + ' &middot; ' + escapeHtml(c.color_name || c.color) + ' &middot; ' +
+              escapeHtml(c.layer_height) + 'mm &middot; ' + c.infill_pct + '% infill' +
+            '</div>' +
+            '<div style="margin-top:8px;display:flex;align-items:center;gap:8px">' +
+              '<div class="qty-stepper">' +
+                '<button type="button" data-dec="' + idx + '">-</button>' +
+                '<span class="num" style="font-size:0.8rem">' + c.quantity + '</span>' +
+                '<button type="button" data-inc="' + idx + '">+</button>' +
+              '</div>' +
+              '<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.71rem" data-rm="' + idx + '">Remove</button>' +
+            '</div>' +
           '</div>' +
-        '</div>' +
-        '<div class="num" style="font-weight:780;font-size:0.92rem;white-space:nowrap">$' + lineUsd.toFixed(2) + '</div>';
-      list.appendChild(row);
-    });
+          '<div class="num" style="font-weight:780;font-size:0.92rem;white-space:nowrap">$' + lineUsd.toFixed(2) + '</div>';
+        list.appendChild(row);
+      });
+    }
+
+    if (hasStls) {
+      if (hasBuilds) appendSectionHeader('Lifetime .STL Downloads (Instant .ZIP)', stlEntries.length + (stlEntries.length === 1 ? ' file' : ' files'), true);
+      stlEntries.forEach(function (entry) {
+        var c = entry.item;
+        var idx = entry.idx;
+        var pUsd = Number(c.personal_download_usd || 0);
+        var cUsd = Number(c.commercial_license_usd || 0);
+        var tier = c.license_tier === 'commercial' ? 'commercial' : 'personal';
+        var lineUsd = round2(Number(c.unit_price_usd || (tier === 'commercial' ? cUsd : pUsd)));
+        var thumbSrc = c.thumb_url || THUMB_CACHE[c.design_key] || '';
+        var isPng = Boolean(thumbSrc && thumbSrc.indexOf('/api/thumbs/') === 0);
+        var thumbHtml = thumbSrc
+          ? '<img class="cart-thumb' + (isPng ? ' png-thumb' : '') + '" src="' + escapeHtml(thumbSrc) + '" alt="' + escapeHtml(c.name) + '" />'
+          : '<img class="cart-thumb" src="/assets/adosia-icon.png" alt="Adosia" style="padding:10px;opacity:0.65" />';
+
+        var tierToggleHtml = '';
+        if (pUsd > 0 && cUsd > 0) {
+          tierToggleHtml =
+            '<div class="cart-stl-tier-toggle">' +
+              '<button type="button" class="' + (tier === 'personal' ? 'active' : '') + '" data-stl-tier="' + idx + '" data-tier="personal">Personal $' + pUsd.toFixed(2) + '</button>' +
+              '<button type="button" class="' + (tier === 'commercial' ? 'active' : '') + '" data-stl-tier="' + idx + '" data-tier="commercial">Commercial $' + cUsd.toFixed(2) + '</button>' +
+            '</div>';
+        } else {
+          tierToggleHtml = '<span class="badge blue" style="font-size:0.65rem">' + (tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime') + '</span>';
+        }
+
+        var row = document.createElement('div');
+        row.className = 'cart-item is-stl-item';
+        row.innerHTML =
+          thumbHtml +
+          '<div style="flex:1;min-width:0">' +
+            '<div style="font-weight:680;font-size:0.86rem">' + escapeHtml(c.name) + ' ' +
+              '<span class="cart-stl-badge">.STL</span>' +
+            '</div>' +
+            '<div style="font-size:0.72rem;color:#7dd3fc;margin-top:2px">Instant .ZIP download + lifetime certificate &middot; $0 shipping</div>' +
+            '<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              tierToggleHtml +
+              '<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:0.71rem" data-rm="' + idx + '">Remove</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="num" style="font-weight:780;font-size:0.92rem;color:#7dd3fc;white-space:nowrap">$' + lineUsd.toFixed(2) + '</div>';
+        list.appendChild(row);
+      });
+    }
 
     list.querySelectorAll('[data-dec]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -1014,6 +1155,18 @@
         renderCartDrawer();
       });
     });
+    list.querySelectorAll('[data-stl-tier]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var i = parseInt(b.dataset.stlTier, 10);
+        var nextTier = b.dataset.tier === 'commercial' ? 'commercial' : 'personal';
+        var item = state.cart[i];
+        if (!item || item.cart_kind !== 'stl') return;
+        item.license_tier = nextTier;
+        item.unit_price_usd = round2(nextTier === 'commercial' ? Number(item.commercial_license_usd || 0) : Number(item.personal_download_usd || 0));
+        saveCart();
+        renderCartDrawer();
+      });
+    });
     list.querySelectorAll('[data-rm]').forEach(function (b) {
       b.addEventListener('click', function () {
         state.cart.splice(parseInt(b.dataset.rm, 10), 1);
@@ -1021,6 +1174,19 @@
         renderCartDrawer();
       });
     });
+
+    if (!hasBuilds) {
+      savBanner.style.display = 'none';
+      freeWrap.style.display = 'none';
+      if (btnStl) btnStl.style.display = 'none';
+      sumBox.innerHTML =
+        '<div class="p-row"><span>Lifetime .STL Downloads (' + stlEntries.length + (stlEntries.length === 1 ? ' item' : ' items') + ')</span><span class="num">$' + stlSubtotalUsd.toFixed(2) + '</span></div>' +
+        '<div class="p-row"><span>Digital Delivery</span><span class="num" style="color:#34d399">Instant ($0.00)</span></div>' +
+        '<div class="p-row total"><span>Total</span><span class="num">$' + stlSubtotalUsd.toFixed(2) + ' USD</span></div>' +
+        '<div class="p-row" style="font-size:0.73rem;color:var(--text-3)"><span>Pay with riverArk, Card / Apple Pay, or ADO Token</span><span>Instant .ZIP</span></div>';
+      btn.textContent = 'Checkout .STL Downloads - $' + stlSubtotalUsd.toFixed(2) + ' USD';
+      return;
+    }
 
     var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
     var regSel = document.getElementById('cartRegionSelect');
@@ -1032,7 +1198,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cart_items: state.cart,
+          cart_items: buildEntries.map(function (e) { return e.item; }),
           shipping_method: shipMethod,
           buyer_region: buyerRegion,
           preferred_machine_id: preferredMid,
@@ -1075,7 +1241,6 @@
         document.getElementById('cartWeightLbl').textContent = cs.parcel_grams + 'g packed';
         document.getElementById('cartBoxTierLabel').textContent = 'Auto-Selected Box: ' + cs.box_label;
 
-        // Refresh shipping select labels with exact live regional prices
         var sel = document.getElementById('cartShipSelect');
         cs.options.forEach(function (opt) {
           var oEl = sel.querySelector('option[value="' + opt.id + '"]');
@@ -1085,7 +1250,6 @@
         });
       }
 
-      // Bond + material matched printer selector
       var matchLbl = document.getElementById('cartPrinterMatchLbl');
       var eligible = q.eligible_printers || [];
       if (matchLbl) {
@@ -1100,14 +1264,31 @@
       }
       renderCartPrinterSelect(eligible);
 
+      var stlRowHtml = hasStls
+        ? '<div class="p-row" style="color:#7dd3fc"><span>Lifetime .STL Downloads (' + stlEntries.length + ')</span><span class="num">$' + stlSubtotalUsd.toFixed(2) + '</span></div>'
+        : '';
+      var grandTotal = round2(q.total_usd + (hasStls ? stlSubtotalUsd : 0));
+
       sumBox.innerHTML =
-        '<div class="p-row"><span>Parts &amp; Kits (' + q.total_grams + 'g)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
+        '<div class="p-row"><span>Physical Builds (' + q.total_grams + 'g)</span><span class="num">$' + q.print_subtotal_usd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Prep &amp; Packing' + (q.shipment_count > 1 ? ' (' + q.shipment_count + ' boxes)' : ' (1 box)') + '</span><span class="num">$' + q.handling_usd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Shipping (' + escapeHtml(buyerRegion) + ')</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
-        '<div class="p-row total"><span>Order Total</span><span class="num">$' + q.total_usd.toFixed(2) + ' USD</span></div>' +
-        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Card / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span style="color:#34d399;font-weight:700">Bitcoin / riverArk: $' + dr.riverark_total_usd.toFixed(2) + ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')</span></div>';
+        stlRowHtml +
+        '<div class="p-row total"><span>' + (hasStls ? 'Combined Cart Total' : 'Order Total') + '</span><span class="num">$' + grandTotal.toFixed(2) + ' USD</span></div>' +
+        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Build Card / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span style="color:#34d399;font-weight:700">riverArk: $' + dr.riverark_total_usd.toFixed(2) + ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')</span></div>';
 
-      btn.textContent = 'Checkout - Card or Save $' + dr.riverark_savings_usd.toFixed(2) + ' with Bitcoin';
+      btn.textContent = hasStls
+        ? ('Commission Physical Builds - $' + q.total_usd.toFixed(2) + ' USD')
+        : ('Commission Build - Card or Save $' + dr.riverark_savings_usd.toFixed(2) + ' with riverArk');
+
+      if (btnStl) {
+        if (hasStls) {
+          btnStl.style.display = 'inline-flex';
+          btnStl.textContent = 'Checkout ' + stlEntries.length + ' .STL Download' + (stlEntries.length === 1 ? '' : 's') + ' Now - $' + stlSubtotalUsd.toFixed(2);
+        } else {
+          btnStl.style.display = 'none';
+        }
+      }
     } catch (e) {
       sumBox.innerHTML = '<div class="p-row"><span>Unable to quote cart: ' + escapeHtml(e.message) + '</span></div>';
     }
@@ -1157,8 +1338,28 @@
     return { buyer_name: nameVal, shipping_address: addrVal, shipping_zip: zipVal };
   }
 
+  var btnCartStlCo = document.getElementById('btnCartStlCheckout');
+  if (btnCartStlCo) {
+    btnCartStlCo.addEventListener('click', function () {
+      var stlItems = state.cart.filter(function (c) { return c.cart_kind === 'stl'; });
+      if (!stlItems.length) return;
+      document.getElementById('cartDrawerBackdrop').classList.remove('open');
+      openLicenseCartCheckoutModal(stlItems);
+    });
+  }
+
   document.getElementById('btnCartCheckout').addEventListener('click', async function () {
     if (!state.cart.length) return;
+    var buildItems = state.cart.filter(function (c) { return c.cart_kind !== 'stl'; });
+    var stlItems = state.cart.filter(function (c) { return c.cart_kind === 'stl'; });
+
+    // Pure .STL digital cart -> go straight into unified .STL checkout (zero shipping address required!)
+    if (!buildItems.length && stlItems.length) {
+      document.getElementById('cartDrawerBackdrop').classList.remove('open');
+      openLicenseCartCheckoutModal(stlItems);
+      return;
+    }
+
     var printerId = document.getElementById('cartPrinterSelect').value || 'auto';
     var shipMethod = document.getElementById('cartShipSelect').value || 'usps_ground';
     var validated = validateShippingFields(
@@ -1173,7 +1374,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cart_items: state.cart.map(function (c) {
+          cart_items: buildItems.map(function (c) {
             return {
               item_type: c.item_type,
               kit_id: c.kit_id,
@@ -1195,10 +1396,13 @@
         }),
       });
       document.getElementById('cartDrawerBackdrop').classList.remove('open');
-      state.cart = [];
+      // Keep any unpurchased .STL items safely in cart so nothing is lost on mixed carts
+      state.cart = stlItems;
       saveCart();
       renderCartDrawer();
-      if (res.split_orders && res.split_orders.length > 1) {
+      if (stlItems.length) {
+        toast('Physical build order created! Your ' + stlItems.length + ' .STL download(s) remain in your Cart.', 'ok');
+      } else if (res.split_orders && res.split_orders.length > 1) {
         toast('Cart auto-split into ' + res.split_orders.length + ' regional maker shipments. Completing Shipment 1 now.', 'ok');
       }
       openCheckoutModal(res, false);
@@ -1397,7 +1601,7 @@
       var co = document.getElementById('checkoutBtn');
       if (big) big.textContent = '$' + estPrice.toFixed(2);
       if (sub) sub.textContent = (q.material || state.material) + ' (' + estGrams + 'g)';
-      if (co) co.textContent = (item.item_type === 'kit' ? 'Buy Kit - $' : 'Buy Now - $') + estPrice.toFixed(2) + ' USD';
+      if (co) co.textContent = 'Commission Build - $' + estPrice.toFixed(2) + ' USD';
       flashPdpPricePop();
       setPdpPriceLoading(true);
     }
@@ -2077,7 +2281,7 @@
       '<div class="p-row" style="font-size:0.72rem;color:var(--text-3);margin-top:6px"><span>Packing &amp; shipping calculated once per box at checkout</span><span>Set by maker</span></div>';
 
     document.getElementById('checkoutBtn').textContent =
-      (isKit ? 'Build Kit - $' : 'Build Now - $') + itemPriceFinal.toFixed(2) + ' USD';
+      'Commission Build - $' + itemPriceFinal.toFixed(2) + ' USD';
 
     renderPdpDigitalLicenseCard(item);
     renderPrinterSelector();
@@ -5968,6 +6172,7 @@
 
   var pdpSelectedLicenseTier = 'personal';
   var activeLicItem = null;
+  var activeLicCartItems = null;
   var activeLicTier = 'personal';
   var activeLicOrder = null;
   var licPollTimer = null;
@@ -5975,6 +6180,7 @@
   function renderPdpDigitalLicenseCard(item) {
     var box = document.getElementById('pdpDigitalLicenseBox');
     var tiersWrap = document.getElementById('pdpLicenseTiers');
+    var addCartLbl = document.getElementById('btnAddStlCartLbl');
     var buyLbl = document.getElementById('btnBuyStlLicenseLbl');
     var ed = document.getElementById('pdpOwnerLicenseEditor');
     if (!item) return;
@@ -6003,9 +6209,9 @@
     box.style.display = 'flex';
     if (pdpSelectedLicenseTier === 'personal' && pUsd <= 0) pdpSelectedLicenseTier = 'commercial';
     if (pdpSelectedLicenseTier === 'commercial' && cUsd <= 0) pdpSelectedLicenseTier = 'personal';
-    var startStlPrice = pUsd > 0 ? pUsd : cUsd;
+    var chosenPrice = pdpSelectedLicenseTier === 'commercial' ? cUsd : pUsd;
     if (quickStlBtn) quickStlBtn.style.display = 'inline-flex';
-    if (quickStlPrice) quickStlPrice.textContent = '$' + startStlPrice.toFixed(2);
+    if (quickStlPrice) quickStlPrice.textContent = '$' + chosenPrice.toFixed(2);
 
     var pills = [];
     if (pUsd > 0) {
@@ -6033,9 +6239,11 @@
         renderPdpDigitalLicenseCard(item);
       });
     });
-    var chosenPrice = pdpSelectedLicenseTier === 'commercial' ? cUsd : pUsd;
+    if (addCartLbl) {
+      addCartLbl.textContent = '+ Add ' + (pdpSelectedLicenseTier === 'commercial' ? 'Commercial' : 'Personal') + ' .STL - $' + chosenPrice.toFixed(2);
+    }
     if (buyLbl) {
-      buyLbl.textContent = 'Buy ' + (pdpSelectedLicenseTier === 'commercial' ? 'Commercial' : 'Personal') + ' .STL - $' + chosenPrice.toFixed(2);
+      buyLbl.textContent = 'Buy Now';
     }
   }
 
@@ -6046,11 +6254,22 @@
       if (item) openLicenseCheckoutModal(item, pdpSelectedLicenseTier);
     });
   }
+  var btnAddStlCardEl = document.getElementById('btnAddStlToCartCard');
+  if (btnAddStlCardEl) {
+    btnAddStlCardEl.addEventListener('click', function () {
+      var item = currentItem();
+      if (item && addStlToCart(item, pdpSelectedLicenseTier)) {
+        document.getElementById('cartDrawerBackdrop').classList.add('open');
+      }
+    });
+  }
   var btnQuickStlEl = document.getElementById('btnQuickBuyStl');
   if (btnQuickStlEl) {
     btnQuickStlEl.addEventListener('click', function () {
       var item = currentItem();
-      if (item) openLicenseCheckoutModal(item, pdpSelectedLicenseTier);
+      if (item && addStlToCart(item, pdpSelectedLicenseTier)) {
+        document.getElementById('cartDrawerBackdrop').classList.add('open');
+      }
     });
   }
 
@@ -6133,18 +6352,64 @@
     }
   }
 
-  function showLicDoneStep(lic) {
+  function showLicDoneStep(lic, batchLicenses) {
     stopLicPolling();
     document.getElementById('licStepSelect').style.display = 'none';
     document.getElementById('licStepPay').style.display = 'none';
     document.getElementById('licStepDone').style.display = 'block';
-    var tierLbl = lic.license_tier === 'commercial' ? 'Commercial Maker Lifetime License' : 'Personal Lifetime License';
-    document.getElementById('licDoneMeta').innerHTML =
-      '<strong>' + escapeHtml(lic.item_name) + '</strong><br/>' +
-      escapeHtml(tierLbl) + ' &middot; ID <code class="mono">' + escapeHtml(lic.license_id) + '</code><br/>' +
-      'Saved permanently under <strong>My STL Licenses</strong> in your panel.';
+
+    var list = (Array.isArray(batchLicenses) && batchLicenses.length) ? batchLicenses : [lic];
+
+    // Remove any paid .STL designs from the shopping cart automatically
+    var paidKeys = {};
+    list.forEach(function (r) { if (r && r.design_key) paidKeys[r.design_key] = true; });
+    if (Object.keys(paidKeys).length) {
+      var beforeLen = state.cart.length;
+      state.cart = state.cart.filter(function (c) {
+        return !(c.cart_kind === 'stl' && paidKeys[c.design_key]);
+      });
+      if (state.cart.length !== beforeLen) {
+        saveCart();
+        renderCartDrawer();
+      }
+    }
+
+    var titleEl = document.getElementById('licDoneTitle');
+    var listEl = document.getElementById('licDoneList');
     var dl = document.getElementById('btnLicDownloadZip');
-    if (dl) dl.href = lic.download_url || '#';
+
+    if (list.length > 1) {
+      if (titleEl) titleEl.textContent = list.length + ' Lifetime .STL Licenses Unlocked';
+      document.getElementById('licDoneMeta').innerHTML =
+        'All ' + list.length + ' .STL downloads are unlocked and saved permanently under <strong>My STL Licenses</strong> in your panel.';
+      if (dl) dl.style.display = 'none';
+      if (listEl) {
+        listEl.style.display = 'flex';
+        listEl.innerHTML = list.map(function (r) {
+          var tLbl = r.license_tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime';
+          return '<div class="lic-done-item">' +
+            '<div class="lic-done-item-info">' +
+              '<strong>' + escapeHtml(r.item_name || r.design_key) + '</strong>' +
+              '<span>' + escapeHtml(tLbl) + ' &middot; ' + escapeHtml(r.license_id) + '</span>' +
+            '</div>' +
+            '<a class="btn btn-cta btn-sm" style="width:auto;padding:6px 11px;white-space:nowrap" href="' + escapeHtml(r.download_url || '#') + '">Download .ZIP</a>' +
+          '</div>';
+        }).join('');
+      }
+    } else {
+      var one = list[0] || lic;
+      if (titleEl) titleEl.textContent = 'Lifetime License Unlocked';
+      var tierLbl = one.license_tier === 'commercial' ? 'Commercial Maker Lifetime License' : 'Personal Lifetime License';
+      document.getElementById('licDoneMeta').innerHTML =
+        '<strong>' + escapeHtml(one.item_name) + '</strong><br/>' +
+        escapeHtml(tierLbl) + ' &middot; ID <code class="mono">' + escapeHtml(one.license_id) + '</code><br/>' +
+        'Saved permanently under <strong>My STL Licenses</strong> in your panel.';
+      if (listEl) { listEl.style.display = 'none'; listEl.innerHTML = ''; }
+      if (dl) {
+        dl.style.display = 'inline-flex';
+        dl.href = one.download_url || '#';
+      }
+    }
     loadMyLicenses();
   }
 
@@ -6152,8 +6417,14 @@
     if (!item) return;
     stopLicPolling();
     activeLicItem = item;
+    activeLicCartItems = null;
     activeLicTier = preferredTier || (Number(item.personal_download_usd || 0) > 0 ? 'personal' : 'commercial');
     activeLicOrder = null;
+
+    var prevEl = document.getElementById('licCartItemsPreview');
+    if (prevEl) { prevEl.style.display = 'none'; prevEl.innerHTML = ''; }
+    var pickerEl = document.getElementById('licTierPicker');
+    if (pickerEl) pickerEl.style.display = '';
 
     document.getElementById('licModalTitle').textContent = item.name;
     document.getElementById('licModalSub').textContent =
@@ -6171,31 +6442,114 @@
     document.getElementById('licenseCheckoutModal').classList.add('open');
   }
 
+  function openLicenseCartCheckoutModal(stlItems) {
+    if (!Array.isArray(stlItems) || !stlItems.length) return;
+    if (stlItems.length === 1) {
+      var one = stlItems[0];
+      openLicenseCheckoutModal({
+        item_type: one.item_type || 'single',
+        kit_id: one.kit_id || '',
+        model_id: one.model_id || '',
+        pack_id: one.item_type === 'pack' ? one.model_id : '',
+        name: one.name,
+        designer_handle: one.designer_handle || 'RiverArk Official',
+        personal_download_usd: one.personal_download_usd,
+        commercial_license_usd: one.commercial_license_usd,
+      }, one.license_tier);
+      return;
+    }
+
+    stopLicPolling();
+    activeLicItem = null;
+    activeLicCartItems = stlItems.slice();
+    activeLicOrder = null;
+
+    var totalUsd = round2(activeLicCartItems.reduce(function (acc, it) {
+      return acc + Number(it.unit_price_usd || 0);
+    }, 0));
+
+    document.getElementById('licModalTitle').textContent = 'Checkout ' + activeLicCartItems.length + ' Lifetime .STL Downloads';
+    document.getElementById('licModalSub').textContent = '1 unified payment · Instant .ZIP downloads + certificates';
+    document.getElementById('licStepSelect').style.display = 'block';
+    document.getElementById('licStepPay').style.display = 'none';
+    document.getElementById('licStepDone').style.display = 'none';
+
+    var pickerEl = document.getElementById('licTierPicker');
+    if (pickerEl) pickerEl.style.display = 'none';
+
+    var prevEl = document.getElementById('licCartItemsPreview');
+    if (prevEl) {
+      prevEl.style.display = 'flex';
+      prevEl.innerHTML = activeLicCartItems.map(function (it) {
+        var tLbl = it.license_tier === 'commercial' ? 'Commercial' : 'Personal';
+        return '<div class="lic-cart-preview-row">' +
+          '<div style="min-width:0;flex:1">' +
+            '<strong>' + escapeHtml(it.name) + '</strong> ' +
+            '<span class="badge ' + (it.license_tier === 'commercial' ? 'green' : 'blue') + '" style="font-size:0.62rem;padding:1px 6px">' + tLbl + '</span>' +
+          '</div>' +
+          '<span class="num" style="color:#7dd3fc;font-weight:700">$' + Number(it.unit_price_usd || 0).toFixed(2) + '</span>' +
+        '</div>';
+      }).join('') +
+      '<div class="lic-cart-preview-total"><span>Total (' + activeLicCartItems.length + ' .STL files)</span><span class="num">$' + totalUsd.toFixed(2) + ' USD</span></div>';
+    }
+
+    var note = document.getElementById('licRightsNote');
+    if (note) {
+      note.innerHTML = '<strong>Lifetime Digital Licenses:</strong> Every .STL in this checkout unlocks immediately after payment with a signed license certificate and permanent download access in your panel.';
+    }
+
+    var nInp = document.getElementById('licBuyerName');
+    var eInp = document.getElementById('licBuyerEmail');
+    if (nInp && state.authUser) nInp.value = state.authUser.display_name || '';
+    if (eInp && state.authUser) eInp.value = state.authUser.email || '';
+
+    document.getElementById('licenseCheckoutModal').classList.add('open');
+  }
+
   var btnStartLicEl = document.getElementById('btnStartLicCheckout');
   if (btnStartLicEl) {
     btnStartLicEl.addEventListener('click', async function () {
-      if (!activeLicItem) return;
+      if (!activeLicItem && !(activeLicCartItems && activeLicCartItems.length)) return;
       btnStartLicEl.disabled = true;
       try {
-        var res = await api('/api/licenses/checkout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            design_key: itemKey(activeLicItem),
-            license_tier: activeLicTier,
-            buyer_name: (document.getElementById('licBuyerName') && document.getElementById('licBuyerName').value.trim()) || '',
-            buyer_email: (document.getElementById('licBuyerEmail') && document.getElementById('licBuyerEmail').value.trim()) || '',
-          }),
-        });
+        var bName = (document.getElementById('licBuyerName') && document.getElementById('licBuyerName').value.trim()) || '';
+        var bEmail = (document.getElementById('licBuyerEmail') && document.getElementById('licBuyerEmail').value.trim()) || '';
+        var res;
+        if (activeLicCartItems && activeLicCartItems.length > 1) {
+          res = await api('/api/licenses/cart-checkout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              items: activeLicCartItems.map(function (it) {
+                return { design_key: it.design_key, license_tier: it.license_tier || 'personal' };
+              }),
+              buyer_name: bName,
+              buyer_email: bEmail,
+            }),
+          });
+        } else {
+          res = await api('/api/licenses/checkout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              design_key: itemKey(activeLicItem),
+              license_tier: activeLicTier,
+              buyer_name: bName,
+              buyer_email: bEmail,
+            }),
+          });
+        }
         activeLicOrder = res;
         var lic = res.license;
         var pay = res.payment || {};
         var dr = pay.dual_rail || {};
+        var batchCnt = Number(res.batch_count || (res.licenses && res.licenses.length) || 1);
+        var payTotalUsd = Number(res.batch_total_usd != null ? res.batch_total_usd : (lic.price_usd || 0));
         document.getElementById('licStepSelect').style.display = 'none';
         document.getElementById('licStepPay').style.display = 'block';
         document.getElementById('licPayHeader').innerHTML =
-          '<span><strong>' + (lic.license_tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime') + '</strong></span>' +
-          '<strong class="num" style="color:#7dd3fc">$' + Number(lic.price_usd || 0).toFixed(2) + ' ' + escapeHtml(lic.currency || 'USD') + '</strong>';
+          '<span><strong>' + (batchCnt > 1 ? (batchCnt + ' Lifetime .STL Licenses') : (lic.license_tier === 'commercial' ? 'Commercial Lifetime' : 'Personal Lifetime')) + '</strong></span>' +
+          '<strong class="num" style="color:#7dd3fc">$' + payTotalUsd.toFixed(2) + ' ' + escapeHtml(lic.currency || 'USD') + '</strong>';
 
         if (pay.bolt11_qr && window.renderRiverArkQR) {
           window.renderRiverArkQR(document.getElementById('licQrCanvas'), pay.bolt11_qr);
@@ -6208,11 +6562,11 @@
         if (sbBtn) sbBtn.style.display = pay.sandbox ? 'block' : 'none';
         var cardNote = document.getElementById('licCardNote');
         if (cardNote) {
-          cardNote.textContent = 'Card / Apple Pay total: $' + Number(dr.card_total_usd || lic.price_usd).toFixed(2) + ' ' + (lic.currency || 'USD') +
+          cardNote.textContent = 'Card / Apple Pay total: $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' ' + (lic.currency || 'USD') +
             ' (settles directly to creator via Stripe Connect).';
         }
         var cardBtn = document.getElementById('btnLicPayCard');
-        if (cardBtn) cardBtn.textContent = 'Pay $' + Number(dr.card_total_usd || lic.price_usd).toFixed(2) + ' with Card / Apple Pay';
+        if (cardBtn) cardBtn.textContent = 'Pay $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' with Card / Apple Pay';
 
         // Populate ADO (Adosia Token) payment tab
         var ado = pay.ado || {};
@@ -6263,7 +6617,7 @@
           try {
             var poll = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/status');
             if (poll && poll.license && poll.license.payment_status === 'paid') {
-              showLicDoneStep(poll.license);
+              showLicDoneStep(poll.license, poll.licenses);
             }
           } catch (_) {}
         }, 3000);
@@ -6323,7 +6677,7 @@
         body: JSON.stringify({ tx_hash: txHash || '', sandbox: !!isSandbox }),
       });
       if (res && res.license && res.license.payment_status === 'paid') {
-        showLicDoneStep(res.license);
+        showLicDoneStep(res.license, res.licenses);
         toast('ADO payment verified - .STL download unlocked!', 'ok');
       }
     } catch (err) {
@@ -6386,7 +6740,7 @@
             });
             if (res && res.license && res.license.payment_status === 'paid') {
               verified = true;
-              showLicDoneStep(res.license);
+              showLicDoneStep(res.license, res.licenses);
               toast('ADO payment confirmed - .STL download unlocked!', 'ok');
               break;
             }
@@ -6431,7 +6785,7 @@
       btnLicSb.disabled = true;
       try {
         var res = await api('/api/licenses/' + encodeURIComponent(activeLicOrder.license.license_id) + '/confirm-sandbox', { method: 'POST' });
-        showLicDoneStep(res.license);
+        showLicDoneStep(res.license, res.licenses);
         toast('Lifetime .STL license unlocked!', 'ok');
       } catch (err) { toast(err.message, 'err'); }
       finally { btnLicSb.disabled = false; }
@@ -6450,7 +6804,7 @@
           body: JSON.stringify({ method: 'card' }),
         });
         if (res.license && res.license.payment_status === 'paid') {
-          showLicDoneStep(res.license);
+          showLicDoneStep(res.license, res.licenses);
           toast('Card payment complete! Download unlocked.', 'ok');
         } else {
           toast('Stripe PaymentIntent created. Complete card confirmation to unlock download.', 'ok');
@@ -6636,14 +6990,26 @@
                   '<strong class="num" style="font-size:1.02rem;color:#fff">From $' + minP.toFixed(2) + '</strong>' +
                   '<div style="font-size:0.68rem;color:#7dd3fc">' + (pUsd > 0 ? 'Personal' : '') + (pUsd > 0 && cUsd > 0 ? ' &middot; ' : '') + (cUsd > 0 ? 'Commercial' : '') + '</div>' +
                 '</div>' +
-                '<button class="btn-stl-chip" type="button" data-buypack-idx="' + idx + '">' +
-                  '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v8.5m0 0L6.8 8.3M10 11.5l3.2-3.2"/><path d="M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>' +
-                  'Buy Pack .STL' +
-                '</button>' +
+                '<div style="display:flex;gap:6px">' +
+                  '<button class="btn-stl-chip" type="button" data-addpack-idx="' + idx + '">' +
+                    '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>' +
+                    '+ STL' +
+                  '</button>' +
+                  '<button class="btn btn-secondary btn-sm" type="button" data-buypack-idx="' + idx + '">Buy Now</button>' +
+                '</div>' +
               '</div>' +
             '</div>';
           }).join('') +
         '</div>';
+      shelf.querySelectorAll('[data-addpack-idx]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var pk = packs[parseInt(btn.dataset.addpackIdx, 10)];
+          if (pk) {
+            addStlToCart(Object.assign({ item_type: 'pack' }, pk), Number(pk.personal_download_usd || 0) > 0 ? 'personal' : 'commercial');
+            document.getElementById('cartDrawerBackdrop').classList.add('open');
+          }
+        });
+      });
       shelf.querySelectorAll('[data-buypack-idx]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var pk = packs[parseInt(btn.dataset.buypackIdx, 10)];

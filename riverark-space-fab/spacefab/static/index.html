@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221m" />
+  <link rel="stylesheet" href="/styles.css?v=20261221n" />
 </head>
 <body>
   <header class="topbar">
@@ -471,10 +471,10 @@
           <!-- Primary Purchase Actions (Above the fold, prominent + STL & + BUILD buttons) -->
           <div class="checkout-cta-stack">
             <button id="checkoutBtn" class="btn btn-cta" type="button">
-              Build Now - $0.00 USD
+              Commission Build - $0.00 USD
             </button>
             <div class="cta-dual-cart-row">
-              <button id="btnQuickBuyStl" class="btn btn-stl-cart" type="button" style="display:none">
+              <button id="btnQuickBuyStl" class="btn btn-stl-cart" type="button" style="display:none" title="Add lifetime .STL download to your cart">
                 <svg class="cta-cart-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/>
                   <circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/>
@@ -483,7 +483,7 @@
                 <span>+ STL</span>
                 <span id="btnQuickStlPrice" class="cta-cart-price num"></span>
               </button>
-              <button id="btnAddStudioToCart" class="btn btn-build-cart" type="button">
+              <button id="btnAddStudioToCart" class="btn btn-build-cart" type="button" title="Add 3D printed build to your cart">
                 <svg class="cta-cart-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/>
                   <circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/>
@@ -509,10 +509,15 @@
               </div>
             </div>
             <div id="pdpLicenseTiers" class="stl-dl-tiers"></div>
-            <button id="btnBuyStlLicense" class="stl-dl-cta" type="button">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>
-              <span id="btnBuyStlLicenseLbl">+ STL Download</span>
-            </button>
+            <div class="stl-dl-actions-row">
+              <button id="btnAddStlToCartCard" class="stl-dl-cta" type="button">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>
+                <span id="btnAddStlCartLbl">+ Add .STL to Cart</span>
+              </button>
+              <button id="btnBuyStlLicense" class="stl-dl-cta-sec" type="button">
+                <span id="btnBuyStlLicenseLbl">Buy Now</span>
+              </button>
+            </div>
           </div>
 
           <!-- Owner / Admin Quick Pricing Drawer (hidden for normal shoppers) -->
@@ -1581,20 +1586,21 @@
     </div>
   </footer>
 
-  <!-- SLIDE-OVER MULTI-ITEM PROCUREMENT CART WITH COMBINED SHIPPING TOOLS -->
+  <!-- SLIDE-OVER SHOPPING CART (PHYSICAL BUILDS + LIFETIME .STL DOWNLOADS) -->
   <div id="cartDrawerBackdrop" class="drawer-backdrop">
-    <aside class="cart-drawer" role="dialog" aria-label="Procurement Cart">
+    <aside class="cart-drawer" role="dialog" aria-label="Shopping Cart">
       <div class="drawer-head">
         <div class="drawer-title-lockup">
           <img src="/assets/adosia-icon.png" alt="Adosia" />
           <div>
-            <h2>Procurement Cart &amp; Box Packer</h2>
-            <div class="drawer-sub">Automatic combined box shipping &middot; 1 unified USD checkout</div>
+            <h2>Shopping Cart</h2>
+            <div class="drawer-sub">Physical 3D builds &amp; lifetime .STL downloads &middot; 1 cart</div>
           </div>
         </div>
         <button id="btnCloseCart" class="icon-close-btn" type="button" aria-label="Close cart">&times;</button>
       </div>
       <div class="drawer-body">
+        <div id="cartDigitalNotice" class="cart-digital-banner" style="display:none"></div>
         <div id="cartSavingsBanner" class="savings-banner" style="display:none"></div>
         <div id="cartFreeShipWrap" class="free-ship-bar" style="display:none">
           <div id="cartFreeShipText" class="free-ship-text"></div>
@@ -1644,7 +1650,8 @@
       </div>
       <div class="drawer-foot">
         <div id="cartSummaryBox" class="price-summary" style="margin-bottom:12px"></div>
-        <button id="btnCartCheckout" class="btn btn-cta" type="button">Checkout Cart - Visa / Apple Pay or riverArk</button>
+        <button id="btnCartCheckout" class="btn btn-cta" type="button">Commission Build Cart</button>
+        <button id="btnCartStlCheckout" class="btn btn-stl-cart" style="display:none;width:100%;margin-top:8px" type="button">Checkout .STL Downloads</button>
       </div>
     </aside>
   </div>
@@ -1951,6 +1958,7 @@
       </div>
 
       <div id="licStepSelect">
+        <div id="licCartItemsPreview" class="lic-cart-preview" style="display:none"></div>
         <div id="licTierPicker" class="stl-dl-tiers" style="margin-bottom:12px"></div>
         <div id="licRightsNote" class="lic-rights-note"></div>
         <div class="field-grid" style="margin:12px 0">
@@ -2015,8 +2023,9 @@
       <div id="licStepDone" style="display:none">
         <div class="lic-done-box">
           <div class="lic-done-check">&#10003;</div>
-          <h4>Lifetime License Unlocked</h4>
+          <h4 id="licDoneTitle">Lifetime License Unlocked</h4>
           <p id="licDoneMeta"></p>
+          <div id="licDoneList" class="lic-done-list" style="display:none"></div>
           <a id="btnLicDownloadZip" class="btn btn-cta" style="display:inline-flex;justify-content:center;width:100%;margin-top:10px" href="#">Download .STL Bundle + License (.ZIP)</a>
         </div>
       </div>
@@ -2039,7 +2048,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221m"></script>
-  <script src="/app.js?v=20261221m"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221n"></script>
+  <script src="/app.js?v=20261221n"></script>
 </body>
 </html>

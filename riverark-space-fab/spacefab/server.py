@@ -2140,6 +2140,136 @@ class SpaceFabApp:
         )
         return self._format_license_checkout_payload(rec, payouts, is_sandbox=is_sandbox, provider_id=provider_id)
 
+    def create_license_cart_checkout(
+        self,
+        *,
+        items: List[Dict[str, Any]],
+        buyer_user: Optional[Dict[str, Any]] = None,
+        buyer_name: str = "",
+        buyer_email: str = "",
+    ) -> Dict[str, Any]:
+        """Checkout 1 or more digital .STL licenses from the shopping cart in a single payment."""
+        if not isinstance(items, list) or not items:
+            raise ValueError("No .STL items provided for checkout.")
+        if len(items) > 50:
+            raise ValueError("Maximum 50 .STL downloads per checkout.")
+        if len(items) == 1:
+            one = items[0]
+            return self.create_license_checkout(
+                design_key=str(one.get("design_key") or "").strip(),
+                license_tier=str(one.get("license_tier") or "personal").strip().lower(),
+                buyer_user=buyer_user,
+                buyer_name=buyer_name,
+                buyer_email=buyer_email,
+            )
+
+        resolved: List[Dict[str, Any]] = []
+        seen_keys = set()
+        for raw in items:
+            dkey = str(raw.get("design_key") or "").strip()
+            tier = str(raw.get("license_tier") or "personal").strip().lower()
+            if not dkey:
+                continue
+            if tier not in ("personal", "commercial"):
+                raise ValueError("License tier must be 'personal' or 'commercial'.")
+            dedupe = f"{dkey}|{tier}"
+            if dedupe in seen_keys:
+                continue
+            seen_keys.add(dedupe)
+            if dkey.startswith("pack:"):
+                pack_id = dkey[5:].strip()
+                item = self.db.get_design_pack(pack_id)
+                if not item:
+                    raise KeyError(f"Design pack not found: {pack_id}")
+            else:
+                item = self.catalog.resolve_design_for_license(dkey)
+            price_usd = float(
+                (item.get("commercial_license_usd") if tier == "commercial" else item.get("personal_download_usd"))
+                or 0.0
+            )
+            if price_usd <= 0.0:
+                raise ValueError(f"Designer has not enabled {tier} .STL downloads for {item.get('name', dkey)}.")
+            resolved.append({"design_key": dkey, "tier": tier, "item": item, "price_usd": round(price_usd, 2)})
+
+        if not resolved:
+            raise ValueError("No valid .STL items found for checkout.")
+        if len(resolved) == 1:
+            one = resolved[0]
+            return self.create_license_checkout(
+                design_key=one["design_key"],
+                license_tier=one["tier"],
+                buyer_user=buyer_user,
+                buyer_name=buyer_name,
+                buyer_email=buyer_email,
+            )
+
+        total_usd = round(sum(r["price_usd"] for r in resolved), 2)
+        first_uid = str(resolved[0]["item"].get("designer_user_id") or "").strip()
+        same_designer = all(str(r["item"].get("designer_user_id") or "").strip() == first_uid for r in resolved)
+        payouts = self.db.get_designer_payouts(first_uid, include_secrets=True) if (same_designer and first_uid) else {}
+        currency = str(payouts.get("designer_currency") or "USD").upper()
+        dual = compute_dual_rail_pricing(total_usd)
+        batch_id = f"LICCART-{int(time.time())}-{secrets.token_hex(3).upper()}"
+        client, is_sandbox = self._designer_riverark_client(payouts)
+        ra_usd = float(dual["riverark_total_usd"])
+        inv_items = [
+            {
+                "name": f"{r['tier'].title()} STL: {r['item'].get('name', r['design_key'])}"[:96],
+                "amount": r["price_usd"],
+            }
+            for r in resolved
+        ]
+        inv_resp = client.create_invoice(
+            machine_id=f"DESIGNER-{first_uid or 'STLCART'}"[:64],
+            trade_no=batch_id,
+            items=inv_items if abs(sum(i["amount"] for i in inv_items) - ra_usd) < 0.01 else [
+                {"name": f"Adosia .STL Cart ({len(resolved)} designs)", "amount": ra_usd}
+            ],
+            currency="USD",
+        )
+        inv = inv_resp.get("data") if isinstance(inv_resp.get("data"), dict) else (inv_resp.get("invoice") if isinstance(inv_resp.get("invoice"), dict) else inv_resp)
+        meta = inv.get("metadata") if isinstance(inv.get("metadata"), dict) else {}
+        bolt11 = str(meta.get("bolt11_invoice") or inv.get("payment_qr_data") or inv.get("bolt11") or "")
+        provider_id = str(inv.get("provider_invoice_id") or "")
+        invoice_ref = str(inv.get("reference") or inv.get("invoice_ref") or batch_id)
+
+        created: List[Dict[str, Any]] = []
+        for idx, r in enumerate(resolved):
+            it = r["item"]
+            lic_id = f"LIC-{int(time.time())}-{idx + 1}-{secrets.token_hex(2).upper()}"
+            rec = self.db.create_digital_license(
+                {
+                    "license_id": lic_id,
+                    "design_key": r["design_key"],
+                    "item_type": str(it.get("item_type") or "single"),
+                    "item_name": str(it.get("name") or r["design_key"]),
+                    "license_tier": r["tier"],
+                    "price_usd": r["price_usd"],
+                    "currency": currency,
+                    "designer_user_id": str(it.get("designer_user_id") or "").strip(),
+                    "designer_handle": str(it.get("designer_handle") or "Community Designer"),
+                    "buyer_user_id": str((buyer_user or {}).get("user_id") or ""),
+                    "buyer_email": str(buyer_email or (buyer_user or {}).get("email") or "").strip(),
+                    "buyer_name": str(buyer_name or (buyer_user or {}).get("display_name") or "").strip(),
+                    "payment_rail": "riverark",
+                    "payment_status": "pending",
+                    "invoice_ref": invoice_ref,
+                    "payment_qr_data": bolt11,
+                    "download_token": secrets.token_urlsafe(24),
+                }
+            )
+            created.append(rec)
+
+        return self._format_license_checkout_payload(created[0], payouts, is_sandbox=is_sandbox, provider_id=provider_id)
+
+    def _license_batch_rows(self, rec: Dict[str, Any]) -> List[Dict[str, Any]]:
+        inv_ref = str(rec.get("invoice_ref") or "").strip()
+        if inv_ref:
+            rows = self.db.list_licenses_by_invoice_ref(inv_ref)
+            if rows:
+                return rows
+        return [rec]
+
     def _ado_payment_config(self, price_usd: float) -> Dict[str, Any]:
         deposit_addr = os.environ.get("ADOSIA_ADO_DEPOSIT_ADDRESS", "").strip()
         policy_id = os.environ.get("ADOSIA_ADO_POLICY_ID", "").strip().lower()
@@ -2180,22 +2310,32 @@ class SpaceFabApp:
         is_sandbox: Optional[bool] = None,
         provider_id: str = "",
     ) -> Dict[str, Any]:
+        batch_rows = self._license_batch_rows(rec)
+        batch_total_usd = round(sum(float(r.get("price_usd") or 0.0) for r in batch_rows), 2)
         p = payouts if payouts is not None else self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
         bolt11 = str(rec.get("payment_qr_data") or "")
         if is_sandbox is None:
             is_sandbox = not bool(str(p.get("designer_riverark_api_key") or "").strip())
-        dual = compute_dual_rail_pricing(float(rec.get("price_usd") or 0.0))
-        ado_cfg = self._ado_payment_config(float(rec.get("price_usd") or 0.0))
-        is_paid = rec.get("payment_status") == "paid"
-        download_url = (
-            f"/api/licenses/{rec['license_id']}/download?token={rec['download_token']}"
-            if is_paid
-            else ""
-        )
-        safe_rec = {k: v for k, v in rec.items() if k != "download_token"}
-        safe_rec["download_url"] = download_url
+        dual = compute_dual_rail_pricing(batch_total_usd)
+        ado_cfg = self._ado_payment_config(batch_total_usd)
+
+        def _safe(r: Dict[str, Any]) -> Dict[str, Any]:
+            paid = r.get("payment_status") == "paid"
+            dl = f"/api/licenses/{r['license_id']}/download?token={r['download_token']}" if paid else ""
+            out = {k: v for k, v in r.items() if k != "download_token"}
+            out["download_url"] = dl
+            return out
+
+        safe_batch = [_safe(r) for r in batch_rows]
+        safe_rec = _safe(rec)
+        if len(safe_batch) > 1:
+            safe_rec["batch_count"] = len(safe_batch)
+            safe_rec["batch_total_usd"] = batch_total_usd
         return {
             "license": safe_rec,
+            "licenses": safe_batch,
+            "batch_count": len(safe_batch),
+            "batch_total_usd": batch_total_usd,
             "payment": {
                 "bolt11": bolt11,
                 "bolt11_qr": bolt11.upper(),
@@ -2218,15 +2358,22 @@ class SpaceFabApp:
             raise KeyError(f"License not found: {license_id}")
         if rec["payment_status"] == "paid":
             return self._format_license_checkout_payload(rec)
+        batch_rows = self._license_batch_rows(rec)
+        total_usd = round(sum(float(r.get("price_usd") or 0.0) for r in batch_rows), 2)
         payouts = self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
-        dual = compute_dual_rail_pricing(float(rec["price_usd"]))
+        dual = compute_dual_rail_pricing(total_usd)
         card_total = float(dual["card_total_usd"])
-        app_fee = round(float(rec["price_usd"]) * DEFAULT_PLATFORM_FEE_PCT, 2)
+        app_fee = round(total_usd * DEFAULT_PLATFORM_FEE_PCT, 2)
         stripe = get_stripe_client(stripe_account_id=str(payouts.get("designer_stripe_account_id") or ""))
+        desc = (
+            f"Adosia .STL Cart ({len(batch_rows)} lifetime licenses)"
+            if len(batch_rows) > 1
+            else f"Adosia {rec['license_tier'].title()} STL License: {rec['item_name']}"
+        )
         intent = stripe.create_payment_intent(
             amount_usd=card_total,
             order_id=license_id,
-            description=f"Adosia {rec['license_tier'].title()} STL License: {rec['item_name']}",
+            description=desc,
             application_fee_usd=app_fee,
             currency=str(rec.get("currency") or "USD").lower(),
         )
@@ -2252,15 +2399,18 @@ class SpaceFabApp:
             raise KeyError(f"License not found: {license_id}")
         if rec["payment_status"] == "paid":
             return self._format_license_checkout_payload(rec)
-        ado_cfg = self._ado_payment_config(float(rec.get("price_usd") or 0.0))
+        batch_rows = self._license_batch_rows(rec)
+        batch_ids = {str(r["license_id"]) for r in batch_rows}
+        total_usd = round(sum(float(r.get("price_usd") or 0.0) for r in batch_rows), 2)
+        ado_cfg = self._ado_payment_config(total_usd)
         cur_env = (os.environ.get("ADOSIA_ENV") or "development").strip().lower()
         clean_tx = str(tx_hash or "").strip().lower().removeprefix("0x")
         if ado_cfg["enabled"]:
             if not clean_tx:
                 raise ValueError("Provide the Cardano transaction hash confirming your ADO transfer.")
-            # Prevent reusing the same ADO tx hash across multiple licenses
+            # Prevent reusing the same ADO tx hash across unrelated license orders
             existing = self.db.find_license_by_payment_ref(f"ado:{clean_tx}")
-            if existing and existing.get("license_id") != license_id:
+            if existing and str(existing.get("license_id")) not in batch_ids:
                 raise ValueError("That Cardano transaction hash was already redeemed for another license.")
             verified = verify_ado_payment_tx(
                 tx_hash=clean_tx,
@@ -4324,6 +4474,18 @@ def make_handler(app: SpaceFabApp):
                     res = app.create_license_checkout(
                         design_key=str(body.get("design_key") or "").strip(),
                         license_tier=str(body.get("license_tier") or "personal").strip().lower(),
+                        buyer_user=user,
+                        buyer_name=str(body.get("buyer_name") or ""),
+                        buyer_email=str(body.get("buyer_email") or ""),
+                    )
+                    self._send_json(201, res)
+                    return
+
+                if path == "/api/licenses/cart-checkout":
+                    body = self._read_json()
+                    user = self._current_user()
+                    res = app.create_license_cart_checkout(
+                        items=body.get("items") or [],
                         buyer_user=user,
                         buyer_name=str(body.get("buyer_name") or ""),
                         buyer_email=str(body.get("buyer_email") or ""),
