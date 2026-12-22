@@ -848,18 +848,16 @@
           '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
           '<div class="product-tagline">' + descLine + '</div>' +
           kitIncludesHtml +
-          '<div class="product-specs-row">' +
-            '<div class="product-specs num">' +
-              matSpec +
-              '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
-              (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
-            '</div>' +
-            stlChipHtml +
+          '<div class="product-specs num">' +
+            matSpec +
+            '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
+            (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
+            stlChipHtml +
             '<div class="product-build-group">' +
               '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
-              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 12px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
+              '<button class="btn btn-cta product-build-btn" style="' + (isQuarantined ? 'opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -1439,6 +1437,23 @@
     viewer.resetCamera();
   });
 
+  function applyViewerColors(revealBuildPlate) {
+    if (viewer && typeof viewer.setColorScheme === 'function') {
+      viewer.setColorScheme(state.color.hex, state.accentColor.hex, state.colorMode || 'single');
+    } else if (viewer && typeof viewer.setColor === 'function') {
+      viewer.setColor(state.color.hex);
+    }
+    if (revealBuildPlate && state.activeTab === 'studio' && state.stageViewMode === 'hero') {
+      cancelHeroAutoFade();
+      state.stageViewMode = '3d';
+      var cur = currentItem();
+      if (cur) applyPdpStageViewMode(cur);
+      if (viewer && typeof viewer.setSpinning === 'function') viewer.setSpinning(true);
+      var sb = document.getElementById('btnSpin');
+      if (sb) sb.classList.add('active');
+    }
+  }
+
   function renderSwatches() {
     var row = document.getElementById('swatchRow');
     row.innerHTML = '';
@@ -1451,7 +1466,7 @@
       btn.addEventListener('click', function () {
         state.color = c;
         document.getElementById('colorLabel').textContent = c.name;
-        viewer.setColor(c.hex);
+        applyViewerColors(true);
         renderSwatches();
       });
       row.appendChild(btn);
@@ -1474,6 +1489,7 @@
       btn.addEventListener('click', function () {
         state.accentColor = c;
         if (lbl) lbl.textContent = c.name;
+        applyViewerColors(true);
         renderAccentSwatches();
       });
       row.appendChild(btn);
@@ -1491,6 +1507,7 @@
     if (!mc.available) {
       wrap.style.display = 'none';
       state.colorMode = 'single';
+      applyViewerColors(false);
       return;
     }
     wrap.style.display = 'block';
@@ -1507,6 +1524,7 @@
     });
     if (accWrap) accWrap.style.display = isMulti ? 'block' : 'none';
     if (hintEl) hintEl.textContent = mc.hint || 'Contrasting accent color for secondary parts, trim, or raised text.';
+    applyViewerColors(false);
   }
 
   document.querySelectorAll('#colorModeSeg .seg-btn').forEach(function (btn) {
@@ -1519,6 +1537,7 @@
         state.colorMode = 'single';
       }
       syncColorModeUI(item);
+      applyViewerColors(true);
       loadCatalog();
     });
   });
@@ -2046,13 +2065,23 @@
           // while only fetching each unique STL once and capping extreme counts for WebGL smoothness.
           var MAX_PLATE_INSTANCES = 36;
           var expanded = [];
+          var expandedAccents = [];
+          var explicitAccents = (item.multi_color && Array.isArray(item.multi_color.accent_parts) && item.multi_color.accent_parts.length)
+            ? item.multi_color.accent_parts
+            : null;
           for (var i = 0; i < item.parts.length; i++) {
-            var qty = Math.max(1, parseInt(item.parts[i].quantity || 1, 10));
+            var partObj = item.parts[i];
+            var isAccPart = explicitAccents
+              ? (explicitAccents.indexOf(partObj.filename) !== -1 || explicitAccents.indexOf(partObj.name) !== -1)
+              : (i % 2 === 1);
+            var qty = Math.max(1, parseInt(partObj.quantity || 1, 10));
             for (var qIdx = 0; qIdx < qty && expanded.length < MAX_PLATE_INSTANCES; qIdx++) {
               expanded.push(uniqueBufs[i]);
+              expandedAccents.push(isAccPart);
             }
           }
-          viewer.loadMultipleBuffers(expanded.length ? expanded : uniqueBufs);
+          viewer.loadMultipleBuffers(expanded.length ? expanded : uniqueBufs, expandedAccents);
+          applyViewerColors(false);
         }
       } else {
         var resp = await fetch('/api/models/' + encodeURIComponent(item.model_id) + '/stl');

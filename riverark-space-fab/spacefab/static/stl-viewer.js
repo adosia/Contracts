@@ -129,14 +129,20 @@
     return { verts: verts, minX: minX, maxX: maxX, minY: minY, maxY: maxY, minZ: minZ, maxZ: maxZ };
   }
 
-  function buildMeshBuffers(rawParts) {
-    var parts = rawParts.filter(function (p) { return p.verts.length >= 9; });
+  function buildMeshBuffers(rawParts, accentFlags) {
+    var parts = [];
+    rawParts.forEach(function (p, i) {
+      if (p && p.verts && p.verts.length >= 9) {
+        parts.push({ raw: p, accent: (accentFlags && accentFlags[i]) ? 1.0 : ((rawParts.length > 1 && (i % 2 === 1)) ? 1.0 : 0.0) });
+      }
+    });
     if (!parts.length) return null;
 
     var cols = Math.ceil(Math.sqrt(parts.length));
     var cellW = 0, cellD = 0;
     if (parts.length > 1) {
-      parts.forEach(function (p) {
+      parts.forEach(function (entry) {
+        var p = entry.raw;
         cellW = Math.max(cellW, (p.maxX - p.minX) + 14);
         cellD = Math.max(cellD, (p.maxY - p.minY) + 14);
       });
@@ -144,19 +150,23 @@
     var rows = Math.ceil(parts.length / cols);
 
     var totalFloats = 0;
-    parts.forEach(function (p) { totalFloats += p.verts.length; });
+    parts.forEach(function (entry) { totalFloats += entry.raw.verts.length; });
 
     var positioned = new Float32Array(totalFloats);
+    var colorMeta = new Float32Array((totalFloats / 3) * 2);
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = 0;
     var cursor = 0;
+    var metaCursor = 0;
 
-    parts.forEach(function (p, idx) {
+    parts.forEach(function (entry, idx) {
+      var p = entry.raw;
       var col = idx % cols;
       var row = Math.floor(idx / cols);
       var targetX = parts.length > 1 ? (col - (cols - 1) / 2) * cellW : 0;
       var targetY = parts.length > 1 ? (row - (rows - 1) / 2) * cellD : 0;
       var pcx = (p.minX + p.maxX) / 2;
       var pcy = (p.minY + p.maxY) / 2;
+      var pzSpan = Math.max(0.001, p.maxZ - p.minZ);
       var v = p.verts;
       for (var i = 0; i < v.length; i += 3) {
         var x = (v[i] - pcx) + targetX;
@@ -165,6 +175,8 @@
         positioned[cursor++] = x;
         positioned[cursor++] = y;
         positioned[cursor++] = z;
+        colorMeta[metaCursor++] = entry.accent;
+        colorMeta[metaCursor++] = Math.max(0.0, Math.min(1.0, z / pzSpan));
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
         if (z > maxZ) maxZ = z;
@@ -219,10 +231,12 @@
     return {
       positions: positioned,
       normals: normals,
+      colorMeta: colorMeta,
       wire: wire,
       vertexCount: totalFloats / 3,
       wireVertexCount: wire.length / 3,
       heightNorm: maxZ * scale,
+      partCount: parts.length,
     };
   }
 
@@ -233,28 +247,41 @@
   var MESH_VS =
     'attribute vec3 aPos;\n' +
     'attribute vec3 aNorm;\n' +
+    'attribute vec2 aColorMeta;\n' +
     'uniform mat4 uMVP;\n' +
     'varying vec3 vPos;\n' +
     'varying vec3 vNorm;\n' +
+    'varying vec2 vColorMeta;\n' +
     'void main() {\n' +
     '  vPos = aPos;\n' +
     '  vNorm = aNorm;\n' +
+    '  vColorMeta = aColorMeta;\n' +
     '  gl_Position = uMVP * vec4(aPos, 1.0);\n' +
     '}\n';
 
   var MESH_FS =
     'precision mediump float;\n' +
     'uniform vec3 uColor;\n' +
+    'uniform vec3 uAccentColor;\n' +
+    'uniform float uColorMode;\n' +
     'uniform vec3 uEye;\n' +
     'uniform float uAlpha;\n' +
     'varying vec3 vPos;\n' +
     'varying vec3 vNorm;\n' +
+    'varying vec2 vColorMeta;\n' +
     'void main() {\n' +
     '  vec3 N = normalize(vNorm);\n' +
     '  if (!gl_FrontFacing) N = -N;\n' +
     '  vec3 V = normalize(uEye - vPos);\n' +
+    '  vec3 baseCol = uColor;\n' +
+    '  if (uColorMode > 1.5) {\n' +
+    '    float topBand = step(0.82, vColorMeta.y);\n' +
+    '    baseCol = mix(uColor, uAccentColor, topBand);\n' +
+    '  } else if (uColorMode > 0.5) {\n' +
+    '    baseCol = mix(uColor, uAccentColor, step(0.5, vColorMeta.x));\n' +
+    '  }\n' +
     '  // Adaptive studio shading: crisp rim & specular catchlights on Matte Black, sculpted shading on White\n' +
-    '  float luma = dot(uColor, vec3(0.299, 0.587, 0.114));\n' +
+    '  float luma = dot(baseCol, vec3(0.299, 0.587, 0.114));\n' +
     '  float darkBoost = clamp((0.35 - luma) * 2.4, 0.0, 1.0);\n' +
     '  float lightDamp = clamp((luma - 0.72) * 2.5, 0.0, 1.0);\n' +
     '  vec3 L1 = normalize(vec3(0.58, 0.42, 0.82));\n' +
@@ -274,7 +301,7 @@
     '  vec3 warmKey = vec3(1.0, 0.98, 0.95) * (diff1 * (0.72 - 0.10 * lightDamp));\n' +
     '  vec3 coolFill = vec3(0.80, 0.90, 1.0) * (diff2 + diff3 * 0.75);\n' +
     '  vec3 rimTint = vec3(0.86, 0.92, 1.0) * fresnel;\n' +
-    '  vec3 col = uColor * (baseAmb + warmKey + coolFill) * groundAO + vec3(spec1 + spec2) + rimTint;\n' +
+    '  vec3 col = baseCol * (baseAmb + warmKey + coolFill) * groundAO + vec3(spec1 + spec2) + rimTint;\n' +
     '  gl_FragColor = vec4(clamp(col, 0.0, 1.0), uAlpha);\n' +
     '}\n';
 
@@ -318,6 +345,8 @@
     this.gl = canvas.getContext('webgl', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true }) ||
               canvas.getContext('experimental-webgl', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true });
     this.colorRgb = hexToRgb01('#27272a');
+    this.accentRgb = hexToRgb01('#f97316');
+    this.colorMode = 'single';
     this.wireframe = false;
     this.spinning = true;
     this.yaw = 0.65;
@@ -367,6 +396,7 @@
 
     this.posBuf = gl.createBuffer();
     this.normBuf = gl.createBuffer();
+    this.colorMetaBuf = gl.createBuffer();
     this.wireBuf = gl.createBuffer();
 
     // Build PEI heated build plate (slightly below Z=0 at -0.004 to prevent Z-fighting with model base)
@@ -428,6 +458,8 @@
     gl.bufferData(gl.ARRAY_BUFFER, info.positions, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.normBuf);
     gl.bufferData(gl.ARRAY_BUFFER, info.normals, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.colorMetaBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, info.colorMeta, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.wireBuf);
     gl.bufferData(gl.ARRAY_BUFFER, info.wire, gl.STATIC_DRAW);
   };
@@ -449,6 +481,13 @@
     this.render();
   };
 
+  STLViewer.prototype.setColorScheme = function (primaryHex, accentHex, mode) {
+    if (primaryHex) this.colorRgb = hexToRgb01(primaryHex);
+    if (accentHex) this.accentRgb = hexToRgb01(accentHex);
+    this.colorMode = mode || 'single';
+    this.render();
+  };
+
   STLViewer.prototype.setWireframe = function (flag) {
     this.wireframe = !!flag;
     this.render();
@@ -467,13 +506,13 @@
   };
 
   STLViewer.prototype.loadBuffer = function (buffer) {
-    this._uploadMesh(buildMeshBuffers([parseRawSTL(buffer)]));
+    this._uploadMesh(buildMeshBuffers([parseRawSTL(buffer)], [false]));
     this.resetCamera();
     this.render();
   };
 
-  STLViewer.prototype.loadMultipleBuffers = function (buffers) {
-    this._uploadMesh(buildMeshBuffers(buffers.map(parseRawSTL)));
+  STLViewer.prototype.loadMultipleBuffers = function (buffers, accentFlags) {
+    this._uploadMesh(buildMeshBuffers(buffers.map(parseRawSTL), accentFlags));
     this.resetCamera();
     this.render();
   };
@@ -542,6 +581,7 @@
     gl.useProgram(this.meshProg);
     var mPos = gl.getAttribLocation(this.meshProg, 'aPos');
     var mNorm = gl.getAttribLocation(this.meshProg, 'aNorm');
+    var mMeta = gl.getAttribLocation(this.meshProg, 'aColorMeta');
     gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
     gl.uniform3f(gl.getUniformLocation(this.meshProg, 'uEye'), eye[0], eye[1], eye[2]);
 
@@ -552,6 +592,26 @@
     gl.bindBuffer(gl.ARRAY_BUFFER, this.normBuf);
     gl.enableVertexAttribArray(mNorm);
     gl.vertexAttribPointer(mNorm, 3, gl.FLOAT, false, 0, 0);
+
+    if (mMeta !== -1) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.colorMetaBuf);
+      gl.enableVertexAttribArray(mMeta);
+      gl.vertexAttribPointer(mMeta, 2, gl.FLOAT, false, 0, 0);
+    }
+
+    var modeNum = 0.0;
+    if (!this.wireframe) {
+      if (this.colorMode === 'layer_swap' || this.colorMode === 'ams_inlay') {
+        modeNum = 2.0;
+      } else if (this.colorMode === 'split_parts') {
+        modeNum = (this.meshInfo && this.meshInfo.partCount > 1) ? 1.0 : 2.0;
+      }
+    }
+    gl.uniform3f(
+      gl.getUniformLocation(this.meshProg, 'uAccentColor'),
+      this.accentRgb[0], this.accentRgb[1], this.accentRgb[2]
+    );
+    gl.uniform1f(gl.getUniformLocation(this.meshProg, 'uColorMode'), modeNum);
 
     if (this.wireframe) {
       gl.enable(gl.POLYGON_OFFSET_FILL);

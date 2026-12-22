@@ -5721,8 +5721,23 @@ details.co-adv-drawer {
 .product-build-group {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-left: auto;
   min-width: 0;
+}
+.product-footer .product-price {
+  font-size: 1.36rem;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  line-height: 1;
+}
+.product-build-btn {
+  width: auto !important;
+  padding: 9px 14px !important;
+  font-size: 0.88rem !important;
+  font-weight: 780 !important;
+  white-space: nowrap;
 }
 .stl-chip-price {
   font-size: 0.7rem;
