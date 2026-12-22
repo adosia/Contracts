@@ -1049,7 +1049,7 @@
     if (digNotice) {
       if (hasStls && !hasBuilds) {
         digNotice.style.display = 'block';
-        digNotice.innerHTML = '<strong>Instant Digital Delivery:</strong> $0 shipping &middot; Pay with riverArk, Card / Apple Pay, or ADO Token to unlock lifetime .ZIP downloads.';
+        digNotice.innerHTML = '<strong>Instant Digital Delivery:</strong> $0 shipping &middot; Pay with Bitcoin, Cash App, Card / Apple Pay, or ADO Token to unlock lifetime .ZIP downloads.';
       } else {
         digNotice.style.display = 'none';
       }
@@ -1190,7 +1190,7 @@
         '<div class="p-row"><span>Lifetime .STL Downloads (' + stlEntries.length + (stlEntries.length === 1 ? ' item' : ' items') + ')</span><span class="num">$' + stlSubtotalUsd.toFixed(2) + '</span></div>' +
         '<div class="p-row"><span>Digital Delivery</span><span class="num" style="color:#34d399">Instant ($0.00)</span></div>' +
         '<div class="p-row total"><span>Total</span><span class="num">$' + stlSubtotalUsd.toFixed(2) + ' USD</span></div>' +
-        '<div class="p-row" style="font-size:0.73rem;color:var(--text-3)"><span>Pay with riverArk, Card / Apple Pay, or ADO Token</span><span>Instant .ZIP</span></div>';
+        '<div class="p-row" style="font-size:0.73rem;color:var(--text-3)"><span>Pay with Bitcoin, Cash App, Card / Apple Pay, or ADO Token</span><span>Instant .ZIP</span></div>';
       btn.textContent = 'Checkout .STL Downloads - $' + stlSubtotalUsd.toFixed(2) + ' USD';
       return;
     }
@@ -1282,11 +1282,11 @@
         '<div class="p-row"><span>Shipping (' + escapeHtml(buyerRegion) + ')</span><span class="num">' + (q.shipping_usd === 0 ? 'Free' : '$' + q.shipping_usd.toFixed(2)) + '</span></div>' +
         stlRowHtml +
         '<div class="p-row total"><span>' + (hasStls ? 'Combined Cart Total' : 'Order Total') + '</span><span class="num">$' + grandTotal.toFixed(2) + ' USD</span></div>' +
-        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Build Card / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span style="color:#34d399;font-weight:700">riverArk: $' + dr.riverark_total_usd.toFixed(2) + ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')</span></div>';
+        '<div class="p-row" style="font-size:0.74rem;color:var(--text-3)"><span>Build Card / Apple Pay: $' + dr.card_total_usd.toFixed(2) + '</span><span style="color:#34d399;font-weight:700">Bitcoin / Cash App: $' + dr.riverark_total_usd.toFixed(2) + ' (Save $' + dr.riverark_savings_usd.toFixed(2) + ')</span></div>';
 
       btn.textContent = hasStls
         ? ('Commission Physical Builds - $' + q.total_usd.toFixed(2) + ' USD')
-        : ('Commission Build - Card or Save $' + dr.riverark_savings_usd.toFixed(2) + ' with riverArk');
+        : ('Commission Build - Card or Save $' + dr.riverark_savings_usd.toFixed(2) + ' with Bitcoin / Cash App');
 
       if (btnStl) {
         if (hasStls) {
@@ -5372,7 +5372,7 @@
     var promoEl = document.getElementById('cardSavePromoText');
     if (promoEl) {
       promoEl.textContent =
-        'Save $' + dr.riverark_savings_usd.toFixed(2) + ' when you buy with Bitcoin via riverArk (you can use Verified Cash App or Strike)' +
+        'Save $' + dr.riverark_savings_usd.toFixed(2) + ' when you pay with Bitcoin or Cash App' +
         (waiver > 0 ? ' - includes $0 Creator Fee (-$' + waiver.toFixed(2) + ') on RiverArk designs!' : '!');
     }
     document.getElementById('cardRailBreakdown').textContent =
@@ -5380,7 +5380,7 @@
     document.getElementById('riverarkSavingsNote').textContent =
       'Save $' + dr.riverark_savings_usd.toFixed(2) + ' vs Card: 2% off (-$' + (dr.riverark_discount_usd || 0).toFixed(2) + ')' +
       (waiver > 0 ? ' + $0 RiverArk Creator Fee (-$' + waiver.toFixed(2) + ')' : '') +
-      ' + $0 card fee - works with Verified Cash App, Strike & Bitcoin Lightning';
+      ' + $0 card fee - pay with Bitcoin, Cash App, or Strike';
 
     document.getElementById('modalOrderMeta').textContent =
       resp.order.model_name + ' -> ' + resp.order.machine_id;
@@ -5828,7 +5828,7 @@
                         '<button class="btn btn-danger btn-sm" data-rescue="' + escapeHtml(o.order_id) + '">Rescue -> Backup</button>' +
                       '</div>' +
                     '</details>'
-                  : '<div style="color:var(--text-3)">Awaiting USD payment (Visa / Apple Pay or riverArk).</div>'
+                  : '<div style="color:var(--text-3)">Awaiting payment (Visa / Apple Pay, Bitcoin, or Cash App).</div>'
             ) +
           '</div>' +
         '</div>';
@@ -6729,7 +6729,7 @@
         var underCardMin = payTotalUsd < 2.0;
         if (cardNote) {
           cardNote.textContent = underCardMin
-            ? 'Orders under $2.00 settle instantly with riverArk or ADO Token (zero card minimums), or add more .STLs to your Shopping Cart to pay with Card / Apple Pay.'
+            ? 'Orders under $2.00 settle instantly when you pay with Bitcoin, Cash App, or ADO Token (zero card minimums), or add more .STLs to your Shopping Cart for Card / Apple Pay.'
             : ('Card / Apple Pay total: $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' ' + (lic.currency || 'USD') +
               ' (settles directly to creator via Stripe Connect).');
         }
