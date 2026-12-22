@@ -825,7 +825,7 @@
       var hasDigitalStl = (pStlUsd > 0) || (cStlUsd > 0);
       var minStlUsd = pStlUsd > 0 ? pStlUsd : cStlUsd;
       var stlChipHtml = hasDigitalStl
-        ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>+ STL</button>'
+        ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg><span>+ STL</span><span class="stl-chip-price num">$' + minStlUsd.toFixed(2) + '</span></button>'
         : '';
 
       card.innerHTML =
@@ -848,13 +848,12 @@
             (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
           '</div>' +
           '<div class="product-footer">' +
-            '<div class="product-price-col">' +
+            '<div class="product-build-group">' +
               '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
+              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
             '</div>' +
             '<div class="product-actions">' +
               stlChipHtml +
-              '<button class="btn btn-secondary btn-sm" data-inspect="' + escapeHtml(key) + '" type="button">View</button>' +
-              '<button class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px' + (isQuarantined ? ';opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -886,7 +885,6 @@
       }
       card.querySelector('.thumb-stage').addEventListener('click', openInStudio);
       card.querySelector('.product-title').addEventListener('click', openInStudio);
-      card.querySelector('[data-inspect]').addEventListener('click', openInStudio);
       var addBtn = card.querySelector('[data-addcart]');
       addBtn.addEventListener('click', function () {
         addToCart({
@@ -1607,6 +1605,8 @@
       if (big) big.textContent = '$' + estPrice.toFixed(2);
       if (sub) sub.textContent = (q.material || state.material) + ' (' + estGrams + 'g)';
       if (co) co.textContent = 'Commission Build - $' + estPrice.toFixed(2) + ' USD';
+      var qBuildEl = document.getElementById('btnQuickBuildPrice');
+      if (qBuildEl) qBuildEl.textContent = '$' + estPrice.toFixed(2);
       flashPdpPricePop();
       setPdpPriceLoading(true);
     }
@@ -2367,6 +2367,8 @@
 
     document.getElementById('checkoutBtn').textContent =
       'Commission Build - $' + itemPriceFinal.toFixed(2) + ' USD';
+    var quickBuildPriceEl = document.getElementById('btnQuickBuildPrice');
+    if (quickBuildPriceEl) quickBuildPriceEl.textContent = '$' + itemPriceFinal.toFixed(2);
 
     renderPdpDigitalLicenseCard(item);
     renderPrinterSelector();

@@ -5714,6 +5714,24 @@ details.co-adv-drawer {
   background: rgba(56, 189, 248, 0.24);
   color: #7dd3fc;
 }
+.cta-cart-price.is-build {
+  background: rgba(249, 115, 22, 0.2);
+  color: #fdba74;
+}
+.product-build-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.stl-chip-price {
+  font-size: 0.7rem;
+  font-weight: 760;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #bae6fd;
+}
 .stl-dl-card.is-prominent {
   border: 1px solid rgba(56, 189, 248, 0.44);
   background: linear-gradient(180deg, rgba(14, 165, 233, 0.12), rgba(15, 23, 42, 0.82));
