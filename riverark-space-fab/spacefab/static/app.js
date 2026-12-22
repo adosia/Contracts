@@ -3631,12 +3631,12 @@
     var bonded = isOperatorActivelyBonded();
     if (bonded) {
       lockBtn.textContent = amt > 0
-        ? ('Top Up +' + amt.toLocaleString() + ' ADA with Wallet')
-        : 'Top Up Bond with Wallet';
+        ? ('Top Up +' + amt.toLocaleString() + ' ADA')
+        : 'Top Up Bond';
     } else {
       lockBtn.textContent = amt >= 200
-        ? ('Lock ' + amt.toLocaleString() + ' ADA Bond with Wallet')
-        : 'Lock Bond with Wallet';
+        ? ('Lock ' + amt.toLocaleString() + ' ADA Bond')
+        : 'Lock Bond';
     }
   }
 
@@ -5097,7 +5097,7 @@
     var accountId = (acct.shop_name || (state.authUser && state.authUser.user_id) || 'ADOSIA-SHOP').toUpperCase().replace(/[^A-Z0-9-]+/g, '-').slice(0, 24);
     var shopRegs = getSelectedShopRegions();
     var regionCode = acct.region_code || (shopRegs.length ? shopRegs.join(',') : 'US');
-    var prevBtnText = btnLockOnChain ? btnLockOnChain.textContent : 'Lock Bond with Wallet';
+    var prevBtnText = btnLockOnChain ? btnLockOnChain.textContent : 'Lock Bond';
     var bondInputEl = document.getElementById('opBondAda');
     var quickPills = document.querySelectorAll('.quick-bond-pill');
 
