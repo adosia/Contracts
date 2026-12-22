@@ -1682,22 +1682,16 @@ class SpaceFabApp:
         return (policy_id if len(policy_id) == 56 else "", ref_name if len(ref_name) == 64 else "")
 
     def _delivery_tax_config(self) -> Dict[str, Any]:
-        """Protocol delivery confirmation tax paid to Adosia on every shipped print.
+        """Pure ADA protocol revenue paid to Adosia on every shipped print confirmation.
 
+        Enforced on-chain via Plutus V3 RecordShipmentWithRoyalty (oracle_fee_pkh + oracle_fee_lovelace).
         Env vars:
-          - ADOSIA_DELIVERY_TAX_MODE: 'ADA' (default) or 'ADO'
-          - ADOSIA_DELIVERY_TAX_ADA: ADA amount per delivery conf (default 1.00 ADA)
-          - ADOSIA_DELIVERY_TAX_ADO: ADO token amount per delivery conf when mode=ADO (default 0)
-          - ADOSIA_DELIVERY_TAX_ADDRESS: Adosia Cardano address receiving the tax
+          - ADOSIA_DELIVERY_TAX_ADA: ADA revenue per print delivery confirmation (default 1.00 ADA)
+          - ADOSIA_DELIVERY_TAX_ADDRESS: Adosia Cardano address receiving the ADA revenue
             (defaults to ADOSIA_ADO_DEPOSIT_ADDRESS or DEFAULT_RA_DESIGNER_ADDR)
         """
-        mode = (os.environ.get("ADOSIA_DELIVERY_TAX_MODE") or "ADA").strip().upper()
-        if mode not in ("ADA", "ADO"):
-            mode = "ADA"
         raw_ada = os.environ.get("ADOSIA_DELIVERY_TAX_ADA", "").strip()
         tax_ada = round(max(0.0, float(raw_ada) if raw_ada else DEFAULT_ORACLE_FEE_ADA), 2)
-        raw_ado = os.environ.get("ADOSIA_DELIVERY_TAX_ADO", "0").strip()
-        tax_ado = max(0, int(float(raw_ado or "0")))
 
         tax_addr = (
             os.environ.get("ADOSIA_DELIVERY_TAX_ADDRESS", "").strip()
@@ -1708,38 +1702,12 @@ class SpaceFabApp:
         if len(tax_pkh) != 56:
             tax_pkh = DEFAULT_ORACLE_FEE_PKH
 
-        ado_policy = os.environ.get("ADOSIA_ADO_POLICY_ID", "").strip().lower()
-        raw_name = os.environ.get("ADOSIA_ADO_ASSET_NAME", "41444f").strip()
-        try:
-            bytes.fromhex(raw_name)
-            ado_asset_hex = raw_name.lower()
-        except ValueError:
-            ado_asset_hex = raw_name.encode("utf-8").hex()
-        ado_decimals = max(0, min(12, int(os.environ.get("ADOSIA_ADO_DECIMALS", "0") or "0")))
-        ado_unit = (ado_policy + ado_asset_hex) if (mode == "ADO" and ado_policy and tax_ado > 0) else ""
-        ado_raw_units = int(tax_ado * (10 ** ado_decimals)) if ado_unit else 0
-
-        if mode == "ADO" and tax_ado > 0:
-            # Ensure Cardano min-UTxO ADA accompanies native ADO token output
-            carrier_ada = max(tax_ada, 1.20)
-            label = f"{tax_ado} ADO"
-            tax_lovelace = int(round(carrier_ada * LOVELACE_PER_ADA))
-        else:
-            mode = "ADA"
-            carrier_ada = tax_ada
-            label = f"{tax_ada:.2f} ADA"
-            tax_lovelace = int(round(tax_ada * LOVELACE_PER_ADA))
-
         return {
-            "mode": mode,
-            "tax_ada": round(carrier_ada, 2),
-            "tax_lovelace": tax_lovelace,
-            "tax_ado": tax_ado if mode == "ADO" else 0,
-            "ado_unit": ado_unit,
-            "ado_raw_units": ado_raw_units,
+            "tax_ada": tax_ada,
+            "tax_lovelace": int(round(tax_ada * LOVELACE_PER_ADA)),
             "tax_address": tax_addr,
             "tax_pkh": tax_pkh,
-            "label": label,
+            "label": f"{tax_ada:.2f} ADA",
         }
 
     def ship_order_and_attest(
@@ -1778,8 +1746,7 @@ class SpaceFabApp:
             "rail": str(order.get("payment_rail") or "riverark"),
             "designer": str(order.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)[:48],
             "royalty_ada": str(round(royalty_ada, 2)),
-            "adosia_tax": tax_cfg["label"],
-            "adosia_tax_mode": tax_cfg["mode"],
+            "adosia_fee_ada": str(round(oracle_fee_ada, 2)),
         }
         policy_id_hex, ref_name_hex = self._printer_v2_binding(printer)
         if royalty_ada > 0 or oracle_fee_ada > 0:
@@ -1796,12 +1763,8 @@ class SpaceFabApp:
                 policy_id=policy_id_hex,
                 ref_name=ref_name_hex,
             )
-            attestation["adosia_tax_mode"] = tax_cfg["mode"]
-            attestation["adosia_tax_label"] = tax_cfg["label"]
+            attestation["adosia_fee_ada"] = round(oracle_fee_ada, 2)
             attestation["adosia_tax_address"] = tax_cfg["tax_address"]
-            attestation["adosia_tax_ado"] = tax_cfg["tax_ado"]
-            attestation["adosia_tax_ado_unit"] = tax_cfg["ado_unit"]
-            attestation["adosia_tax_ado_units"] = tax_cfg["ado_raw_units"]
         else:
             attestation = self.oracle.sign_shipment(
                 machine_id=order["machine_id"],

@@ -290,33 +290,24 @@ async function main() {
       .pay.ToContract(operatorBondAddr, { kind: "inline", value: nextDatum }, target.assets)
       .validTo(validToMs);
 
-    const adoTaxUnit = String(att.adosia_tax_ado_unit || "").trim();
-    const adoTaxUnits = BigInt(att.adosia_tax_ado_units || 0);
-    const adosiaAssets: Record<string, bigint> = { lovelace: oracleFeeLov };
-    if (adoTaxUnit && adoTaxUnits > 0n) {
-      adosiaAssets[adoTaxUnit] = adoTaxUnits;
-    }
-
     if (att.designer_pkh === att.oracle_fee_pkh) {
       const combined = royaltyLov + oracleFeeLov;
-      if (combined > 0n || (adoTaxUnit && adoTaxUnits > 0n)) {
+      if (combined > 0n) {
         const destAddr =
           (att.adosia_tax_address && String(att.adosia_tax_address).trim()) ||
           credentialToAddress(network, { type: "Key", hash: att.designer_pkh });
-        const outAssets: Record<string, bigint> = { lovelace: combined };
-        if (adoTaxUnit && adoTaxUnits > 0n) outAssets[adoTaxUnit] = adoTaxUnits;
-        txBuilder = txBuilder.pay.ToAddressWithData(destAddr, tagDatum, outAssets);
+        txBuilder = txBuilder.pay.ToAddressWithData(destAddr, tagDatum, { lovelace: combined });
       }
     } else {
       if (royaltyLov > 0n) {
         const designerAddr = credentialToAddress(network, { type: "Key", hash: att.designer_pkh });
         txBuilder = txBuilder.pay.ToAddressWithData(designerAddr, tagDatum, { lovelace: royaltyLov });
       }
-      if (oracleFeeLov > 0n || (adoTaxUnit && adoTaxUnits > 0n)) {
+      if (oracleFeeLov > 0n) {
         const oracleAddr =
           (att.adosia_tax_address && String(att.adosia_tax_address).trim()) ||
           credentialToAddress(network, { type: "Key", hash: att.oracle_fee_pkh });
-        txBuilder = txBuilder.pay.ToAddressWithData(oracleAddr, tagDatum, adosiaAssets);
+        txBuilder = txBuilder.pay.ToAddressWithData(oracleAddr, tagDatum, { lovelace: oracleFeeLov });
       }
     }
 
