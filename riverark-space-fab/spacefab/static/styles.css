@@ -6625,6 +6625,15 @@ details.co-adv-drawer {
   display: flex;
   align-items: center;
   justify-content: center;
+  opacity: 1;
+  transition: opacity 0.9s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.9s ease;
+  visibility: visible;
+  pointer-events: auto;
+}
+.pdp-hero-stage.is-faded {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .pdp-hero-stage img {
   width: 100%;

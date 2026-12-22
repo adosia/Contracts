@@ -227,6 +227,10 @@
   }
 
   function switchTab(tabId, opSub) {
+    if (tabId !== 'studio') {
+      if (typeof cancelHeroAutoFade === 'function') cancelHeroAutoFade();
+      window._lastHeroStageKey = null;
+    }
     state.activeTab = tabId;
     var isOp = (tabId === 'orders' || tabId === 'fleet');
     var opOpen = isOperatorUnlocked();
@@ -1841,6 +1845,16 @@
   }
 
   var lastRendered3DKey = null;
+  var heroAutoFadeTimer = null;
+  var heroAutoFadeKey = null;
+
+  function cancelHeroAutoFade() {
+    if (heroAutoFadeTimer) {
+      clearTimeout(heroAutoFadeTimer);
+      heroAutoFadeTimer = null;
+    }
+  }
+
   function applyPdpStageViewMode(item) {
     var hasHero = Boolean(item && item.hero_url);
     var isHeroMode = hasHero && state.stageViewMode === 'hero';
@@ -1855,7 +1869,15 @@
     var btn3d = document.getElementById('btnStageMode3d');
 
     if (swWrap) swWrap.style.display = hasHero ? 'inline-flex' : 'none';
-    if (heroStage) heroStage.style.display = isHeroMode ? 'flex' : 'none';
+    if (heroStage) {
+      if (!hasHero) {
+        heroStage.style.display = 'none';
+        heroStage.classList.remove('is-faded');
+      } else {
+        heroStage.style.display = 'flex';
+        heroStage.classList.toggle('is-faded', !isHeroMode);
+      }
+    }
     if (heroImg && hasHero && heroImg.getAttribute('src') !== item.hero_url) {
       heroImg.src = item.hero_url;
       heroImg.alt = (item.name || 'Kit') + ' assembled in use';
@@ -1873,10 +1895,48 @@
       btn3d.setAttribute('aria-selected', !isHeroMode ? 'true' : 'false');
     }
   }
+
+  function scheduleHeroFadeToBuildPlate(item) {
+    cancelHeroAutoFade();
+    if (!item || !item.hero_url) return;
+    var key = itemKey(item);
+    heroAutoFadeKey = key;
+    // Hold build plate still while in-use hero is shown, then cross-fade into 3D plate and start rotating
+    if (viewer && typeof viewer.setSpinning === 'function') {
+      viewer.setSpinning(false);
+    }
+    var spinBtn = document.getElementById('btnSpin');
+    if (spinBtn) spinBtn.classList.remove('active');
+
+    heroAutoFadeTimer = setTimeout(function () {
+      heroAutoFadeTimer = null;
+      if (state.activeTab !== 'studio') return;
+      var cur = currentItem();
+      if (!cur || itemKey(cur) !== heroAutoFadeKey || state.stageViewMode !== 'hero') return;
+      state.stageViewMode = '3d';
+      applyPdpStageViewMode(cur);
+      // Sync active tile highlight in kit parts strip
+      var stripTiles = document.querySelectorAll('#kitPartsRow .kit-thumb-tile');
+      if (stripTiles.length >= 2) {
+        stripTiles[0].classList.remove('active');
+        if (state.activePartIndex === -1) stripTiles[1].classList.add('active');
+      }
+      // Begin smooth turntable rotation as the build plate fades in
+      setTimeout(function () {
+        if (state.activeTab === 'studio' && state.stageViewMode === '3d') {
+          if (viewer && typeof viewer.setSpinning === 'function') viewer.setSpinning(true);
+          var sb = document.getElementById('btnSpin');
+          if (sb) sb.classList.add('active');
+        }
+      }, 320);
+    }, 2200);
+  }
+
   var btnStageModeHeroEl = document.getElementById('btnStageModeHero');
   var btnStageMode3dEl = document.getElementById('btnStageMode3d');
   if (btnStageModeHeroEl) {
     btnStageModeHeroEl.addEventListener('click', function () {
+      cancelHeroAutoFade();
       state.activePartIndex = -1;
       state.stageViewMode = 'hero';
       var item = currentItem();
@@ -1885,7 +1945,11 @@
   }
   if (btnStageMode3dEl) {
     btnStageMode3dEl.addEventListener('click', function () {
+      cancelHeroAutoFade();
       state.stageViewMode = '3d';
+      if (viewer && typeof viewer.setSpinning === 'function') viewer.setSpinning(true);
+      var sb = document.getElementById('btnSpin');
+      if (sb) sb.classList.add('active');
       var item = currentItem();
       if (item) renderSelectedItem(true);
     });
@@ -2145,13 +2209,20 @@
     document.getElementById('hudGrams').textContent = q.filament_grams;
     document.getElementById('hudHours').textContent = q.print_hours;
 
-    // Assembled In-Use Preview <-> Interactive 3D Build Plate switcher
+    // Assembled In-Use Preview -> smooth cross-fade into rotating 3D Build Plate on load
     var curKeyForHero = itemKey(item);
-    if (window._lastHeroStageKey !== curKeyForHero) {
+    var isFreshHeroOpen = window._lastHeroStageKey !== curKeyForHero;
+    if (isFreshHeroOpen) {
       window._lastHeroStageKey = curKeyForHero;
       state.stageViewMode = item.hero_url ? 'hero' : '3d';
+      if (item.hero_url && state.activePartIndex === -1) {
+        scheduleHeroFadeToBuildPlate(item);
+      } else {
+        cancelHeroAutoFade();
+      }
     }
     if (!item.hero_url || state.activePartIndex >= 0) {
+      cancelHeroAutoFade();
       state.stageViewMode = '3d';
     }
     applyPdpStageViewMode(item);
@@ -2170,6 +2241,7 @@
           '<div class="kit-thumb-media"><img loading="lazy" alt="In-use preview" src="' + escapeHtml(item.hero_url) + '" style="object-fit:cover;width:100%;height:100%" /></div>' +
           '<div class="kit-thumb-name">In-Use Preview</div>';
         heroTile.addEventListener('click', function () {
+          cancelHeroAutoFade();
           state.activePartIndex = -1;
           state.stageViewMode = 'hero';
           renderSelectedItem(false);
@@ -2184,8 +2256,12 @@
         '<div class="kit-thumb-media is-all">ALL ' + item.total_pieces + '<br/>PIECES</div>' +
         '<div class="kit-thumb-name">Full Build Plate</div>';
       allTile.addEventListener('click', function () {
+        cancelHeroAutoFade();
         state.activePartIndex = -1;
         state.stageViewMode = '3d';
+        if (viewer && typeof viewer.setSpinning === 'function') viewer.setSpinning(true);
+        var sb = document.getElementById('btnSpin');
+        if (sb) sb.classList.add('active');
         renderSelectedItem(true);
       });
       row.appendChild(allTile);
@@ -2201,6 +2277,7 @@
           '<div class="kit-thumb-media">' + mediaInner + '<span class="kit-thumb-qty num">' + p.quantity + 'x</span></div>' +
           '<div class="kit-thumb-name" title="' + escapeHtml(p.name) + '">' + escapeHtml(p.name) + '</div>';
         tile.addEventListener('click', function () {
+          cancelHeroAutoFade();
           state.activePartIndex = idx;
           state.stageViewMode = '3d';
           renderSelectedItem(true);
