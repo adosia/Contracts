@@ -781,11 +781,16 @@
       var matSpec = '<span class="spec-pill">' + escapeHtml(item.recommended_material || state.material) + '</span>';
       var isQuarantined = item.verification && item.verification.quarantined;
       var partThumbs = (isKit && Array.isArray(item.part_thumbs)) ? item.part_thumbs : [];
-      var hasCollage = isKit && partThumbs.length >= 2;
-      var isPngThumb = hasCollage || Boolean(preThumb && preThumb.indexOf('/api/thumbs/') === 0);
+      var hasHero = Boolean(item.hero_url);
+      var hasCollage = !hasHero && isKit && partThumbs.length >= 2;
+      var isPngThumb = hasCollage || Boolean(!hasHero && preThumb && preThumb.indexOf('/api/thumbs/') === 0);
 
       var mediaHtml = '';
-      if (hasCollage) {
+      if (hasHero) {
+        mediaHtml =
+          '<img class="kit-hero-img" loading="lazy" alt="' + escapeHtml(item.name) + ' assembled in use" src="' + escapeHtml(item.hero_url) + '" />' +
+          '<span class="kit-hero-tag">In-Use Preview</span>';
+      } else if (hasCollage) {
         var shown = partThumbs.slice(0, 4);
         var layoutCls = shown.length === 2 ? 'kit-collage-2' : (shown.length === 3 ? 'kit-collage-3' : 'kit-collage-4');
         var extraCount = Math.max(0, (item.part_count || shown.length) - shown.length);
@@ -824,7 +829,7 @@
         : '';
 
       card.innerHTML =
-        '<div class="thumb-stage' + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
+        '<div class="thumb-stage' + (hasHero ? ' has-hero' : '') + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
           mediaHtml +
           (topLeftBadge ? '<div class="thumb-badges">' + topLeftBadge + '</div>' : '') +
           '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>' +
@@ -1836,6 +1841,56 @@
   }
 
   var lastRendered3DKey = null;
+  function applyPdpStageViewMode(item) {
+    var hasHero = Boolean(item && item.hero_url);
+    var isHeroMode = hasHero && state.stageViewMode === 'hero';
+    var swWrap = document.getElementById('pdpStageViewSwitch');
+    var heroStage = document.getElementById('pdpHeroStage');
+    var heroImg = document.getElementById('pdpHeroImg');
+    var inspectPill = document.getElementById('stageInspectPill');
+    var tools = document.getElementById('pdpStageTools');
+    var hud = document.getElementById('pdpHudOverlay');
+    var orbitHint = document.getElementById('pdpOrbitHint');
+    var btnHero = document.getElementById('btnStageModeHero');
+    var btn3d = document.getElementById('btnStageMode3d');
+
+    if (swWrap) swWrap.style.display = hasHero ? 'inline-flex' : 'none';
+    if (heroStage) heroStage.style.display = isHeroMode ? 'flex' : 'none';
+    if (heroImg && hasHero && heroImg.getAttribute('src') !== item.hero_url) {
+      heroImg.src = item.hero_url;
+      heroImg.alt = (item.name || 'Kit') + ' assembled in use';
+    }
+    if (inspectPill) inspectPill.style.display = hasHero ? 'none' : '';
+    if (tools) tools.style.display = isHeroMode ? 'none' : '';
+    if (hud) hud.style.display = isHeroMode ? 'none' : '';
+    if (orbitHint) orbitHint.style.display = isHeroMode ? 'none' : '';
+    if (btnHero) {
+      btnHero.classList.toggle('active', isHeroMode);
+      btnHero.setAttribute('aria-selected', isHeroMode ? 'true' : 'false');
+    }
+    if (btn3d) {
+      btn3d.classList.toggle('active', !isHeroMode);
+      btn3d.setAttribute('aria-selected', !isHeroMode ? 'true' : 'false');
+    }
+  }
+  var btnStageModeHeroEl = document.getElementById('btnStageModeHero');
+  var btnStageMode3dEl = document.getElementById('btnStageMode3d');
+  if (btnStageModeHeroEl) {
+    btnStageModeHeroEl.addEventListener('click', function () {
+      state.activePartIndex = -1;
+      state.stageViewMode = 'hero';
+      var item = currentItem();
+      if (item) renderSelectedItem(false);
+    });
+  }
+  if (btnStageMode3dEl) {
+    btnStageMode3dEl.addEventListener('click', function () {
+      state.stageViewMode = '3d';
+      var item = currentItem();
+      if (item) renderSelectedItem(true);
+    });
+  }
+
   async function loadItem3D(item, partIndex) {
     var renderKey = itemKey(item) + '#' + partIndex;
     lastRendered3DKey = renderKey;
@@ -1885,7 +1940,9 @@
 
       var pThumbs = (isKit && Array.isArray(item.part_thumbs)) ? item.part_thumbs : [];
       var mediaHtml = '';
-      if (isKit && pThumbs.length >= 2) {
+      if (item.hero_url) {
+        mediaHtml = '<div class="rel-media"><img class="rel-hero-img" loading="lazy" alt="' + escapeHtml(item.name) + '" src="' + escapeHtml(item.hero_url) + '" />' + badgeHtml + '</div>';
+      } else if (isKit && pThumbs.length >= 2) {
         mediaHtml = '<div class="rel-media is-duo">' +
           pThumbs.slice(0, 2).map(function (pt) {
             return '<div class="rel-duo-cell"><img loading="lazy" alt="' + escapeHtml(pt.name) + '" src="' + escapeHtml(pt.thumb_url) + '" /></div>';
@@ -2088,20 +2145,47 @@
     document.getElementById('hudGrams').textContent = q.filament_grams;
     document.getElementById('hudHours').textContent = q.print_hours;
 
+    // Assembled In-Use Preview <-> Interactive 3D Build Plate switcher
+    var curKeyForHero = itemKey(item);
+    if (window._lastHeroStageKey !== curKeyForHero) {
+      window._lastHeroStageKey = curKeyForHero;
+      state.stageViewMode = item.hero_url ? 'hero' : '3d';
+    }
+    if (!item.hero_url || state.activePartIndex >= 0) {
+      state.stageViewMode = '3d';
+    }
+    applyPdpStageViewMode(item);
+
     // Visual Kit Component Gallery Strip directly beneath 3D canvas
     if (isKit) {
       insp.classList.add('show');
       var row = document.getElementById('kitPartsRow');
       row.innerHTML = '';
 
+      if (item.hero_url) {
+        var heroTile = document.createElement('button');
+        heroTile.type = 'button';
+        heroTile.className = 'kit-thumb-tile' + (state.stageViewMode === 'hero' ? ' active' : '');
+        heroTile.innerHTML =
+          '<div class="kit-thumb-media"><img loading="lazy" alt="In-use preview" src="' + escapeHtml(item.hero_url) + '" style="object-fit:cover;width:100%;height:100%" /></div>' +
+          '<div class="kit-thumb-name">In-Use Preview</div>';
+        heroTile.addEventListener('click', function () {
+          state.activePartIndex = -1;
+          state.stageViewMode = 'hero';
+          renderSelectedItem(false);
+        });
+        row.appendChild(heroTile);
+      }
+
       var allTile = document.createElement('button');
       allTile.type = 'button';
-      allTile.className = 'kit-thumb-tile' + (state.activePartIndex === -1 ? ' active' : '');
+      allTile.className = 'kit-thumb-tile' + (state.activePartIndex === -1 && state.stageViewMode !== 'hero' ? ' active' : '');
       allTile.innerHTML =
         '<div class="kit-thumb-media is-all">ALL ' + item.total_pieces + '<br/>PIECES</div>' +
         '<div class="kit-thumb-name">Full Build Plate</div>';
       allTile.addEventListener('click', function () {
         state.activePartIndex = -1;
+        state.stageViewMode = '3d';
         renderSelectedItem(true);
       });
       row.appendChild(allTile);
@@ -2118,6 +2202,7 @@
           '<div class="kit-thumb-name" title="' + escapeHtml(p.name) + '">' + escapeHtml(p.name) + '</div>';
         tile.addEventListener('click', function () {
           state.activePartIndex = idx;
+          state.stageViewMode = '3d';
           renderSelectedItem(true);
         });
         row.appendChild(tile);
@@ -6561,12 +6646,21 @@
         var sbBtn = document.getElementById('btnLicConfirmSandbox');
         if (sbBtn) sbBtn.style.display = pay.sandbox ? 'block' : 'none';
         var cardNote = document.getElementById('licCardNote');
-        if (cardNote) {
-          cardNote.textContent = 'Card / Apple Pay total: $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' ' + (lic.currency || 'USD') +
-            ' (settles directly to creator via Stripe Connect).';
-        }
         var cardBtn = document.getElementById('btnLicPayCard');
-        if (cardBtn) cardBtn.textContent = 'Pay $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' with Card / Apple Pay';
+        var underCardMin = payTotalUsd < 2.0;
+        if (cardNote) {
+          cardNote.textContent = underCardMin
+            ? 'Orders under $2.00 settle instantly with riverArk or ADO Token (zero card minimums), or add more .STLs to your Shopping Cart to pay with Card / Apple Pay.'
+            : ('Card / Apple Pay total: $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' ' + (lic.currency || 'USD') +
+              ' (settles directly to creator via Stripe Connect).');
+        }
+        if (cardBtn) {
+          cardBtn.disabled = underCardMin;
+          cardBtn.style.opacity = underCardMin ? '0.45' : '1';
+          cardBtn.textContent = underCardMin
+            ? 'Card / Apple Pay Requires $2.00 Minimum'
+            : ('Pay $' + Number(dr.card_total_usd || payTotalUsd).toFixed(2) + ' with Card / Apple Pay');
+        }
 
         // Populate ADO (Adosia Token) payment tab
         var ado = pay.ado || {};

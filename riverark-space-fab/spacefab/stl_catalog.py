@@ -485,7 +485,15 @@ class ModelCatalog:
                 if f:
                     kf_map[f] = kf
             thumbs_dir = cat_dir / "thumbs"
-            thumb_set = {p.name for p in thumbs_dir.glob("*.png")} if thumbs_dir.is_dir() else set()
+            thumb_set = (
+                {
+                    p.name
+                    for p in thumbs_dir.iterdir()
+                    if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                }
+                if thumbs_dir.is_dir()
+                else set()
+            )
             self._indexed_models = by_file
             self._indexed_kit_files = kf_map
             self._thumb_files = thumb_set
@@ -728,6 +736,25 @@ class ModelCatalog:
         if part_thumbs:
             thumb_url = part_thumbs[0]["thumb_url"]
 
+        hero_url = str(meta.get("hero_url") or "").strip()
+        if not hero_url:
+            for ext in ("webp", "jpg", "jpeg", "png"):
+                hero_cand = f"kit-hero--{kit_id}.{ext}"
+                if hero_cand in self._thumb_files:
+                    hero_url = f"/api/thumbs/{hero_cand}"
+                    break
+        if hero_url:
+            thumb_url = hero_url
+
+        # Option A: Auto-scaled lifetime .STL licensing by unique STL part count
+        uniq_parts = len(parts_out)
+        if uniq_parts <= 5:
+            def_pers_usd, def_comm_usd = 4.95, 29.95
+        elif uniq_parts <= 10:
+            def_pers_usd, def_comm_usd = 7.95, 49.95
+        else:
+            def_pers_usd, def_comm_usd = 12.95, 89.95
+
         designer_addr = str(meta.get("designer_address") or DEFAULT_RA_DESIGNER_ADDR)
         kit_name = str(meta.get("name") or _pretty_name(kit_id))
         kit_desc = str(meta.get("description") or "")
@@ -754,7 +781,7 @@ class ModelCatalog:
             "hardware_needed": list(meta.get("hardware_needed") or []),
             "print_notes": kit_notes,
             "tags": [str(t).lower() for t in (meta.get("tags") or [])],
-            "part_count": len(parts_out),
+            "part_count": uniq_parts,
             "total_pieces": total_pieces,
             "parts": parts_out,
             "triangles": total_tris,
@@ -763,6 +790,7 @@ class ModelCatalog:
             "size_z_mm": round(max_z, 1),
             "volume_cm3": round(total_vol_cm3, 2),
             "thumb_url": thumb_url,
+            "hero_url": hero_url,
             "part_thumbs": part_thumbs,
             "designer_handle": str(meta.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE),
             "designer_address": designer_addr,
@@ -775,13 +803,12 @@ class ModelCatalog:
             ),
             "license": str(meta.get("license") or "MIT Open Hardware"),
             "designer_user_id": str(meta.get("designer_user_id") or ""),
-            # Default lifetime .STL download pricing for kits: $9.95 personal / $99.95 commercial
             "personal_download_usd": round(
-                max(0.0, float(9.95 if meta.get("personal_download_usd") is None else meta.get("personal_download_usd"))),
+                max(0.0, float(def_pers_usd if meta.get("personal_download_usd") is None else meta.get("personal_download_usd"))),
                 2,
             ),
             "commercial_license_usd": round(
-                max(0.0, float(99.95 if meta.get("commercial_license_usd") is None else meta.get("commercial_license_usd"))),
+                max(0.0, float(def_comm_usd if meta.get("commercial_license_usd") is None else meta.get("commercial_license_usd"))),
                 2,
             ),
         }

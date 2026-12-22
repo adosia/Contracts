@@ -6570,6 +6570,101 @@ details.co-adv-drawer {
   color: #94a3b8;
 }
 
+/* Assembled In-Use Kit Hero Thumbnails & PDP Preview Toggle */
+.thumb-stage.has-hero {
+  background: #0b1120;
+}
+.thumb-stage .kit-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.product-card:hover .thumb-stage .kit-hero-img {
+  transform: scale(1.03);
+}
+.kit-hero-tag {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(11, 15, 24, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  backdrop-filter: blur(8px);
+}
+.pdp-hero-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #0b1120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pdp-hero-stage img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pdp-hero-caption {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(11, 15, 24, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  text-align: center;
+  backdrop-filter: blur(10px);
+}
+.pdp-hero-caption strong {
+  color: #7dd3fc;
+}
+.pdp-stage-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(11, 15, 24, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  backdrop-filter: blur(10px);
+  z-index: 5;
+}
+.stage-sw-btn {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 720;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.stage-sw-btn.active {
+  background: linear-gradient(135deg, #0284c7, #0ea5e9);
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(14, 165, 233, 0.35);
+}
+.rel-media .rel-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .des-stl-pricing-box {
   margin-top: 12px;
   padding: 12px 13px;

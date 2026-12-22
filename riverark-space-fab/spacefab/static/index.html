@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card or save with Bitcoin / riverArk." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221n" />
+  <link rel="stylesheet" href="/styles.css?v=20261221o" />
 </head>
 <body>
   <header class="topbar">
@@ -364,21 +364,30 @@
             <div class="canvas-frame pdp-canvas-frame" id="stageDropzone">
               <canvas id="stlCanvas"></canvas>
 
+              <div id="pdpHeroStage" class="pdp-hero-stage" style="display:none">
+                <img id="pdpHeroImg" alt="Assembled kit in-use preview" />
+                <div class="pdp-hero-caption">Illustrative assembled preview &middot; Switch to <strong>3D Build Plate</strong> for exact printable STLs</div>
+              </div>
+
               <div class="stage-float-top">
+                <div id="pdpStageViewSwitch" class="pdp-stage-switch" style="display:none" role="tablist" aria-label="Preview mode">
+                  <button id="btnStageModeHero" class="stage-sw-btn active" type="button" role="tab" aria-selected="true">In-Use Preview</button>
+                  <button id="btnStageMode3d" class="stage-sw-btn" type="button" role="tab" aria-selected="false">3D Build Plate</button>
+                </div>
                 <div id="stageInspectPill" class="stage-float-pill">Full 3D Build Plate</div>
-                <div class="stage-tools">
+                <div id="pdpStageTools" class="stage-tools">
                   <button id="btnSpin" class="tool-chip active" type="button">Turntable</button>
                   <button id="btnWire" class="tool-chip" type="button">Wireframe</button>
                   <button id="btnResetCam" class="tool-chip" type="button">Reset</button>
                 </div>
               </div>
 
-              <div class="hud-overlay">
+              <div id="pdpHudOverlay" class="hud-overlay">
                 <div class="hud-pill"><strong id="hudDims" class="num">-</strong> mm</div>
                 <div class="hud-pill"><strong id="hudVol" class="num">-</strong> cm&sup3;</div>
                 <div class="hud-pill"><strong id="hudGrams" class="num">-</strong> g &middot; <strong id="hudHours" class="num">-</strong> h</div>
               </div>
-              <div class="stage-orbit-hint">Drag to orbit &middot; Scroll to zoom</div>
+              <div id="pdpOrbitHint" class="stage-orbit-hint">Drag to orbit &middot; Scroll to zoom</div>
             </div>
 
             <!-- Visual Kit Component Gallery Strip (for Multi-Part Kits) -->
@@ -2048,7 +2057,7 @@
 
   <script src="/riverark-qr.js"></script>
   <script src="/stl-viewer.js"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221n"></script>
-  <script src="/app.js?v=20261221n"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221o"></script>
+  <script src="/app.js?v=20261221o"></script>
 </body>
 </html>

@@ -2360,6 +2360,8 @@ class SpaceFabApp:
             return self._format_license_checkout_payload(rec)
         batch_rows = self._license_batch_rows(rec)
         total_usd = round(sum(float(r.get("price_usd") or 0.0) for r in batch_rows), 2)
+        if total_usd < 2.0:
+            raise ValueError("Card / Apple Pay requires a $2.00 minimum. Pay instantly with riverArk or ADO Token, or add more .STLs to your cart.")
         payouts = self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
         dual = compute_dual_rail_pricing(total_usd)
         card_total = float(dual["card_total_usd"])
