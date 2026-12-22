@@ -2469,6 +2469,7 @@ class SpaceFabApp:
 
 _SITEMAP_CACHE: Dict[str, Tuple[Tuple[str, int, int], bytes]] = {}
 _SITEMAP_LOCK = threading.Lock()
+_WALLET_B_CACHE: Dict[Tuple[str, str], Tuple[float, float]] = {}
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -3986,6 +3987,35 @@ def make_handler(app: SpaceFabApp):
                         self._send_json(401, {"error": "Sign in to view your operator account."})
                         return
                     acct = app.db.get_operator_account(user["user_id"])
+                    # Keep Wallet B live-synced from Cardano (30s TTL cache) so makers never see stale ADA balances
+                    wb_addr = str(acct.get("royalty_wallet_address") or acct.get("cardano_address") or "").strip()
+                    if wb_addr.startswith("addr1") or wb_addr.startswith("addr_test1"):
+                        net = (os.environ.get("CARDANO_NETWORK") or "preprod").strip().lower()
+                        if net not in ("preprod", "mainnet"):
+                            net = "preprod"
+                        cache_key = (net, wb_addr)
+                        now_ts = time.time()
+                        cached = _WALLET_B_CACHE.get(cache_key)
+                        live_ada: Optional[float] = None
+                        if cached and (now_ts - cached[0]) < 30.0:
+                            live_ada = cached[1]
+                        else:
+                            try:
+                                live_ada = fetch_address_ada_balance(wb_addr, network=net)
+                                _WALLET_B_CACHE[cache_key] = (now_ts, live_ada)
+                            except Exception:
+                                live_ada = None
+                        if live_ada is not None and (
+                            abs(float(acct.get("royalty_wallet_ada") or 0.0) - live_ada) >= 0.01
+                            or not str(acct.get("royalty_wallet_address") or "").strip()
+                        ):
+                            acct = app.db.upsert_operator_bond(
+                                user["user_id"],
+                                {
+                                    "royalty_wallet_address": wb_addr,
+                                    "royalty_wallet_ada": live_ada,
+                                },
+                            )
                     self._send_json(
                         200,
                         {
@@ -4950,6 +4980,26 @@ def make_handler(app: SpaceFabApp):
                         connected_pkh=conn_pkh,
                         connected_address=conn_addr,
                     )
+                    try:
+                        acct_after = sync_res.get("account") or app.db.get_operator_account(user["user_id"])
+                        wb_addr = str(
+                            acct_after.get("royalty_wallet_address")
+                            or conn_addr
+                            or acct_after.get("cardano_address")
+                            or ""
+                        ).strip()
+                        if wb_addr.startswith("addr1") or wb_addr.startswith("addr_test1"):
+                            wb_ada = fetch_address_ada_balance(wb_addr, network=net)
+                            _WALLET_B_CACHE[(net, wb_addr)] = (time.time(), wb_ada)
+                            sync_res["account"] = app.db.upsert_operator_bond(
+                                user["user_id"],
+                                {
+                                    "royalty_wallet_address": wb_addr,
+                                    "royalty_wallet_ada": wb_ada,
+                                },
+                            )
+                    except Exception:
+                        pass
                     self._send_json(200, {"ok": True, "onchain_utxos_found": len(decoded), **sync_res})
                     return
 
@@ -4978,6 +5028,7 @@ def make_handler(app: SpaceFabApp):
                     if net not in ("preprod", "mainnet"):
                         net = "preprod"
                     live_ada = fetch_address_ada_balance(target_addr, network=net)
+                    _WALLET_B_CACHE[(net, target_addr)] = (time.time(), live_ada)
                     updated_acct = app.db.upsert_operator_bond(
                         user["user_id"],
                         {

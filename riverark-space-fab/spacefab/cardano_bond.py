@@ -660,7 +660,50 @@ def fetch_address_ada_balance(
         rows = json.loads(resp.read().decode("utf-8"))
     if not isinstance(rows, list) or not rows:
         return 0.0
-    lovelace = int(rows[0].get("balance") or 0)
+    first = rows[0] if isinstance(rows[0], dict) else {}
+    lovelace = int(first.get("balance") or 0)
+    stake_addr = str(first.get("stake_address") or "").strip()
+
+    # For HD wallets (Eternl, Lace, Nami, etc.), ADA is often split across multiple
+    # derived receive/change addresses sharing the same stake key. Sum all non-script
+    # payment addresses under that stake key so we report the true liquid wallet balance
+    # without ever counting ADA locked inside smart contract script addresses.
+    if stake_addr:
+        try:
+            acct_body = json.dumps(
+                {"_stake_addresses": [stake_addr], "_first_only": False, "_empty": False}
+            ).encode("utf-8")
+            acct_req = urlrequest.Request(
+                f"{base}/account_addresses", data=acct_body, headers=headers, method="POST"
+            )
+            with urlrequest.urlopen(acct_req, timeout=12) as acct_resp:
+                acct_rows = json.loads(acct_resp.read().decode("utf-8"))
+            wallet_addrs: List[str] = []
+            if isinstance(acct_rows, list) and acct_rows and isinstance(acct_rows[0], dict):
+                wallet_addrs = [
+                    str(a).strip()
+                    for a in (acct_rows[0].get("addresses") or [])
+                    if str(a).strip()
+                ]
+            if wallet_addrs:
+                total_liquid = 0
+                for i in range(0, len(wallet_addrs), 50):
+                    chunk = wallet_addrs[i : i + 50]
+                    c_body = json.dumps({"_addresses": chunk}).encode("utf-8")
+                    c_req = urlrequest.Request(
+                        f"{base}/address_info", data=c_body, headers=headers, method="POST"
+                    )
+                    with urlrequest.urlopen(c_req, timeout=12) as c_resp:
+                        c_rows = json.loads(c_resp.read().decode("utf-8"))
+                    if isinstance(c_rows, list):
+                        for info in c_rows:
+                            if isinstance(info, dict) and not bool(info.get("script_address")):
+                                total_liquid += int(info.get("balance") or 0)
+                if total_liquid >= lovelace:
+                    lovelace = total_liquid
+        except Exception:
+            pass
+
     return round(lovelace / LOVELACE_PER_ADA, 2)
 
 
