@@ -1169,6 +1169,85 @@ class ModelCatalog:
         self._quoted_snapshot_cache[qkey] = snap
         return snap
 
+    def search_index(
+        self,
+        q: str = "",
+        category: str = "",
+        item_type: str = "all",
+        limit: int = 40,
+    ) -> Dict[str, Any]:
+        """Lightweight search across the entire catalog for searchable pickers (Design Packs, Test-Print Bed)."""
+        base_kits, base_models, hay_map = self._get_quoted_snapshot(
+            material="PLA",
+            layer_height="0.20",
+            infill_pct=20,
+            supports=False,
+            quantity=1,
+            shipping_method="usps_ground",
+        )
+        all_items_full = base_kits + base_models
+        type_filter = (item_type or "all").strip().lower()
+        cat_filter = (category or "").strip().lower()
+        query = (q or "").strip().lower()
+        q_tokens = query.split() if query else []
+        lim = max(1, min(100, int(limit or 40)))
+
+        cat_counter = Counter(str(x["category"]) for x in all_items_full)
+        all_cats = [c for c, _ in cat_counter.most_common()]
+
+        if type_filter in ("kit", "kits"):
+            pool = base_kits
+        elif type_filter in ("single", "singles", "model"):
+            pool = base_models
+        else:
+            pool = all_items_full
+
+        matched: List[Dict[str, Any]] = []
+        for item in pool:
+            if cat_filter and cat_filter != "all" and str(item["category"]).lower() != cat_filter:
+                continue
+            if q_tokens:
+                dkey = f"{item['item_type']}:{item['model_id']}"
+                hay = hay_map.get(dkey, "")
+                if not all(tok in hay for tok in q_tokens):
+                    continue
+            matched.append(item)
+
+        if query:
+            # Rank exact/prefix name matches ahead of body-only matches
+            def _rank(it: Dict[str, Any]) -> Tuple[int, int, str]:
+                nm = str(it.get("name") or "").lower()
+                if nm == query:
+                    score = 0
+                elif nm.startswith(query):
+                    score = 1
+                elif query in nm:
+                    score = 2
+                else:
+                    score = 3
+                return (score, 0 if it.get("item_type") == "kit" else 1, nm)
+            matched.sort(key=_rank)
+
+        out_items = [
+            {
+                "design_key": f"{it['item_type']}:{it['model_id']}",
+                "model_id": it["model_id"],
+                "name": it["name"],
+                "item_type": it["item_type"],
+                "category": it["category"],
+                "part_count": int(it.get("part_count") or 1),
+                "thumb_url": it.get("hero_url") or it.get("thumb_url") or "",
+                "recommended_material": it.get("recommended_material") or "PETG",
+            }
+            for it in matched[:lim]
+        ]
+        return {
+            "total_catalog": len(all_items_full),
+            "total_matching": len(matched),
+            "categories": all_cats,
+            "items": out_items,
+        }
+
     def search_catalog(
         self,
         q: str = "",

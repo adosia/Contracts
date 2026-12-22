@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card, Bitcoin, or Cash App." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221t" />
+  <link rel="stylesheet" href="/styles.css?v=20261221u" />
 </head>
 <body>
   <header class="topbar">
@@ -856,12 +856,30 @@
               <input id="desPackDesc" type="text" placeholder="What shoppers &amp; print shops get in this bundle..." />
             </div>
             <div class="field-full">
-              <label class="f-lbl">Included Designs (min 2)</label>
-              <div style="display:flex;gap:8px;align-items:center">
-                <select id="desPackDesignSelect" style="flex:1"></select>
-                <button id="btnAddPackDesign" class="btn btn-secondary btn-sm" type="button" style="white-space:nowrap">+ Add</button>
+              <label class="f-lbl">Included Designs (min 2 - search all catalog kits &amp; parts)</label>
+              <div class="catalog-picker" id="desPackPicker">
+                <div class="catalog-picker-bar">
+                  <input id="desPackSearchInput" type="search" placeholder="Search all 4,275+ kits &amp; parts by name, category, or tag..." autocomplete="off" />
+                  <select id="desPackCatFilter" aria-label="Filter category">
+                    <option value="all">All Categories</option>
+                  </select>
+                  <select id="desPackTypeFilter" aria-label="Filter type">
+                    <option value="all">All Types</option>
+                    <option value="kit">Kits Only</option>
+                    <option value="single">Singles Only</option>
+                  </select>
+                </div>
+                <div class="catalog-picker-meta">
+                  <span id="desPackMatchMeta">Loading full catalog...</span>
+                  <button id="btnAddVisiblePackDesigns" class="btn btn-secondary btn-xs" type="button">+ Add Matching</button>
+                </div>
+                <div id="desPackSearchResults" class="catalog-picker-list"></div>
               </div>
-              <div id="desPackChips" class="test-bed-chips" style="margin-top:8px"></div>
+              <div class="catalog-picker-selected-head">
+                <span id="desPackSelectedCount">0 selected (min 2)</span>
+                <button id="btnClearPackDesigns" class="btn-link-subtle" type="button" style="display:none">Clear all</button>
+              </div>
+              <div id="desPackChips" class="test-bed-chips" style="margin-top:6px"></div>
             </div>
             <div>
               <label class="f-lbl" for="desPackPersUsd">Personal Lifetime ($)</label>
@@ -908,19 +926,40 @@
         <div class="panel-head" style="margin-bottom:14px">
           <div>
             <h2>Creator Payout Accounts</h2>
-            <p>Direct USD &amp; Bitcoin settlement when shoppers or makers buy your .STL licenses.</p>
+            <p>Receive automatic ADA print royalties on Cardano plus direct Bitcoin, Cash App &amp; Card payouts for .STL licenses.</p>
           </div>
           <div id="desPayoutStatusBadges" style="display:flex;gap:6px;flex-wrap:wrap"></div>
         </div>
+
+        <div class="payout-explainer-grid">
+          <div class="payout-explainer-card">
+            <span class="payout-exp-tag ada">PHYSICAL 3D PRINTS</span>
+            <strong>Automatic Cardano ADA Royalties</strong>
+            <p>Shoppers pay the Maker for printing &amp; shipping. When the Maker ships the order, their Royalty Wallet sends your ADA royalty straight to your Cardano address on-chain.</p>
+          </div>
+          <div class="payout-explainer-card">
+            <span class="payout-exp-tag stl">LIFETIME .STL DOWNLOADS</span>
+            <strong>Direct P2P Settlement</strong>
+            <p>Paid directly to your riverArk (Bitcoin / Cash App), Stripe Connect (Card / Apple Pay), or ADO Token wallet. Mixed Print + .STL carts split cleanly so you get both.</p>
+          </div>
+        </div>
+
         <form id="desPayoutForm">
           <div class="field-grid">
             <div class="field-full">
-              <label class="f-lbl" for="desRiverArkKey">riverArk Merchant API Key (Verified Cash App &amp; Bitcoin)</label>
-              <input id="desRiverArkKey" type="password" placeholder="16-char key from ark.riverark.io (optional)" />
+              <label class="f-lbl" for="desPayoutCardanoAddr">Cardano Royalty Address (for Physical 3D Print Royalties in ADA)</label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <input id="desPayoutCardanoAddr" type="text" placeholder="addr1... or addr_test1... (auto-fills your published designs)" style="flex:1" />
+                <button id="btnDesPayoutConnectWallet" class="btn btn-secondary btn-sm" type="button" style="white-space:nowrap">Connect Wallet</button>
+              </div>
+            </div>
+            <div class="field-full">
+              <label class="f-lbl" for="desRiverArkKey">riverArk Merchant API Key (Bitcoin &amp; Cash App .STL Sales)</label>
+              <input id="desRiverArkKey" type="password" placeholder="16-char key from ark.riverark.io (leave blank to keep saved key)" />
             </div>
             <div>
-              <label class="f-lbl" for="desStripeId">Stripe Connect Account ID</label>
-              <input id="desStripeId" type="text" placeholder="acct_1... (Card / Apple Pay)" />
+              <label class="f-lbl" for="desStripeId">Stripe Connect Account ID (Card / Apple Pay .STL Sales)</label>
+              <input id="desStripeId" type="text" placeholder="acct_1... (optional)" />
             </div>
             <div>
               <label class="f-lbl" for="desCurrency">Currency</label>
@@ -1042,15 +1081,29 @@
             <form id="evidenceSubmitForm">
               <div class="field-grid" style="margin-bottom:12px">
                 <div class="field-full">
-                  <label class="f-lbl">Catalog Design / Kit (add 1 or multiple parts for the same bed)</label>
-                  <div style="display:flex;gap:8px;align-items:center">
-                    <select id="opQcDesignSelect" style="flex:1"></select>
-                    <button id="btnAddTestBedItem" class="btn btn-secondary btn-sm" style="white-space:nowrap" type="button">+ Add to Bed</button>
+                  <label class="f-lbl">Catalog Design / Kit (search all 4,275+ designs &amp; add 1 or more to the same bed)</label>
+                  <input id="opQcDesignSelect" type="hidden" value="" />
+                  <div class="catalog-picker" id="opQcPicker">
+                    <div class="catalog-picker-bar">
+                      <input id="opQcSearchInput" type="search" placeholder="Search all kits &amp; parts to test-print..." autocomplete="off" />
+                      <select id="opQcCatFilter" aria-label="Filter category">
+                        <option value="all">All Categories</option>
+                      </select>
+                      <select id="opQcTypeFilter" aria-label="Filter type">
+                        <option value="all">All Types</option>
+                        <option value="kit">Kits Only</option>
+                        <option value="single">Singles Only</option>
+                      </select>
+                    </div>
+                    <div class="catalog-picker-meta">
+                      <span id="opQcMatchMeta">Loading full catalog...</span>
+                    </div>
+                    <div id="opQcSearchResults" class="catalog-picker-list compact"></div>
                   </div>
                   <div id="testBedChips" class="test-bed-chips" style="margin-top:8px"></div>
                   <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
                     <button id="btnDownloadTestPlateZip" class="btn btn-secondary btn-sm" type="button">Download Test Plate (.ZIP)</button>
-                    <span id="testBedHint" style="font-size:0.74rem;color:var(--text-3)">Add multiple parts to print on one bed, then upload 1 photo of the finished bed.</span>
+                    <span id="testBedHint" style="font-size:0.74rem;color:var(--text-3)">Add 1 or more designs above to print on one bed, then upload 1 photo of the finished bed.</span>
                   </div>
                 </div>
               </div>
@@ -2073,8 +2126,8 @@
   </div>
 
   <script src="/riverark-qr.js"></script>
-  <script src="/stl-viewer.js?v=20261221t"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221t"></script>
-  <script src="/app.js?v=20261221t"></script>
+  <script src="/stl-viewer.js?v=20261221u"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221u"></script>
+  <script src="/app.js?v=20261221u"></script>
 </body>
 </html>

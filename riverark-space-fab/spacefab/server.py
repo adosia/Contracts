@@ -3280,6 +3280,20 @@ def make_handler(app: SpaceFabApp):
                     )
                     return
 
+                if path == "/api/catalog/search-index":
+                    q_text = (qs.get("q") or [""])[0]
+                    category = (qs.get("category") or [""])[0]
+                    item_type = (qs.get("type") or ["all"])[0]
+                    limit = int((qs.get("limit") or ["40"])[0])
+                    idx_res = app.catalog.search_index(
+                        q=q_text,
+                        category=category,
+                        item_type=item_type,
+                        limit=limit,
+                    )
+                    self._send_json(200, idx_res)
+                    return
+
                 if path == "/api/catalog":
                     q_text = (qs.get("q") or [""])[0]
                     category = (qs.get("category") or [""])[0]

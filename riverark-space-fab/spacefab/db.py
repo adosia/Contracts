@@ -3773,10 +3773,12 @@ class SpaceFabDB:
             }
         ra_key = str(row["designer_riverark_api_key"] or "").strip()
         st_id = str(row["designer_stripe_account_id"] or "").strip()
+        c_addr = str(row["cardano_address"] or "").strip()
         out: Dict[str, Any] = {
             "user_id": uid,
             "default_designer_handle": str(row["default_designer_handle"] or ""),
-            "cardano_address": str(row["cardano_address"] or ""),
+            "cardano_address": c_addr,
+            "has_cardano": bool(c_addr),
             "designer_stripe_account_id": st_id,
             "has_stripe": bool(st_id),
             "has_riverark": bool(ra_key),
@@ -3796,23 +3798,31 @@ class SpaceFabDB:
         ra_base = str(data.get("designer_riverark_base_url") or "https://ark.riverark.io").strip()[:160]
         cur = normalize_shop_currency(data.get("designer_currency", "USD"))
         clear_ra = bool(data.get("clear_riverark_key"))
+        has_cardano_field = "cardano_address" in data
+        c_addr = str(data.get("cardano_address") or "").strip()[:160] if has_cardano_field else ""
+        if c_addr and not (c_addr.startswith("addr1") or c_addr.startswith("addr_test1")):
+            raise ValueError("Cardano royalty address must start with addr1... or addr_test1...")
+        if c_addr and len(c_addr) < 20:
+            raise ValueError("Cardano royalty address looks too short.")
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT designer_riverark_api_key FROM users WHERE user_id = ?", (uid,)
+                "SELECT designer_riverark_api_key, cardano_address FROM users WHERE user_id = ?", (uid,)
             ).fetchone()
             if not existing:
                 raise KeyError("User account not found.")
             keep_ra = "" if clear_ra else (ra_key if ra_key else str(existing["designer_riverark_api_key"] or ""))
+            keep_cardano = c_addr if has_cardano_field else str(existing["cardano_address"] or "")
             conn.execute(
                 """
                 UPDATE users
-                SET designer_stripe_account_id = ?,
+                SET cardano_address = ?,
+                    designer_stripe_account_id = ?,
                     designer_riverark_api_key = ?,
                     designer_riverark_base_url = ?,
                     designer_currency = ?
                 WHERE user_id = ?
                 """,
-                (st_id, keep_ra, ra_base or "https://ark.riverark.io", cur, uid),
+                (keep_cardano, st_id, keep_ra, ra_base or "https://ark.riverark.io", cur, uid),
             )
         return self.get_designer_payouts(uid, include_secrets=False)
 

@@ -563,19 +563,29 @@
     }
 
     var opSel = document.getElementById('opQcDesignSelect');
-    if (opSel) {
-      var prevOp = opSel.value;
-      var pool = state.stripItems.length ? state.stripItems : state.items;
-      opSel.innerHTML = '';
-      pool.forEach(function (it) {
-        var k = itemKey(it);
-        var opt = document.createElement('option');
-        opt.value = k;
-        opt.textContent = it.name + ' [' + (it.item_type === 'kit' ? 'KIT' : 'PART') + ']';
-        if (k === prevOp || (!prevOp && k === state.selectedKey)) opt.selected = true;
-        opSel.appendChild(opt);
-      });
+    if (opSel && !opSel.value && state.selectedKey) {
+      opSel.value = state.selectedKey;
     }
+
+    // Sync full catalog categories into Designer Publish, Design Packs, and Test-Print pickers
+    ['desCategory', 'desPackCatFilter', 'opQcCatFilter'].forEach(function (cid) {
+      var cEl = document.getElementById(cid);
+      if (!cEl || !Array.isArray(state.categories) || !state.categories.length) return;
+      var prev = cEl.value;
+      var isFilter = cid !== 'desCategory';
+      var sortedCats = state.categories.slice().sort();
+      var html = isFilter ? '<option value="all">All ' + sortedCats.length + ' Categories</option>' : '';
+      html += sortedCats.map(function (c) {
+        var cnt = state.categoryCounts[c] || 0;
+        var lbl = (isFilter && cnt) ? (c + ' (' + cnt + ')') : c;
+        return '<option value="' + escapeHtml(c) + '">' + escapeHtml(lbl) + '</option>';
+      }).join('');
+      cEl.innerHTML = html;
+      if (prev && Array.prototype.some.call(cEl.options, function (o) { return o.value === prev; })) {
+        cEl.value = prev;
+      }
+      cEl.dataset.synced = '1';
+    });
 
     var wrap = document.getElementById('marketCategoryChips');
     wrap.innerHTML = '';
@@ -2847,6 +2857,7 @@
         if (!isNaN(i)) {
           testBedItems.splice(i, 1);
           renderTestBedChips();
+          renderOpQcPickerList();
         }
       });
     });
@@ -2854,25 +2865,84 @@
     if (hint) hint.textContent = testBedItems.length + ' items queued on this test bed. One bed photo verifies all ' + testBedItems.length + ' designs (+' + (testBedItems.length * 5) + ' ADA max).';
   }
 
-  var btnAddTestBed = document.getElementById('btnAddTestBedItem');
-  if (btnAddTestBed) {
-    btnAddTestBed.addEventListener('click', function () {
-      var sel = document.getElementById('opQcDesignSelect');
-      if (!sel || !sel.value) return;
-      var k = sel.value;
-      var lbl = (sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].textContent) || k;
-      if (testBedItems.some(function (x) { return x.key === k; })) {
-        toast('Already on your test bed plate.', 'ok');
-        return;
+  var opQcPickerTimer = null;
+  var opQcLastResults = [];
+
+  async function refreshOpQcCatalogPicker() {
+    var listEl = document.getElementById('opQcSearchResults');
+    var metaEl = document.getElementById('opQcMatchMeta');
+    if (!listEl) return;
+    var qVal = (document.getElementById('opQcSearchInput') && document.getElementById('opQcSearchInput').value.trim()) || '';
+    var catVal = (document.getElementById('opQcCatFilter') && document.getElementById('opQcCatFilter').value) || 'all';
+    var typeVal = (document.getElementById('opQcTypeFilter') && document.getElementById('opQcTypeFilter').value) || 'all';
+    try {
+      var qs = new URLSearchParams({ q: qVal, category: catVal, type: typeVal, limit: '40' });
+      var data = await api('/api/catalog/search-index?' + qs.toString());
+      opQcLastResults = data.items || [];
+      if (metaEl) {
+        metaEl.textContent = 'Showing ' + opQcLastResults.length + ' of ' + Number(data.total_matching || 0).toLocaleString() + ' matching (' + Number(data.total_catalog || 0).toLocaleString() + ' total designs)';
       }
-      if (testBedItems.length >= 25) {
-        toast('Maximum 25 items per test bed plate.', 'err');
-        return;
-      }
-      testBedItems.push({ key: k, label: lbl });
-      renderTestBedChips();
+      renderOpQcPickerList();
+    } catch (err) {
+      listEl.innerHTML = '<div class="catalog-picker-empty">Failed to load catalog: ' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  function renderOpQcPickerList() {
+    var listEl = document.getElementById('opQcSearchResults');
+    if (!listEl) return;
+    if (!opQcLastResults.length) {
+      listEl.innerHTML = '<div class="catalog-picker-empty">No matching designs found. Try a broader search or switch categories.</div>';
+      return;
+    }
+    listEl.innerHTML = opQcLastResults.map(function (it) {
+      var onBed = testBedItems.some(function (x) { return x.key === it.design_key; });
+      var tClass = it.item_type === 'kit' ? 'kit' : '';
+      var tLbl = it.item_type === 'kit' ? ('KIT · ' + (it.part_count || 1) + ' parts') : 'PART';
+      var thumb = it.thumb_url ? ('<img src="' + escapeHtml(it.thumb_url) + '" alt="" loading="lazy" />') : '';
+      return '<div class="catalog-picker-row' + (onBed ? ' is-added' : '') + '">' +
+        '<div class="catalog-picker-thumb">' + thumb + '</div>' +
+        '<div class="catalog-picker-info">' +
+          '<div class="catalog-picker-name" title="' + escapeHtml(it.name) + '">' + escapeHtml(it.name) + '</div>' +
+          '<div class="catalog-picker-sub"><span class="catalog-picker-type ' + tClass + '">' + escapeHtml(tLbl) + '</span><span>' + escapeHtml(it.category || '') + '</span></div>' +
+        '</div>' +
+        '<button type="button" class="btn ' + (onBed ? 'btn-secondary' : 'btn-cta') + ' btn-xs" data-qc-toggle="' + escapeHtml(it.design_key) + '" data-qc-label="' + escapeHtml(it.name + ' [' + (it.item_type === 'kit' ? 'KIT' : 'PART') + ']') + '">' +
+          (onBed ? '&#10003; On Bed' : '+ Add to Bed') +
+        '</button>' +
+      '</div>';
+    }).join('');
+
+    listEl.querySelectorAll('[data-qc-toggle]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var k = btn.dataset.qcToggle;
+        var lbl = btn.dataset.qcLabel || k;
+        var idx = testBedItems.findIndex(function (x) { return x.key === k; });
+        if (idx >= 0) {
+          testBedItems.splice(idx, 1);
+        } else {
+          if (testBedItems.length >= 25) {
+            toast('Maximum 25 items per test bed plate.', 'err');
+            return;
+          }
+          testBedItems.push({ key: k, label: lbl });
+          var hid = document.getElementById('opQcDesignSelect');
+          if (hid) hid.value = k;
+        }
+        renderTestBedChips();
+        renderOpQcPickerList();
+      });
     });
   }
+
+  ['opQcSearchInput', 'opQcCatFilter', 'opQcTypeFilter'].forEach(function (elId) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    var evt = elId === 'opQcSearchInput' ? 'input' : 'change';
+    el.addEventListener(evt, function () {
+      clearTimeout(opQcPickerTimer);
+      opQcPickerTimer = setTimeout(refreshOpQcCatalogPicker, elId === 'opQcSearchInput' ? 160 : 0);
+    });
+  });
 
   async function downloadZipFromPost(url, payload, fallbackName) {
     var headers = { 'Content-Type': 'application/json' };
@@ -3363,13 +3433,19 @@
     try {
       var res = await api('/api/designer/payouts');
       var p = res.payouts || {};
+      var cAddrEl = document.getElementById('desPayoutCardanoAddr');
+      var desAddrEl = document.getElementById('desAddress');
       var stEl = document.getElementById('desStripeId');
       var curEl = document.getElementById('desCurrency');
       var badgesEl = document.getElementById('desPayoutStatusBadges');
+      var savedCardano = p.cardano_address || (state.authUser && state.authUser.cardano_address) || '';
+      if (cAddrEl && !cAddrEl.value && savedCardano) cAddrEl.value = savedCardano;
+      if (desAddrEl && !desAddrEl.value && savedCardano) desAddrEl.value = savedCardano;
       if (stEl && !stEl.value && p.designer_stripe_account_id) stEl.value = p.designer_stripe_account_id;
       if (curEl && p.designer_currency) curEl.value = p.designer_currency;
       if (badgesEl) {
         var b = [];
+        if (savedCardano) b.push('<span class="badge blue">Cardano ADA Live</span>');
         if (p.has_riverark) b.push('<span class="badge green">riverArk Live</span>');
         if (p.has_stripe) b.push('<span class="badge blue">Stripe Live</span>');
         if (!b.length) b.push('<span class="badge">Not Connected</span>');
@@ -3377,7 +3453,7 @@
       }
       var payPill = document.getElementById('desTabPill-payouts');
       if (payPill) {
-        var liveCnt = (p.has_riverark ? 1 : 0) + (p.has_stripe ? 1 : 0);
+        var liveCnt = (savedCardano ? 1 : 0) + (p.has_riverark ? 1 : 0) + (p.has_stripe ? 1 : 0);
         if (liveCnt > 0) {
           payPill.style.display = 'inline-flex';
           payPill.className = 'shop-tab-pill ok';
@@ -3389,20 +3465,33 @@
     } catch (_) {}
   }
 
+  var btnDesPayoutWallet = document.getElementById('btnDesPayoutConnectWallet');
+  if (btnDesPayoutWallet) {
+    btnDesPayoutWallet.addEventListener('click', function () {
+      openWalletModal();
+    });
+  }
+
   var desPayoutFormEl = document.getElementById('desPayoutForm');
   if (desPayoutFormEl) {
     desPayoutFormEl.addEventListener('submit', async function (e) {
       e.preventDefault();
       try {
-        await api('/api/designer/payouts', {
+        var cAddrVal = (document.getElementById('desPayoutCardanoAddr') && document.getElementById('desPayoutCardanoAddr').value.trim()) || '';
+        var res = await api('/api/designer/payouts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            cardano_address: cAddrVal,
             designer_riverark_api_key: (document.getElementById('desRiverArkKey') && document.getElementById('desRiverArkKey').value.trim()) || '',
             designer_stripe_account_id: (document.getElementById('desStripeId') && document.getElementById('desStripeId').value.trim()) || '',
             designer_currency: (document.getElementById('desCurrency') && document.getElementById('desCurrency').value) || 'USD',
           }),
         });
+        var savedAddr = (res.payouts && res.payouts.cardano_address) || cAddrVal;
+        if (state.authUser && savedAddr) state.authUser.cardano_address = savedAddr;
+        var pubAddr = document.getElementById('desAddress');
+        if (pubAddr && savedAddr) pubAddr.value = savedAddr;
         toast('Creator payout accounts saved!', 'ok');
         var raInp = document.getElementById('desRiverArkKey');
         if (raInp) raInp.value = '';
@@ -7213,20 +7302,83 @@
   // ---------------------------------------------------------------------------
 
   var selectedPackDesigns = [];
+  var desPackPickerTimer = null;
+  var desPackLastResults = [];
 
-  function populatePackDesignSelect() {
-    var sel = document.getElementById('desPackDesignSelect');
-    if (!sel) return;
-    var items = state.items || [];
-    if (!items.length) return;
-    sel.innerHTML = items.map(function (it) {
-      var k = itemKey(it);
-      return '<option value="' + escapeHtml(k) + '">' + escapeHtml(it.name) + ' (' + (it.item_type === 'kit' ? 'Kit' : 'Single') + ')</option>';
+  async function populatePackDesignSelect() {
+    var listEl = document.getElementById('desPackSearchResults');
+    var metaEl = document.getElementById('desPackMatchMeta');
+    if (!listEl) return;
+    var qVal = (document.getElementById('desPackSearchInput') && document.getElementById('desPackSearchInput').value.trim()) || '';
+    var catVal = (document.getElementById('desPackCatFilter') && document.getElementById('desPackCatFilter').value) || 'all';
+    var typeVal = (document.getElementById('desPackTypeFilter') && document.getElementById('desPackTypeFilter').value) || 'all';
+    try {
+      var qs = new URLSearchParams({ q: qVal, category: catVal, type: typeVal, limit: '40' });
+      var data = await api('/api/catalog/search-index?' + qs.toString());
+      desPackLastResults = data.items || [];
+      if (metaEl) {
+        metaEl.textContent = 'Showing ' + desPackLastResults.length + ' of ' + Number(data.total_matching || 0).toLocaleString() + ' matching (' + Number(data.total_catalog || 0).toLocaleString() + ' total designs)';
+      }
+      renderPackPickerList();
+    } catch (err) {
+      listEl.innerHTML = '<div class="catalog-picker-empty">Failed to search catalog: ' + escapeHtml(err.message) + '</div>';
+    }
+    // Keep Test-Print Bed picker warmed up as well
+    if (document.getElementById('opQcSearchResults') && !opQcLastResults.length) {
+      refreshOpQcCatalogPicker();
+    }
+  }
+
+  function renderPackPickerList() {
+    var listEl = document.getElementById('desPackSearchResults');
+    if (!listEl) return;
+    if (!desPackLastResults.length) {
+      listEl.innerHTML = '<div class="catalog-picker-empty">No matching designs found. Try another keyword or category.</div>';
+      return;
+    }
+    listEl.innerHTML = desPackLastResults.map(function (it) {
+      var isAdded = selectedPackDesigns.some(function (x) { return x.key === it.design_key; });
+      var tClass = it.item_type === 'kit' ? 'kit' : '';
+      var tLbl = it.item_type === 'kit' ? ('KIT · ' + (it.part_count || 1) + ' parts') : 'PART';
+      var thumb = it.thumb_url ? ('<img src="' + escapeHtml(it.thumb_url) + '" alt="" loading="lazy" />') : '';
+      return '<div class="catalog-picker-row' + (isAdded ? ' is-added' : '') + '">' +
+        '<div class="catalog-picker-thumb">' + thumb + '</div>' +
+        '<div class="catalog-picker-info">' +
+          '<div class="catalog-picker-name" title="' + escapeHtml(it.name) + '">' + escapeHtml(it.name) + '</div>' +
+          '<div class="catalog-picker-sub"><span class="catalog-picker-type ' + tClass + '">' + escapeHtml(tLbl) + '</span><span>' + escapeHtml(it.category || '') + '</span></div>' +
+        '</div>' +
+        '<button type="button" class="btn ' + (isAdded ? 'btn-secondary' : 'btn-cta') + ' btn-xs" data-pack-toggle="' + escapeHtml(it.design_key) + '" data-pack-name="' + escapeHtml(it.name) + '">' +
+          (isAdded ? '&#10003; Added' : '+ Add') +
+        '</button>' +
+      '</div>';
     }).join('');
+
+    listEl.querySelectorAll('[data-pack-toggle]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var k = btn.dataset.packToggle;
+        var nm = btn.dataset.packName || k;
+        var idx = selectedPackDesigns.findIndex(function (x) { return x.key === k; });
+        if (idx >= 0) {
+          selectedPackDesigns.splice(idx, 1);
+        } else {
+          selectedPackDesigns.push({ key: k, name: nm });
+        }
+        renderPackDesignChips();
+        renderPackPickerList();
+      });
+    });
   }
 
   function renderPackDesignChips() {
     var wrap = document.getElementById('desPackChips');
+    var cntEl = document.getElementById('desPackSelectedCount');
+    var clrBtn = document.getElementById('btnClearPackDesigns');
+    if (cntEl) {
+      cntEl.textContent = selectedPackDesigns.length + ' selected (min 2)';
+    }
+    if (clrBtn) {
+      clrBtn.style.display = selectedPackDesigns.length ? 'inline-block' : 'none';
+    }
     if (!wrap) return;
     wrap.innerHTML = selectedPackDesigns.map(function (entry, idx) {
       return '<span class="test-bed-chip">' + escapeHtml(entry.name) +
@@ -7236,20 +7388,43 @@
       b.addEventListener('click', function () {
         selectedPackDesigns.splice(parseInt(b.dataset.rmPackidx, 10), 1);
         renderPackDesignChips();
+        renderPackPickerList();
       });
     });
   }
 
-  var btnAddPackDes = document.getElementById('btnAddPackDesign');
-  if (btnAddPackDes) {
-    btnAddPackDes.addEventListener('click', function () {
-      var sel = document.getElementById('desPackDesignSelect');
-      if (!sel || !sel.value) return;
-      var val = sel.value;
-      if (selectedPackDesigns.some(function (x) { return x.key === val; })) return;
-      var opt = sel.options[sel.selectedIndex];
-      selectedPackDesigns.push({ key: val, name: opt ? opt.textContent : val });
+  ['desPackSearchInput', 'desPackCatFilter', 'desPackTypeFilter'].forEach(function (elId) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    var evt = elId === 'desPackSearchInput' ? 'input' : 'change';
+    el.addEventListener(evt, function () {
+      clearTimeout(desPackPickerTimer);
+      desPackPickerTimer = setTimeout(populatePackDesignSelect, elId === 'desPackSearchInput' ? 160 : 0);
+    });
+  });
+
+  var btnAddVisiblePack = document.getElementById('btnAddVisiblePackDesigns');
+  if (btnAddVisiblePack) {
+    btnAddVisiblePack.addEventListener('click', function () {
+      var added = 0;
+      desPackLastResults.slice(0, 25).forEach(function (it) {
+        if (!selectedPackDesigns.some(function (x) { return x.key === it.design_key; })) {
+          selectedPackDesigns.push({ key: it.design_key, name: it.name });
+          added++;
+        }
+      });
       renderPackDesignChips();
+      renderPackPickerList();
+      if (added) toast('Added ' + added + ' design' + (added === 1 ? '' : 's') + ' to pack.', 'ok');
+    });
+  }
+
+  var btnClearPack = document.getElementById('btnClearPackDesigns');
+  if (btnClearPack) {
+    btnClearPack.addEventListener('click', function () {
+      selectedPackDesigns = [];
+      renderPackDesignChips();
+      renderPackPickerList();
     });
   }
 
@@ -7277,6 +7452,7 @@
         desPackFormEl.reset();
         selectedPackDesigns = [];
         renderPackDesignChips();
+        renderPackPickerList();
         loadDesignPacks();
       } catch (err) { toast(err.message, 'err'); }
     });
@@ -7510,6 +7686,10 @@
       if (addrInp) addrInp.value = bech32Addr;
       var bondAddrInp = document.getElementById('opBondAddr');
       if (bondAddrInp) bondAddrInp.value = bech32Addr;
+      var desPayAddrInp = document.getElementById('desPayoutCardanoAddr');
+      if (desPayAddrInp) desPayAddrInp.value = bech32Addr;
+      var desPubAddrInp = document.getElementById('desAddress');
+      if (desPubAddrInp) desPubAddrInp.value = bech32Addr;
       var res = await api('/api/auth/wallet-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -7523,6 +7703,7 @@
       state.authUser = res.user;
       renderAuthUI();
       updateWalletConnectedLine();
+      loadDesignerPayouts();
       document.getElementById('walletModal').classList.remove('open');
       toast('Connected ' + walletKey.toUpperCase() + ' (' + bech32Addr.slice(0, 16) + '...)', 'ok');
       loadPrinters();
