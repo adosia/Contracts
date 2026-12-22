@@ -6030,7 +6030,7 @@
                     : escapeHtml(o.tracking_number)) +
                   ' <span class="badge ' + (o.carrier_status === 'delivered' ? 'green' : 'blue') + '" style="margin-left:4px">' + escapeHtml((o.carrier_status || 'in_transit').toUpperCase()) + '</span>' +
                 '</div>' +
-                '<div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 + ' + (o.royalty_ada || 0) + ' ADA Royalty Signed</div>' +
+                '<div style="font-size:0.75rem;color:var(--text-2);margin-top:3px">CIP-68 + ' + (o.royalty_ada || 0) + ' ADA Royalty + ' + (Number(o.oracle_fee_ada || 1).toFixed(2).replace(/\.00$/, '')) + ' ADA Adosia Delivery Fee Signed</div>' +
                 '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' +
                   '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">4x6 Label</a>' +
                   '<a class="btn btn-secondary btn-sm" href="/track/' + encodeURIComponent(o.order_id) + '" target="_blank" rel="noopener">Track &amp; Review</a>' +
@@ -6047,7 +6047,7 @@
                     '</div>' +
                     '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
                       '<a class="btn btn-cta btn-sm" style="width:auto;padding:7px 11px" href="/api/orders/' + encodeURIComponent(o.order_id) + '/stl-bundle" download>Download STL (.zip)</a>' +
-                      '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Mark Shipped</button>' +
+                      '<button class="btn btn-green btn-sm" data-ship="' + escapeHtml(o.order_id) + '">Mark Shipped (' + (Number(o.oracle_fee_ada || 1).toFixed(2).replace(/\.00$/, '')) + ' ADA Fee)</button>' +
                       '<a class="btn btn-secondary btn-sm" href="/api/orders/' + encodeURIComponent(o.order_id) + '/shipping-label" target="_blank" rel="noopener">4x6 Label</a>' +
                     '</div>' +
                     '<details class="op-more-menu">' +
@@ -6149,7 +6149,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ carrier: carrier, tracking_number: tracking }),
           });
-          toast('Shipped ' + oid + ' & signed atomic Plutus V3 CIP-68 + Designer ADA Royalty proof!', 'ok');
+          toast('Shipped ' + oid + ' & signed atomic Plutus V3 CIP-68 + Designer Royalty + 1 ADA Adosia Delivery Fee proof!', 'ok');
           loadOrdersAndAttestations();
           loadPrinters();
         } catch (e) { toast(e.message, 'err'); }

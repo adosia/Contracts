@@ -57,7 +57,7 @@ from .stripe_client import (
     get_stripe_client,
 )
 
-DEFAULT_ORACLE_FEE_ADA = 0.50
+DEFAULT_ORACLE_FEE_ADA = 1.00
 DEFAULT_ORACLE_FEE_PKH = DEFAULT_RA_DESIGNER_PKH
 MIN_ROYALTY_UTXO_ADA = 1.20
 MAX_ROYALTY_OUTPUTS_PER_TX = 20
@@ -993,7 +993,7 @@ class SpaceFabApp:
                 "designer_address": designer_address,
                 "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
                 "royalty_ada": round(max(0.0, float(rplan["total_royalty_ada"])), 2),
-                "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
+                "oracle_fee_ada": self._delivery_tax_config()["tax_ada"],
                 "royalty_splits_json": json.dumps(rplan["splits"]),
                 "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
                 "price_multiplier": 1.0,
@@ -1051,13 +1051,14 @@ class SpaceFabApp:
                 f"and cannot print {', '.join(missing_mats)}. Choose a compatible printer or use Auto-Match."
             )
 
-        # Validate operator's unlocked Wallet B ADA covers designer royalties + oracle fee + tx gas
-        req_roy_ada = round(max(0.0, float(rplan["total_royalty_ada"])) + DEFAULT_ORACLE_FEE_ADA + 0.30, 2)
+        # Validate operator's unlocked Wallet B ADA covers designer royalties + Adosia delivery tax + tx gas
+        tax_cfg = self._delivery_tax_config()
+        req_roy_ada = round(max(0.0, float(rplan["total_royalty_ada"])) + float(tax_cfg["tax_ada"]) + 0.30, 2)
         avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
-        if float(rplan["total_royalty_ada"]) > 0 and avail_roy_ada < req_roy_ada:
+        if req_roy_ada > 0.30 and avail_roy_ada < req_roy_ada:
             raise ValueError(
                 f"Printer {machine_id} only has {avail_roy_ada:.2f} available ADA in Wallet B, "
-                f"but this job requires {req_roy_ada:.2f} ADA for designer royalties, oracle fee, and Cardano tx gas. "
+                f"but this job requires {req_roy_ada:.2f} ADA for designer royalties, Adosia delivery fee ({tax_cfg['label']}), and Cardano tx gas. "
                 "Top up Wallet B or choose another bonded printer."
             )
 
@@ -1153,7 +1154,7 @@ class SpaceFabApp:
             "designer_address": designer_address,
             "designer_pkh": designer_pkh or derive_pkh_from_address(designer_address),
             "royalty_ada": round(max(0.0, float(rplan["total_royalty_ada"])), 2),
-            "oracle_fee_ada": DEFAULT_ORACLE_FEE_ADA,
+            "oracle_fee_ada": tax_cfg["tax_ada"],
             "royalty_splits_json": json.dumps(rplan["splits"]),
             "royalty_tx_chunks_json": json.dumps(rplan["chunks"]),
             "price_multiplier": pm,
@@ -1680,6 +1681,67 @@ class SpaceFabApp:
             ref_name = asset
         return (policy_id if len(policy_id) == 56 else "", ref_name if len(ref_name) == 64 else "")
 
+    def _delivery_tax_config(self) -> Dict[str, Any]:
+        """Protocol delivery confirmation tax paid to Adosia on every shipped print.
+
+        Env vars:
+          - ADOSIA_DELIVERY_TAX_MODE: 'ADA' (default) or 'ADO'
+          - ADOSIA_DELIVERY_TAX_ADA: ADA amount per delivery conf (default 1.00 ADA)
+          - ADOSIA_DELIVERY_TAX_ADO: ADO token amount per delivery conf when mode=ADO (default 0)
+          - ADOSIA_DELIVERY_TAX_ADDRESS: Adosia Cardano address receiving the tax
+            (defaults to ADOSIA_ADO_DEPOSIT_ADDRESS or DEFAULT_RA_DESIGNER_ADDR)
+        """
+        mode = (os.environ.get("ADOSIA_DELIVERY_TAX_MODE") or "ADA").strip().upper()
+        if mode not in ("ADA", "ADO"):
+            mode = "ADA"
+        raw_ada = os.environ.get("ADOSIA_DELIVERY_TAX_ADA", "").strip()
+        tax_ada = round(max(0.0, float(raw_ada) if raw_ada else DEFAULT_ORACLE_FEE_ADA), 2)
+        raw_ado = os.environ.get("ADOSIA_DELIVERY_TAX_ADO", "0").strip()
+        tax_ado = max(0, int(float(raw_ado or "0")))
+
+        tax_addr = (
+            os.environ.get("ADOSIA_DELIVERY_TAX_ADDRESS", "").strip()
+            or os.environ.get("ADOSIA_ADO_DEPOSIT_ADDRESS", "").strip()
+            or DEFAULT_RA_DESIGNER_ADDR
+        )
+        tax_pkh = derive_pkh_from_address(tax_addr)
+        if len(tax_pkh) != 56:
+            tax_pkh = DEFAULT_ORACLE_FEE_PKH
+
+        ado_policy = os.environ.get("ADOSIA_ADO_POLICY_ID", "").strip().lower()
+        raw_name = os.environ.get("ADOSIA_ADO_ASSET_NAME", "41444f").strip()
+        try:
+            bytes.fromhex(raw_name)
+            ado_asset_hex = raw_name.lower()
+        except ValueError:
+            ado_asset_hex = raw_name.encode("utf-8").hex()
+        ado_decimals = max(0, min(12, int(os.environ.get("ADOSIA_ADO_DECIMALS", "0") or "0")))
+        ado_unit = (ado_policy + ado_asset_hex) if (mode == "ADO" and ado_policy and tax_ado > 0) else ""
+        ado_raw_units = int(tax_ado * (10 ** ado_decimals)) if ado_unit else 0
+
+        if mode == "ADO" and tax_ado > 0:
+            # Ensure Cardano min-UTxO ADA accompanies native ADO token output
+            carrier_ada = max(tax_ada, 1.20)
+            label = f"{tax_ado} ADO"
+            tax_lovelace = int(round(carrier_ada * LOVELACE_PER_ADA))
+        else:
+            mode = "ADA"
+            carrier_ada = tax_ada
+            label = f"{tax_ada:.2f} ADA"
+            tax_lovelace = int(round(tax_ada * LOVELACE_PER_ADA))
+
+        return {
+            "mode": mode,
+            "tax_ada": round(carrier_ada, 2),
+            "tax_lovelace": tax_lovelace,
+            "tax_ado": tax_ado if mode == "ADO" else 0,
+            "ado_unit": ado_unit,
+            "ado_raw_units": ado_raw_units,
+            "tax_address": tax_addr,
+            "tax_pkh": tax_pkh,
+            "label": label,
+        }
+
     def ship_order_and_attest(
         self, order_id: str, carrier: str, tracking_number: str
     ) -> Dict[str, Any]:
@@ -1700,7 +1762,9 @@ class SpaceFabApp:
         next_nonce = int(printer["attestation_nonce"]) + 1
         batch_hash = hash32(f"{order_id}|{carrier.upper()}|{tracking_number.strip()}")
         royalty_ada = float(order.get("royalty_ada") or 0.0)
-        oracle_fee_ada = float(order.get("oracle_fee_ada") or DEFAULT_ORACLE_FEE_ADA)
+        tax_cfg = self._delivery_tax_config()
+        oracle_fee_ada = max(float(order.get("oracle_fee_ada") or 0.0), float(tax_cfg["tax_ada"]))
+        oracle_fee_pkh = tax_cfg["tax_pkh"]
         designer_pkh = str(order.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH)
         if len(designer_pkh) != 56:
             designer_pkh = DEFAULT_RA_DESIGNER_PKH
@@ -1714,6 +1778,8 @@ class SpaceFabApp:
             "rail": str(order.get("payment_rail") or "riverark"),
             "designer": str(order.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)[:48],
             "royalty_ada": str(round(royalty_ada, 2)),
+            "adosia_tax": tax_cfg["label"],
+            "adosia_tax_mode": tax_cfg["mode"],
         }
         policy_id_hex, ref_name_hex = self._printer_v2_binding(printer)
         if royalty_ada > 0 or oracle_fee_ada > 0:
@@ -1724,12 +1790,18 @@ class SpaceFabApp:
                 batch_hash=batch_hash,
                 designer_pkh_hex=designer_pkh,
                 royalty_lovelace=int(round(royalty_ada * LOVELACE_PER_ADA)),
-                oracle_fee_pkh_hex=DEFAULT_ORACLE_FEE_PKH,
+                oracle_fee_pkh_hex=oracle_fee_pkh,
                 oracle_fee_lovelace=int(round(oracle_fee_ada * LOVELACE_PER_ADA)),
                 tx_metadata_6810=tx_meta_6810,
                 policy_id=policy_id_hex,
                 ref_name=ref_name_hex,
             )
+            attestation["adosia_tax_mode"] = tax_cfg["mode"]
+            attestation["adosia_tax_label"] = tax_cfg["label"]
+            attestation["adosia_tax_address"] = tax_cfg["tax_address"]
+            attestation["adosia_tax_ado"] = tax_cfg["tax_ado"]
+            attestation["adosia_tax_ado_unit"] = tax_cfg["ado_unit"]
+            attestation["adosia_tax_ado_units"] = tax_cfg["ado_raw_units"]
         else:
             attestation = self.oracle.sign_shipment(
                 machine_id=order["machine_id"],
@@ -1809,13 +1881,14 @@ class SpaceFabApp:
         if order_mat not in set(printer.get("supported_materials") or []):
             raise ValueError(f"Printer {mid} does not support {order_mat}.")
 
+        tax_cfg = self._delivery_tax_config()
         order_roy_ada = round(max(0.0, float(order.get("royalty_ada") or 0.0)), 2)
-        needed_roy_ada = round(order_roy_ada + DEFAULT_ORACLE_FEE_ADA + 0.30, 2)
+        needed_roy_ada = round(order_roy_ada + float(tax_cfg["tax_ada"]) + 0.30, 2)
         avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
-        if order_roy_ada > 0 and avail_roy_ada < needed_roy_ada:
+        if needed_roy_ada > 0.30 and avail_roy_ada < needed_roy_ada:
             raise ValueError(
                 f"Printer {mid} only has {avail_roy_ada:.2f} available ADA in Wallet B, "
-                f"but claiming this job requires {needed_roy_ada:.2f} ADA for designer royalties, oracle fee, and gas."
+                f"but claiming this job requires {needed_roy_ada:.2f} ADA for designer royalties, Adosia delivery fee ({tax_cfg['label']}), and gas."
             )
 
         pm = float(printer.get("price_multiplier") or 1.0)
@@ -3273,6 +3346,7 @@ def make_handler(app: SpaceFabApp):
                             "active_printers": sum(1 for p in printers_now if p.get("status") == "Active"),
                             "onchain_verified_printers": sum(1 for p in printers_now if p.get("onchain_verified")),
                             "slicer_engine": detected["engine"] if detected else "analytical",
+                            "delivery_tax": app._delivery_tax_config(),
                             "materials": MATERIALS,
                             "colors": FILAMENT_COLORS,
                             "layer_heights": LAYER_HEIGHTS,

@@ -532,7 +532,7 @@ class SpaceFabDB:
                     "designer_address": "TEXT NOT NULL DEFAULT ''",
                     "designer_pkh": "TEXT NOT NULL DEFAULT ''",
                     "royalty_ada": "REAL NOT NULL DEFAULT 0.0",
-                    "oracle_fee_ada": "REAL NOT NULL DEFAULT 0.5",
+                    "oracle_fee_ada": "REAL NOT NULL DEFAULT 1.0",
                     "defect_status": "TEXT NOT NULL DEFAULT ''",
                     "swap_credit_code": "TEXT NOT NULL DEFAULT ''",
                     "carrier_status": "TEXT NOT NULL DEFAULT ''",
@@ -745,7 +745,7 @@ class SpaceFabDB:
             SELECT
                 COALESCE(SUM(total_usd), 0.0),
                 COALESCE(SUM(print_hours), 0.0),
-                COALESCE(SUM(COALESCE(royalty_ada, 0.0) + COALESCE(oracle_fee_ada, 0.5) + 0.30), 0.0)
+                COALESCE(SUM(COALESCE(royalty_ada, 0.0) + COALESCE(oracle_fee_ada, 1.0) + 0.30), 0.0)
             FROM orders
             WHERE machine_id = ?
               AND payment_status = 'paid'
@@ -1264,7 +1264,7 @@ class SpaceFabDB:
         row_data.setdefault("designer_address", "")
         row_data.setdefault("designer_pkh", "")
         row_data.setdefault("royalty_ada", 0.0)
-        row_data.setdefault("oracle_fee_ada", 0.5)
+        row_data.setdefault("oracle_fee_ada", 1.0)
         row_data.setdefault("buyer_region", "US")
         row_data.setdefault("royalty_splits_json", "[]")
         row_data.setdefault("royalty_tx_chunks_json", "[]")
