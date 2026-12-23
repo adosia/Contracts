@@ -590,8 +590,19 @@
     var wrap = document.getElementById('marketCategoryChips');
     wrap.innerHTML = '';
     var chips = [{ label: 'All Categories', cat: 'all' }];
-    // Single scrollable horizontal rail: top 14 categories, plus active category if beyond top 14
-    var railCats = state.categories.slice(0, 14);
+    // Single scrollable horizontal rail: pin flagship categories (including Landscaping & Irrigation) + top categories
+    var pinnedMain = ['Landscaping & Irrigation', 'Doomsday & Off-Grid', 'Homelab & Network Racks'];
+    var railCats = [];
+    pinnedMain.forEach(function (pc) {
+      if (state.categories.indexOf(pc) !== -1 && railCats.indexOf(pc) === -1) {
+        railCats.push(pc);
+      }
+    });
+    state.categories.forEach(function (c) {
+      if (railCats.length < 16 && railCats.indexOf(c) === -1) {
+        railCats.push(c);
+      }
+    });
     if (state.categoryFilter !== 'all' && railCats.indexOf(state.categoryFilter) === -1) {
       railCats.unshift(state.categoryFilter);
     }
