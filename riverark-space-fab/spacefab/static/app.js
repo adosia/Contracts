@@ -2562,7 +2562,7 @@
     var itemPriceFinal = Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd);
     var designerFeeUsd = Number(q.designer_fee_usd || 0);
     var designerFeeRow = designerFeeUsd > 0
-      ? '<div class="p-row"><span>Creator License Fee (' + escapeHtml(item.designer_handle || 'Designer') + ')</span><span class="num">$' + designerFeeUsd.toFixed(2) + '</span></div>'
+      ? '<div class="p-row"><span>Creator License Fee</span><span class="num">$' + designerFeeUsd.toFixed(2) + '</span></div>'
       : '';
     var mcFeeUsd = Number(q.multi_color_usd || 0);
     var mcFeeRow = mcFeeUsd > 0
@@ -6647,6 +6647,10 @@
         renderPdpDigitalLicenseCard(item);
       });
     });
+    var pickerSub = document.getElementById('stlPickerSubtitle');
+    if (pickerSub && item.name) {
+      pickerSub.textContent = item.name + ' - Instant .ZIP download + license certificate (Bitcoin, Cash App, Card, or ADO)';
+    }
     if (addCartLbl) {
       addCartLbl.textContent = '+ Add ' + (pdpSelectedLicenseTier === 'commercial' ? 'Commercial' : 'Personal') + ' .STL - $' + chosenPrice.toFixed(2);
     }
@@ -6655,10 +6659,30 @@
     }
   }
 
+  function openStlPickerModal(item) {
+    var m = document.getElementById('stlPickerModal');
+    if (!m || !item) return;
+    renderPdpDigitalLicenseCard(item);
+    m.classList.add('open');
+  }
+  function closeStlPickerModal() {
+    var m = document.getElementById('stlPickerModal');
+    if (m) m.classList.remove('open');
+  }
+  var btnCloseStlPicker = document.getElementById('btnCloseStlPickerModal');
+  if (btnCloseStlPicker) btnCloseStlPicker.addEventListener('click', closeStlPickerModal);
+  var stlPickerBackdrop = document.getElementById('stlPickerModal');
+  if (stlPickerBackdrop) {
+    stlPickerBackdrop.addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) closeStlPickerModal();
+    });
+  }
+
   var btnBuyStlEl = document.getElementById('btnBuyStlLicense');
   if (btnBuyStlEl) {
     btnBuyStlEl.addEventListener('click', function () {
       var item = currentItem();
+      closeStlPickerModal();
       if (item) openLicenseCheckoutModal(item, pdpSelectedLicenseTier);
     });
   }
@@ -6667,6 +6691,7 @@
     btnAddStlCardEl.addEventListener('click', function () {
       var item = currentItem();
       if (item && addStlToCart(item, pdpSelectedLicenseTier)) {
+        closeStlPickerModal();
         document.getElementById('cartDrawerBackdrop').classList.add('open');
       }
     });
@@ -6675,9 +6700,7 @@
   if (btnQuickStlEl) {
     btnQuickStlEl.addEventListener('click', function () {
       var item = currentItem();
-      if (item && addStlToCart(item, pdpSelectedLicenseTier)) {
-        document.getElementById('cartDrawerBackdrop').classList.add('open');
-      }
+      if (item) openStlPickerModal(item);
     });
   }
 

@@ -118,7 +118,7 @@
         <div class="hero-top">
           <div class="hero-copy">
             <h1>On-Demand 3D Printed<br /><span class="hero-gradient">Hardware, Shipped Locally.</span></h1>
-            <p>Browse thousands of watertight multi-part kits &amp; functional hardware parts. Pay in USD with <strong>Visa, Apple Pay</strong>, <strong>Bitcoin</strong>, or <strong>Cash App</strong> - printed locally by bonded global maker nodes with guaranteed replacement protection.</p>
+            <p>Browse thousands of watertight multi-part kits &amp; functional hardware parts - printed locally by bonded global maker nodes with guaranteed replacement protection.</p>
           </div>
           <div class="hero-cta-group">
             <button id="btnHeroUpload" class="btn btn-glass" type="button">
@@ -510,32 +510,6 @@
                 </svg>
                 <span>+ BUILD</span>
                 <span id="btnQuickBuildPrice" class="cta-cart-price is-build num"></span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Prominent Lifetime Digital .STL Download Card -->
-          <div id="pdpDigitalLicenseBox" class="stl-dl-card is-prominent" style="display:none">
-            <div class="stl-dl-head">
-              <div class="stl-dl-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
-                  <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
-                </svg>
-              </div>
-              <div style="flex:1;min-width:0">
-                <div class="stl-dl-title">Buy Lifetime .STL Files</div>
-                <div class="stl-dl-sub">Print yourself &middot; Instant .ZIP download + license certificate (Bitcoin, Cash App, Card, or ADO)</div>
-              </div>
-            </div>
-            <div id="pdpLicenseTiers" class="stl-dl-tiers"></div>
-            <div class="stl-dl-actions-row">
-              <button id="btnAddStlToCartCard" class="stl-dl-cta" type="button">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>
-                <span id="btnAddStlCartLbl">+ Add .STL to Cart</span>
-              </button>
-              <button id="btnBuyStlLicense" class="stl-dl-cta-sec" type="button">
-                <span id="btnBuyStlLicenseLbl">Buy Now</span>
               </button>
             </div>
           </div>
@@ -2107,6 +2081,39 @@
     </div>
   </div>
 
+  <!-- LIFETIME .STL LICENSE PICKER MODAL (triggered by + STL on product page) -->
+  <div id="stlPickerModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="stlPickerTitle">
+    <div class="wallet-sheet lic-sheet">
+      <div class="wallet-sheet-head" style="margin-bottom:12px">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <div class="stl-dl-icon" aria-hidden="true" style="flex:0 0 auto">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+              <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+            </svg>
+          </div>
+          <div style="min-width:0">
+            <h3 id="stlPickerTitle">Buy Lifetime .STL Files</h3>
+            <p id="stlPickerSubtitle">Print yourself &middot; Instant .ZIP download + license certificate (Bitcoin, Cash App, Card, or ADO)</p>
+          </div>
+        </div>
+        <button id="btnCloseStlPickerModal" class="wallet-close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="pdpDigitalLicenseBox" class="stl-dl-card is-prominent" style="margin:0;border:none;background:transparent;padding:0;box-shadow:none">
+        <div id="pdpLicenseTiers" class="stl-dl-tiers"></div>
+        <div class="stl-dl-actions-row">
+          <button id="btnAddStlToCartCard" class="stl-dl-cta" type="button">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg>
+            <span id="btnAddStlCartLbl">+ Add .STL to Cart</span>
+          </button>
+          <button id="btnBuyStlLicense" class="stl-dl-cta-sec" type="button">
+            <span id="btnBuyStlLicenseLbl">Buy Now</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MY LIFETIME STL LICENSES MODAL -->
   <div id="myLicensesModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="myLicModalTitle">
     <div class="wallet-sheet lic-sheet">
@@ -2122,8 +2129,8 @@
   </div>
 
   <script src="/riverark-qr.js"></script>
-  <script src="/stl-viewer.js?v=20261221x"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221x"></script>
-  <script src="/app.js?v=20261221x"></script>
+  <script src="/stl-viewer.js?v=20261221z"></script>
+  <script type="module" src="/cardano-tx.js?v=20261221z"></script>
+  <script src="/app.js?v=20261221z"></script>
 </body>
 </html>
