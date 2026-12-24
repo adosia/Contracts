@@ -3436,14 +3436,314 @@
       switchTab('studio');
     } catch (err) {
       toast('Publish failed: ' + err.message, 'err');
+      if (String(err.message || '').toLowerCase().indexOf('billing credit card') !== -1 || String(err.message || '').toLowerCase().indexOf('listings are paused') !== -1) {
+        if (typeof setDesignerSubTab === 'function') setDesignerSubTab('payouts');
+        openDesignerBillingCardForm();
+      }
     }
   });
+
+  var _desBillingState = null;
+  var _desStripeObj = null;
+  var _desStripeCardEl = null;
+  var _desSetupIntent = null;
+
+  function loadStripeJs() {
+    if (window.Stripe) return Promise.resolve(window.Stripe);
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = 'https://js.stripe.com/v3/';
+      s.async = true;
+      s.onload = function () { resolve(window.Stripe); };
+      s.onerror = function () { reject(new Error('Could not load Stripe.js')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function renderDesignerBilling(b) {
+    _desBillingState = b || null;
+    if (!b) return;
+    var gateEl = document.getElementById('desBillingPublishGate');
+    var badgeEl = document.getElementById('desBillingStatusBadge');
+    var savedRow = document.getElementById('desBillingSavedRow');
+    var btnToggle = document.getElementById('btnDesToggleCardForm');
+    var btnPay = document.getElementById('btnDesPayFeesNow');
+    var btnPayTop = document.getElementById('btnDesPayFeesNowTop');
+    var kpiAcc = document.getElementById('desKpiFeeAccrued');
+    var ledgerWrap = document.getElementById('desFeeLedgerWrap');
+
+    var acc = Number(b.accrued_fee_usd || 0);
+    var status = String(b.billing_status || (b.has_card ? 'active' : 'none'));
+    var entity = b.billing_entity || 'Adosia (LoboLoco LLC)';
+
+    if (kpiAcc) {
+      kpiAcc.textContent = '$' + acc.toFixed(2);
+      kpiAcc.className = 'kpi-val num ' + (acc > 0 ? 'accent' : 'green');
+    }
+    if (btnPay) btnPay.style.display = acc >= 0.5 ? 'inline-flex' : 'none';
+    if (btnPayTop) btnPayTop.style.display = acc >= 0.5 ? 'inline-flex' : 'none';
+    if (btnToggle) btnToggle.textContent = b.has_card ? 'Update Card' : 'Add Credit Card';
+
+    if (badgeEl) {
+      if (status === 'paused') {
+        badgeEl.className = 'badge red';
+        badgeEl.textContent = 'Listings Paused';
+      } else if (status === 'past_due') {
+        badgeEl.className = 'badge red';
+        badgeEl.textContent = 'Past Due (' + (b.days_until_pause || 0) + 'd left)';
+      } else if (b.has_card) {
+        badgeEl.className = 'badge green';
+        badgeEl.textContent = 'Card Active';
+      } else {
+        badgeEl.className = 'badge warn';
+        badgeEl.textContent = 'Card Required';
+      }
+    }
+
+    if (gateEl) {
+      if (!b.has_card) {
+        gateEl.className = 'des-billing-gate';
+        gateEl.style.display = 'flex';
+        gateEl.innerHTML =
+          '<div><strong>Billing Credit Card Required Before Publishing</strong> - ' + escapeHtml(entity) +
+          ' post-bills a 10% platform fee on non-Stripe .STL sales ($10.00 threshold or 1st of month). Add a card on file to unlock publishing.</div>' +
+          '<button id="btnDesGateAddCard" class="btn btn-cta btn-sm" type="button" style="width:auto;padding:7px 14px;white-space:nowrap">Add Billing Card</button>';
+        var gBtn = document.getElementById('btnDesGateAddCard');
+        if (gBtn) {
+          gBtn.addEventListener('click', function () {
+            if (typeof setDesignerSubTab === 'function') setDesignerSubTab('payouts');
+            openDesignerBillingCardForm();
+          });
+        }
+      } else if (status === 'paused') {
+        gateEl.className = 'des-billing-gate danger';
+        gateEl.style.display = 'flex';
+        gateEl.innerHTML =
+          '<div><strong>Storefront Paused (Overdue Platform Fees: $' + acc.toFixed(2) + ')</strong> - Your .STL sales and publishing are paused pending settlement with ' + escapeHtml(entity) + '.</div>' +
+          '<button id="btnDesGateResolve" class="btn btn-cta btn-sm" type="button" style="width:auto;padding:7px 14px;white-space:nowrap">Update Card / Pay Now</button>';
+        var rBtn = document.getElementById('btnDesGateResolve');
+        if (rBtn) {
+          rBtn.addEventListener('click', function () {
+            if (typeof setDesignerSubTab === 'function') setDesignerSubTab('payouts');
+            openDesignerBillingCardForm();
+          });
+        }
+      } else if (status === 'past_due') {
+        gateEl.className = 'des-billing-gate danger';
+        gateEl.style.display = 'flex';
+        gateEl.innerHTML =
+          '<div><strong>Platform Fee Payment Past Due ($' + acc.toFixed(2) + ')</strong> - Update your billing card within <strong>' + (b.days_until_pause || 0) + ' day(s)</strong> before your listings auto-pause.</div>' +
+          '<button id="btnDesGateFix" class="btn btn-cta btn-sm" type="button" style="width:auto;padding:7px 14px;white-space:nowrap">Fix Billing Card</button>';
+        var fBtn = document.getElementById('btnDesGateFix');
+        if (fBtn) {
+          fBtn.addEventListener('click', function () {
+            if (typeof setDesignerSubTab === 'function') setDesignerSubTab('payouts');
+            openDesignerBillingCardForm();
+          });
+        }
+      } else {
+        gateEl.style.display = 'none';
+      }
+    }
+
+    if (savedRow) {
+      if (b.has_card) {
+        savedRow.style.display = 'flex';
+        savedRow.className = 'des-billing-saved' + (status === 'past_due' || status === 'paused' ? ' warn' : '');
+        var termsDate = b.terms_accepted_at ? new Date(b.terms_accepted_at * 1000).toLocaleDateString() : 'Active';
+        savedRow.innerHTML =
+          '<div>' +
+            '<strong>' + escapeHtml(b.card_summary || 'Card on file') + '</strong>' +
+            '<div style="font-size:0.73rem;color:var(--text-3);margin-top:2px">Authorized for ' + escapeHtml(entity) + ' off-session billing on ' + escapeHtml(termsDate) + '</div>' +
+          '</div>' +
+          '<div style="text-align:right;font-size:0.76rem">' +
+            '<div>Accrued Balance: <strong class="num">$' + acc.toFixed(2) + '</strong> / $' + Number(b.threshold_usd || 10).toFixed(2) + ' auto-bill</div>' +
+            '<div style="color:var(--text-3)">Stripe Auto-Collected: $' + Number(b.collected_at_checkout_usd || 0).toFixed(2) + ' &middot; Post-Billed Paid: $' + Number(b.billed_paid_usd || 0).toFixed(2) + '</div>' +
+          '</div>';
+      } else {
+        savedRow.style.display = 'none';
+      }
+    }
+
+    if (ledgerWrap) {
+      var ledger = b.ledger || [];
+      var invoices = b.invoices || [];
+      if (!ledger.length && !invoices.length) {
+        ledgerWrap.innerHTML =
+          '<div class="des-ledger-section-title">Platform Fee Audit Ledger (' + escapeHtml(entity) + ' - 10% .STL Fee)</div>' +
+          '<div style="color:var(--text-3);font-size:0.8rem">No .STL platform fee entries recorded yet. Every .STL sale logs its original transaction/invoice reference here for transparent billing and dispute protection.</div>';
+      } else {
+        var lHtml = '<div class="des-ledger-section-title">Platform Fee Audit Ledger (' + escapeHtml(entity) + ' - 10% .STL Fee)</div>';
+        lHtml += ledger.map(function (r) {
+          var st = String(r.billing_status || 'accrued');
+          var pillCls = st === 'paid' || st === 'collected_at_checkout' ? 'green' : (st === 'failed' ? 'red' : 'warn');
+          var pillTxt = st === 'collected_at_checkout' ? 'Collected via Stripe' : (st === 'paid' ? 'Billed & Paid' : (st === 'failed' ? 'Billing Failed' : 'Accrued'));
+          var origRef = r.original_payment_ref || r.original_invoice_ref || r.license_id;
+          return (
+            '<div class="des-ledger-row">' +
+              '<div>' +
+                '<strong>' + escapeHtml(r.item_name || r.design_key) + '</strong>' +
+                ' <span style="font-size:0.72rem;color:var(--text-3)">(' + escapeHtml(r.designer_handle || '') + ')</span>' +
+                '<div class="mono" style="font-size:0.7rem;color:var(--text-3);margin-top:2px">Tx Ref: ' + escapeHtml(origRef) + ' &middot; Rail: ' + escapeHtml(r.payment_rail || '') + '</div>' +
+              '</div>' +
+              '<div style="text-align:right">' +
+                '<span class="badge ' + pillCls + '">' + pillTxt + '</span>' +
+                '<div class="num" style="font-size:0.75rem;margin-top:3px">Fee: <strong>$' + Number(r.fee_usd || 0).toFixed(2) + '</strong> <span style="color:var(--text-3)">(10% of $' + Number(r.gross_usd || 0).toFixed(2) + ')</span></div>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+        if (invoices.length) {
+          lHtml += '<div class="des-ledger-section-title" style="margin-top:16px">Billing Invoices (' + escapeHtml(entity) + ')</div>';
+          lHtml += invoices.map(function (inv) {
+            var ok = inv.status === 'paid';
+            return (
+              '<div class="des-ledger-row">' +
+                '<div>' +
+                  '<strong class="mono">' + escapeHtml(inv.invoice_id) + '</strong> &middot; ' + escapeHtml(inv.card_summary || '') +
+                  '<div style="font-size:0.72rem;color:var(--text-3);margin-top:2px">' + (inv.line_count || 0) + ' sale(s) &middot; Trigger: ' + escapeHtml(inv.trigger_reason || '') +
+                  (inv.stripe_payment_intent_id ? (' &middot; PI: ' + escapeHtml(inv.stripe_payment_intent_id)) : '') +
+                  (inv.failure_reason ? (' &middot; ' + escapeHtml(inv.failure_reason)) : '') + '</div>' +
+                '</div>' +
+                '<div style="text-align:right">' +
+                  '<span class="badge ' + (ok ? 'green' : 'red') + '">' + (ok ? 'Paid' : 'Failed') + '</span>' +
+                  '<div class="num" style="font-size:0.8rem;font-weight:700;margin-top:3px">$' + Number(inv.amount_usd || 0).toFixed(2) + '</div>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join('');
+        }
+        ledgerWrap.innerHTML = lHtml;
+      }
+    }
+  }
+
+  async function openDesignerBillingCardForm() {
+    var form = document.getElementById('desBillingCardForm');
+    if (!form) return;
+    form.style.display = 'block';
+    var modeNote = document.getElementById('desBillingModeNote');
+    var stripeWrap = document.getElementById('desStripeCardMountWrap');
+    var sbWrap = document.getElementById('desSandboxCardFields');
+    if (modeNote) modeNote.textContent = 'Preparing secure card authorization with Adosia (LoboLoco LLC)...';
+    try {
+      var si = await api('/api/designer/billing/setup-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      _desSetupIntent = si;
+      if (!si.sandbox && si.publishable_key && si.client_secret) {
+        if (sbWrap) sbWrap.style.display = 'none';
+        if (stripeWrap) stripeWrap.style.display = 'block';
+        if (modeNote) modeNote.textContent = 'Live Stripe Card Vault - Your card is vaulted directly by Stripe for off-session 10% platform fee billing. Adosia never stores raw card numbers.';
+        var StripeFn = await loadStripeJs();
+        if (!_desStripeObj) _desStripeObj = StripeFn(si.publishable_key);
+        if (!_desStripeCardEl) {
+          var elements = _desStripeObj.elements();
+          _desStripeCardEl = elements.create('card', {
+            style: { base: { color: '#e2e8f0', fontSize: '15px', '::placeholder': { color: '#94a3b8' } } },
+          });
+          _desStripeCardEl.mount('#desStripeCardElement');
+        }
+      } else {
+        if (stripeWrap) stripeWrap.style.display = 'none';
+        if (sbWrap) sbWrap.style.display = 'grid';
+        if (modeNote) modeNote.textContent = 'Staging / Testnet Billing Card Setup - Authorizes a test billing card on file for LoboLoco LLC off-session post-billing (switches automatically to live Stripe Elements when STRIPE_SECRET_KEY & STRIPE_PUBLISHABLE_KEY are set).';
+      }
+    } catch (err) {
+      if (modeNote) modeNote.textContent = 'Error initializing card setup: ' + err.message;
+    }
+  }
+
+  var btnToggleCard = document.getElementById('btnDesToggleCardForm');
+  if (btnToggleCard) {
+    btnToggleCard.addEventListener('click', function () {
+      var form = document.getElementById('desBillingCardForm');
+      if (form && form.style.display === 'block') {
+        form.style.display = 'none';
+      } else {
+        openDesignerBillingCardForm();
+      }
+    });
+  }
+  var btnCancelCard = document.getElementById('btnDesCancelCardForm');
+  if (btnCancelCard) {
+    btnCancelCard.addEventListener('click', function () {
+      var form = document.getElementById('desBillingCardForm');
+      if (form) form.style.display = 'none';
+    });
+  }
+  var desBillingCardFormEl = document.getElementById('desBillingCardForm');
+  if (desBillingCardFormEl) {
+    desBillingCardFormEl.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var chk = document.getElementById('desBillingTermsChk');
+      if (!chk || !chk.checked) {
+        toast('Please check the authorization box to save your billing card.', 'err');
+        return;
+      }
+      var btnSave = document.getElementById('btnDesSaveBillingCard');
+      if (btnSave) { btnSave.disabled = true; btnSave.textContent = 'Authorizing...'; }
+      try {
+        var payload = {
+          terms_accepted: true,
+          customer_id: (_desSetupIntent && _desSetupIntent.customer_id) || '',
+        };
+        if (_desSetupIntent && !_desSetupIntent.sandbox && _desStripeObj && _desStripeCardEl) {
+          var resSi = await _desStripeObj.confirmCardSetup(_desSetupIntent.client_secret, {
+            payment_method: { card: _desStripeCardEl },
+          });
+          if (resSi.error) throw new Error(resSi.error.message || 'Stripe card authorization failed.');
+          payload.payment_method_id = resSi.setupIntent && resSi.setupIntent.payment_method;
+        } else {
+          payload.card_brand = (document.getElementById('desCardBrand') && document.getElementById('desCardBrand').value) || 'visa';
+          payload.card_last4 = (document.getElementById('desCardLast4') && document.getElementById('desCardLast4').value.trim()) || '4242';
+          payload.card_exp = (document.getElementById('desCardExp') && document.getElementById('desCardExp').value.trim()) || '12/29';
+        }
+        var saved = await api('/api/designer/billing/confirm-card', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        desBillingCardFormEl.style.display = 'none';
+        renderDesignerBilling(saved.billing);
+        toast('Billing card saved for Adosia (LoboLoco LLC) - publishing unlocked!', 'ok');
+        loadDesignerPayouts();
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save Billing Card'; }
+      }
+    });
+  }
+
+  async function handleDesignerPayFeesNow() {
+    try {
+      var res = await api('/api/designer/billing/pay-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (res.billing) renderDesignerBilling(res.billing);
+      toast('Accrued platform fees paid to Adosia (LoboLoco LLC)!', 'ok');
+      loadDesignerEarnings();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+  var btnPayFees1 = document.getElementById('btnDesPayFeesNow');
+  if (btnPayFees1) btnPayFees1.addEventListener('click', handleDesignerPayFeesNow);
+  var btnPayFees2 = document.getElementById('btnDesPayFeesNowTop');
+  if (btnPayFees2) btnPayFees2.addEventListener('click', handleDesignerPayFeesNow);
 
   async function loadDesignerPayouts() {
     if (!state.authUser) return;
     try {
       var res = await api('/api/designer/payouts');
       var p = res.payouts || {};
+      var bInfo = res.billing || null;
+      if (bInfo) renderDesignerBilling(bInfo);
       var cAddrEl = document.getElementById('desPayoutCardanoAddr');
       var desAddrEl = document.getElementById('desAddress');
       var stEl = document.getElementById('desStripeId');
@@ -3464,13 +3764,18 @@
       }
       var payPill = document.getElementById('desTabPill-payouts');
       if (payPill) {
-        var liveCnt = (savedCardano ? 1 : 0) + (p.has_riverark ? 1 : 0) + (p.has_stripe ? 1 : 0);
-        if (liveCnt > 0) {
+        if (bInfo && (bInfo.billing_status === 'paused' || bInfo.billing_status === 'past_due')) {
+          payPill.style.display = 'inline-flex';
+          payPill.className = 'shop-tab-pill warn';
+          payPill.textContent = bInfo.billing_status === 'paused' ? 'Paused' : 'Past Due';
+        } else if (bInfo && !bInfo.has_card) {
+          payPill.style.display = 'inline-flex';
+          payPill.className = 'shop-tab-pill warn';
+          payPill.textContent = 'Card Req';
+        } else {
           payPill.style.display = 'inline-flex';
           payPill.className = 'shop-tab-pill ok';
           payPill.innerHTML = '&#10003;';
-        } else {
-          payPill.style.display = 'none';
         }
       }
     } catch (_) {}
@@ -3529,6 +3834,7 @@
     }
     try {
       var data = await api('/api/designer/earnings');
+      if (data.billing) renderDesignerBilling(data.billing);
       var adaTot = Number(data.total_royalties_ada || 0);
       var licTot = Number(data.total_license_sales_usd || 0);
       var txTot = Number(data.total_cardano_txs || 0);

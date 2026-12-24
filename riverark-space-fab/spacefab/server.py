@@ -51,7 +51,13 @@ from .stl_catalog import (
     validate_stl_preflight,
 )
 from .stripe_client import (
+    BILLING_ENTITY_NAME,
+    BILLING_MONTHLY_MIN_USD,
+    BILLING_PAST_DUE_GRACE_SECONDS,
+    BILLING_THRESHOLD_USD,
     DEFAULT_PLATFORM_FEE_PCT,
+    STL_PLATFORM_FEE_PCT,
+    SandboxStripeClient,
     StripeConnectError,
     compute_dual_rail_pricing,
     get_stripe_client,
@@ -2160,6 +2166,11 @@ class SpaceFabApp:
             raise ValueError(f"Designer has not enabled {tier} .STL downloads for this design.")
 
         designer_uid = str(item.get("designer_user_id") or "").strip()
+        billing_uid = self._resolve_billing_user_id(designer_uid, str(item.get("designer_handle") or ""))
+        if billing_uid and billing_uid != "riverark_official":
+            binfo = self.db.get_designer_billing(billing_uid)
+            if binfo.get("billing_status") == "paused":
+                raise ValueError("This designer's .STL storefront is temporarily paused pending account billing verification.")
         payouts = self.db.get_designer_payouts(designer_uid, include_secrets=True) if designer_uid else {}
         currency = str(payouts.get("designer_currency") or "USD").upper()
         dual = compute_dual_rail_pricing(price_usd)
@@ -2272,6 +2283,17 @@ class SpaceFabApp:
             )
 
         total_usd = round(sum(r["price_usd"] for r in resolved), 2)
+        for r in resolved:
+            b_uid = self._resolve_billing_user_id(
+                str(r["item"].get("designer_user_id") or ""),
+                str(r["item"].get("designer_handle") or ""),
+            )
+            if b_uid and b_uid != "riverark_official":
+                binfo = self.db.get_designer_billing(b_uid)
+                if binfo.get("billing_status") == "paused":
+                    raise ValueError(
+                        f"Downloads for {r['item'].get('name', r['design_key'])} are temporarily paused pending creator billing verification."
+                    )
         first_uid = str(resolved[0]["item"].get("designer_user_id") or "").strip()
         same_designer = all(str(r["item"].get("designer_user_id") or "").strip() == first_uid for r in resolved)
         payouts = self.db.get_designer_payouts(first_uid, include_secrets=True) if (same_designer and first_uid) else {}
@@ -2433,7 +2455,7 @@ class SpaceFabApp:
         payouts = self.db.get_designer_payouts(str(rec.get("designer_user_id") or ""), include_secrets=True)
         dual = compute_dual_rail_pricing(total_usd)
         card_total = float(dual["card_total_usd"])
-        app_fee = round(total_usd * DEFAULT_PLATFORM_FEE_PCT, 2)
+        app_fee = round(total_usd * STL_PLATFORM_FEE_PCT, 2)
         stripe = get_stripe_client(stripe_account_id=str(payouts.get("designer_stripe_account_id") or ""))
         desc = (
             f"Adosia .STL Cart ({len(batch_rows)} lifetime licenses)"
@@ -2453,6 +2475,7 @@ class SpaceFabApp:
                 payment_rail=f"stripe_{card_method}",
                 stripe_payment_intent_id=str(intent.get("payment_intent_id") or ""),
             )
+            self._record_license_fees_and_maybe_bill(rec, provider_ref=str(intent.get("payment_intent_id") or ""))
         payload = self._format_license_checkout_payload(rec, payouts)
         payload["stripe_intent"] = intent
         return payload
@@ -2495,6 +2518,7 @@ class SpaceFabApp:
                 payment_rail="cardano_ado",
                 stripe_payment_intent_id=f"ado:{verified['tx_hash']}",
             )
+            self._record_license_fees_and_maybe_bill(rec, provider_ref=f"ado:{verified['tx_hash']}")
             payload = self._format_license_checkout_payload(rec)
             payload["ado_verification"] = verified
             return payload
@@ -2504,6 +2528,7 @@ class SpaceFabApp:
                 payment_rail="cardano_ado_sandbox",
                 stripe_payment_intent_id=f"ado_sandbox:{clean_tx or license_id}",
             )
+            self._record_license_fees_and_maybe_bill(rec, provider_ref=f"ado_sandbox:{clean_tx or license_id}")
             return self._format_license_checkout_payload(rec)
         raise ValueError("ADO deposit wallet is not configured yet on this server. Set ADOSIA_ADO_DEPOSIT_ADDRESS.")
 
@@ -2515,6 +2540,7 @@ class SpaceFabApp:
         if str(payouts.get("designer_riverark_api_key") or "").strip():
             raise ValueError("Sandbox confirm is disabled when the designer has a live riverArk key.")
         rec = self.db.mark_digital_license_paid(license_id, payment_rail="riverark")
+        self._record_license_fees_and_maybe_bill(rec, provider_ref=str(rec.get("invoice_ref") or license_id))
         return self._format_license_checkout_payload(rec, payouts, is_sandbox=True)
 
     def poll_license_status(self, license_id: str) -> Dict[str, Any]:
@@ -2529,10 +2555,279 @@ class SpaceFabApp:
                     st = client.get_invoice_status(str(rec["invoice_ref"]))
                     st_data = st.get("data") if isinstance(st.get("data"), dict) else st
                     if str(st_data.get("status") or "").lower() in ("paid", "settled", "completed"):
-                        rec = self.db.mark_digital_license_paid(license_id, payment_rail="riverark")
+                        prov_id = str(st_data.get("provider_invoice_id") or rec.get("invoice_ref") or "")
+                        rec = self.db.mark_digital_license_paid(
+                            license_id,
+                            payment_rail="riverark",
+                            stripe_payment_intent_id=prov_id,
+                        )
+                        self._record_license_fees_and_maybe_bill(rec, provider_ref=prov_id)
                 except Exception:
                     pass
         return self._format_license_checkout_payload(rec, payouts)
+
+    # ------------------------------------------------------------------
+    # Designer Platform Fee Post-Billing (Adosia / LoboLoco LLC)
+    # ------------------------------------------------------------------
+
+    def _resolve_billing_user_id(self, designer_user_id: str, designer_handle: str = "") -> str:
+        """Resolve which user account owes Adosia (LoboLoco LLC) 10% platform fees.
+
+        All designers (including RiverArk Official) pay the 10% platform fee to LoboLoco LLC.
+        When a built-in RiverArk Official design has no explicit designer_user_id, map it to
+        the configured RiverArk admin user (first ADOSIA_ADMIN_EMAILS account in DB) if present,
+        or 'riverark_official' otherwise.
+        """
+        uid = str(designer_user_id or "").strip()
+        if uid:
+            return uid
+        handle = str(designer_handle or "").strip().lower()
+        if handle == "riverark official" or not handle:
+            raw_admins = os.environ.get("ADOSIA_ADMIN_EMAILS", "")
+            for em in [x.strip().lower() for x in raw_admins.split(",") if x.strip()]:
+                u = self.db.get_user_by_email(em)
+                if u and u.get("user_id"):
+                    return str(u["user_id"])
+            return "riverark_official"
+        return ""
+
+    def _record_license_fees_and_maybe_bill(self, rec: Dict[str, Any], provider_ref: str = "") -> None:
+        """Record 10% platform fee ledger items for all licenses in a paid batch and auto-charge at $10.00 threshold."""
+        rows = self._license_batch_rows(rec)
+        touched_designers = set()
+        for r in rows:
+            if r.get("payment_status") != "paid":
+                continue
+            b_uid = self._resolve_billing_user_id(
+                str(r.get("designer_user_id") or ""),
+                str(r.get("designer_handle") or ""),
+            )
+            entry = self.db.record_license_platform_fee(
+                r,
+                fee_pct=STL_PLATFORM_FEE_PCT,
+                designer_user_id_override=b_uid,
+                provider_ref=provider_ref or str(r.get("stripe_payment_intent_id") or r.get("invoice_ref") or ""),
+            )
+            if entry and entry.get("billing_status") == "accrued" and b_uid:
+                touched_designers.add(b_uid)
+
+        for uid in touched_designers:
+            try:
+                unpaid = self.db.list_unpaid_fee_rows(uid)
+                total_unpaid = round(sum(float(x.get("fee_usd") or 0.0) for x in unpaid), 2)
+                if total_unpaid >= BILLING_THRESHOLD_USD:
+                    self.charge_designer_accrued_fees(
+                        uid,
+                        trigger_reason="threshold",
+                        min_amount_usd=BILLING_THRESHOLD_USD,
+                    )
+            except Exception:
+                # Never break buyer download unlock if off-session card billing fails (recorded as past_due)
+                pass
+
+    def get_designer_billing_summary(self, user_id: str, include_all_for_admin: bool = False) -> Dict[str, Any]:
+        info = self.db.get_designer_billing(user_id, include_all_for_admin=include_all_for_admin)
+        info["billing_entity"] = BILLING_ENTITY_NAME
+        info["fee_pct"] = round(STL_PLATFORM_FEE_PCT * 100.0, 2)
+        info["threshold_usd"] = BILLING_THRESHOLD_USD
+        info["monthly_min_usd"] = BILLING_MONTHLY_MIN_USD
+        info["grace_days"] = int(BILLING_PAST_DUE_GRACE_SECONDS // 86400)
+        info["stripe_live"] = bool(os.environ.get("STRIPE_SECRET_KEY", "").strip())
+        info["stripe_publishable_key"] = os.environ.get("STRIPE_PUBLISHABLE_KEY", "").strip()
+        return info
+
+    def create_designer_billing_setup_intent(self, user: Dict[str, Any]) -> Dict[str, Any]:
+        uid = str(user["user_id"])
+        stripe = get_stripe_client(stripe_account_id="")
+        b = self.db.get_designer_billing(uid)
+        cus_id = str(b.get("stripe_customer_id") or "").strip()
+        if not cus_id or (not isinstance(stripe, SandboxStripeClient) and cus_id.startswith("cus_sandbox_")):
+            cus = stripe.create_customer(
+                email=str(user.get("email") or ""),
+                name=str(user.get("display_name") or user.get("default_designer_handle") or ""),
+                user_id=uid,
+            )
+            cus_id = str(cus.get("customer_id") or "")
+            if cus_id:
+                self.db.set_designer_stripe_customer(uid, cus_id)
+        si = stripe.create_setup_intent(customer_id=cus_id, user_id=uid)
+        si["billing_entity"] = BILLING_ENTITY_NAME
+        si["fee_pct"] = round(STL_PLATFORM_FEE_PCT * 100.0, 2)
+        si["threshold_usd"] = BILLING_THRESHOLD_USD
+        si["monthly_min_usd"] = BILLING_MONTHLY_MIN_USD
+        return si
+
+    def confirm_designer_billing_card(
+        self,
+        user: Dict[str, Any],
+        body: Dict[str, Any],
+        client_ip: str = "",
+    ) -> Dict[str, Any]:
+        uid = str(user["user_id"])
+        if not bool(body.get("terms_accepted")):
+            raise ValueError(
+                f"You must authorize {BILLING_ENTITY_NAME} to bill your card on file for 10% platform fees."
+            )
+        stripe = get_stripe_client(stripe_account_id="")
+        b = self.db.get_designer_billing(uid)
+        cus_id = str(body.get("customer_id") or b.get("stripe_customer_id") or "").strip()
+        if not cus_id:
+            cus = stripe.create_customer(
+                email=str(user.get("email") or ""),
+                name=str(user.get("display_name") or ""),
+                user_id=uid,
+            )
+            cus_id = str(cus.get("customer_id") or "")
+        pm_id = str(body.get("payment_method_id") or "").strip()
+        if not isinstance(stripe, SandboxStripeClient):
+            if not pm_id or not pm_id.startswith("pm_"):
+                raise ValueError("A verified Stripe payment method (pm_...) is required.")
+            pm = stripe.get_payment_method(pm_id)
+            brand = pm["brand"]
+            last4 = pm["last4"]
+            exp = pm["exp"]
+            if pm.get("customer_id"):
+                cus_id = pm["customer_id"]
+        else:
+            pm_id = pm_id or ("pm_sandbox_" + secrets.token_hex(8))
+            brand = str(body.get("card_brand") or "visa").strip().lower()
+            raw_last4 = "".join(ch for ch in str(body.get("card_last4") or "4242") if ch.isdigit())
+            last4 = (raw_last4[-4:] if len(raw_last4) >= 4 else "4242")
+            exp = str(body.get("card_exp") or "12/29").strip()[:7]
+
+        saved = self.db.save_designer_billing_card(
+            uid,
+            customer_id=cus_id,
+            payment_method_id=pm_id,
+            card_brand=brand,
+            card_last4=last4,
+            card_exp=exp,
+            terms_ip=client_ip,
+        )
+        # If the designer was past_due or paused and just updated their card, immediately try to settle overdue fees
+        auto_invoice = None
+        if saved.get("billing_status") in ("past_due", "paused") and float(saved.get("accrued_fee_usd") or 0.0) >= 0.50:
+            try:
+                auto_invoice = self.charge_designer_accrued_fees(uid, trigger_reason="card_updated", min_amount_usd=0.50)
+            except Exception:
+                pass
+        return {
+            "billing": self.get_designer_billing_summary(uid),
+            "auto_invoice": auto_invoice,
+        }
+
+    def charge_designer_accrued_fees(
+        self,
+        designer_user_id: str,
+        *,
+        trigger_reason: str = "manual",
+        min_amount_usd: float = 0.50,
+    ) -> Optional[Dict[str, Any]]:
+        uid = str(designer_user_id or "").strip()
+        if not uid:
+            return None
+        b = self.db.get_designer_billing(uid)
+        unpaid_rows = self.db.list_unpaid_fee_rows(uid)
+        if not unpaid_rows:
+            return None
+        amount_usd = round(sum(float(r.get("fee_usd") or 0.0) for r in unpaid_rows), 2)
+        if amount_usd < max(0.50, float(min_amount_usd)):
+            return None
+        if not b.get("has_card"):
+            # No card on file yet -> mark invoice attempt failed so 7-day past-due grace clock starts
+            inv_id = f"INV-{int(time.time())}-{secrets.token_hex(3).upper()}"
+            u = self.db.get_user(uid) or {}
+            handle = str(u.get("default_designer_handle") or u.get("display_name") or unpaid_rows[0].get("designer_handle") or "Designer")
+            return self.db.record_billing_invoice_attempt(
+                invoice_id=inv_id,
+                designer_user_id=uid,
+                designer_handle=handle,
+                billing_entity=BILLING_ENTITY_NAME,
+                amount_usd=amount_usd,
+                currency=str(unpaid_rows[0].get("currency") or "USD"),
+                trigger_reason=trigger_reason,
+                card_summary="No card on file",
+                ledger_rows=unpaid_rows,
+                succeeded=False,
+                failure_reason="No billing credit card on file.",
+            )
+
+        stripe = get_stripe_client(stripe_account_id="")
+        inv_id = f"INV-{int(time.time())}-{secrets.token_hex(3).upper()}"
+        u = self.db.get_user(uid) or {}
+        handle = str(u.get("default_designer_handle") or u.get("display_name") or unpaid_rows[0].get("designer_handle") or "Designer")
+        orig_refs = ",".join(
+            [str(r.get("original_invoice_ref") or r.get("license_id")) for r in unpaid_rows[:12]]
+        )[:450]
+        desc = f"{BILLING_ENTITY_NAME} 10% .STL Platform Fees ({len(unpaid_rows)} sales) - {inv_id}"
+        try:
+            pi = stripe.charge_off_session(
+                customer_id=str(b["stripe_customer_id"]),
+                payment_method_id=str(b["payment_method_id"]),
+                amount_usd=amount_usd,
+                invoice_id=inv_id,
+                description=desc,
+                metadata={
+                    "designer_user_id": uid,
+                    "designer_handle": handle[:80],
+                    "tx_count": str(len(unpaid_rows)),
+                    "original_refs": orig_refs,
+                    "trigger_reason": trigger_reason,
+                },
+                currency="usd",
+            )
+            ok = str(pi.get("status") or "").lower() == "succeeded"
+            return self.db.record_billing_invoice_attempt(
+                invoice_id=inv_id,
+                designer_user_id=uid,
+                designer_handle=handle,
+                billing_entity=BILLING_ENTITY_NAME,
+                amount_usd=amount_usd,
+                currency="USD",
+                trigger_reason=trigger_reason,
+                card_summary=str(b.get("card_summary") or ""),
+                ledger_rows=unpaid_rows,
+                succeeded=ok,
+                stripe_payment_intent_id=str(pi.get("payment_intent_id") or ""),
+                failure_reason="" if ok else f"Stripe payment status: {pi.get('status')}",
+            )
+        except Exception as exc:
+            return self.db.record_billing_invoice_attempt(
+                invoice_id=inv_id,
+                designer_user_id=uid,
+                designer_handle=handle,
+                billing_entity=BILLING_ENTITY_NAME,
+                amount_usd=amount_usd,
+                currency="USD",
+                trigger_reason=trigger_reason,
+                card_summary=str(b.get("card_summary") or ""),
+                ledger_rows=unpaid_rows,
+                succeeded=False,
+                failure_reason=str(exc),
+            )
+
+    def run_designer_billing_sweep(self, force_monthly: bool = False) -> Dict[str, Any]:
+        """Auto-pause 7-day past-due accounts and bill designers at $10 threshold or 1st-of-month ($1 min)."""
+        paused_count = self.db.refresh_past_due_pauses(grace_seconds=BILLING_PAST_DUE_GRACE_SECONDS)
+        is_first_of_month = time.gmtime().tm_mday == 1
+        use_monthly = bool(force_monthly or is_first_of_month)
+        min_amt = BILLING_MONTHLY_MIN_USD if use_monthly else BILLING_THRESHOLD_USD
+        reason = "monthly" if use_monthly else "threshold"
+        designer_ids = self.db.list_designer_ids_with_unpaid_fees()
+        results: List[Dict[str, Any]] = []
+        for uid in designer_ids:
+            inv = self.charge_designer_accrued_fees(uid, trigger_reason=reason, min_amount_usd=min_amt)
+            if inv:
+                results.append(inv)
+        return {
+            "paused_count": paused_count,
+            "monthly_sweep": use_monthly,
+            "min_threshold_usd": min_amt,
+            "invoices_attempted": len(results),
+            "invoices_paid": sum(1 for r in results if r.get("status") == "paid"),
+            "invoices_failed": sum(1 for r in results if r.get("status") != "paid"),
+            "invoices": results,
+        }
 
 
 _SITEMAP_CACHE: Dict[str, Tuple[Tuple[str, int, int], bytes]] = {}
@@ -3961,7 +4256,29 @@ def make_handler(app: SpaceFabApp):
                     user = self._require_signed_in()
                     if not user:
                         return
-                    self._send_json(200, {"payouts": app.db.get_designer_payouts(user["user_id"], include_secrets=False)})
+                    self._send_json(
+                        200,
+                        {
+                            "payouts": app.db.get_designer_payouts(user["user_id"], include_secrets=False),
+                            "billing": app.get_designer_billing_summary(
+                                user["user_id"], include_all_for_admin=self._is_admin()
+                            ),
+                        },
+                    )
+                    return
+
+                if path == "/api/designer/billing":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    self._send_json(
+                        200,
+                        {
+                            "billing": app.get_designer_billing_summary(
+                                user["user_id"], include_all_for_admin=self._is_admin()
+                            )
+                        },
+                    )
                     return
 
                 if path == "/api/my-licenses":
@@ -4022,6 +4339,11 @@ def make_handler(app: SpaceFabApp):
                     atts = app.db.list_attestations()
                     lic_sales = app.db.list_designer_license_sales(user["user_id"] if user and not self._is_admin() else "")
                     safe_sales = [{k: v for k, v in s.items() if k != "download_token"} for s in lic_sales]
+                    billing = (
+                        app.get_designer_billing_summary(user["user_id"], include_all_for_admin=self._is_admin())
+                        if user
+                        else None
+                    )
                     self._send_json(
                         200,
                         {
@@ -4031,6 +4353,7 @@ def make_handler(app: SpaceFabApp):
                             "license_sales": safe_sales,
                             "total_license_sales_count": len(safe_sales),
                             "total_license_sales_usd": round(sum(float(s.get("price_usd") or 0.0) for s in safe_sales), 2),
+                            "billing": billing,
                         },
                     )
                     return
@@ -4461,6 +4784,18 @@ def make_handler(app: SpaceFabApp):
                         )
                         return
                     if user:
+                        binfo = app.db.get_designer_billing(user["user_id"])
+                        if not binfo.get("can_publish"):
+                            msg = (
+                                f"Your designer listings are paused due to an overdue platform fee balance owed to {BILLING_ENTITY_NAME}. Update your billing card in Payouts & Billing to resume publishing."
+                                if binfo.get("billing_status") == "paused"
+                                else f"A billing credit card on file is required before publishing designs on Adosia ({BILLING_ENTITY_NAME} 10% platform fee post-billing). Add your card under Payouts & Billing."
+                            )
+                            self._send_json(
+                                402,
+                                {"error": msg, "billing_card_required": True, "billing_status": binfo.get("billing_status")},
+                            )
+                            return
                         if "designer" not in user.get("roles", []):
                             user = app.db.grant_user_role(user["user_id"], "designer")
                         if not str(body.get("designer_handle") or "").strip() and user.get("default_designer_handle"):
@@ -4537,6 +4872,17 @@ def make_handler(app: SpaceFabApp):
                     user = self._require_signed_in()
                     if not user:
                         return
+                    binfo = app.db.get_designer_billing(user["user_id"])
+                    if not binfo.get("can_publish"):
+                        self._send_json(
+                            402,
+                            {
+                                "error": f"Add an active billing credit card in Payouts & Billing before creating Design Packs ({BILLING_ENTITY_NAME} 10% platform fee billing).",
+                                "billing_card_required": True,
+                                "billing_status": binfo.get("billing_status"),
+                            },
+                        )
+                        return
                     body = self._read_json()
                     pack = app.db.create_design_pack(
                         {
@@ -4575,6 +4921,56 @@ def make_handler(app: SpaceFabApp):
                             return
                     payouts = app.db.update_designer_payouts(user["user_id"], body)
                     self._send_json(200, {"payouts": payouts, "riverark_ping": ping_result})
+                    return
+
+                if path == "/api/designer/billing/setup-intent":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    si = app.create_designer_billing_setup_intent(user)
+                    self._send_json(200, si)
+                    return
+
+                if path == "/api/designer/billing/confirm-card":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    body = self._read_json()
+                    client_ip = (
+                        self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+                        or (self.client_address[0] if self.client_address else "")
+                    )
+                    res = app.confirm_designer_billing_card(user, body, client_ip=client_ip)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/designer/billing/pay-now":
+                    user = self._require_signed_in()
+                    if not user:
+                        return
+                    inv = app.charge_designer_accrued_fees(user["user_id"], trigger_reason="manual", min_amount_usd=0.50)
+                    if not inv:
+                        self._send_json(400, {"error": "No accrued platform fee balance of at least $0.50 to pay."})
+                        return
+                    self._send_json(
+                        200 if inv.get("status") == "paid" else 402,
+                        {
+                            "invoice": inv,
+                            "billing": app.get_designer_billing_summary(
+                                user["user_id"], include_all_for_admin=self._is_admin()
+                            ),
+                            "error": inv.get("failure_reason") if inv.get("status") != "paid" else None,
+                        },
+                    )
+                    return
+
+                if path == "/api/admin/designer-billing/run-sweep":
+                    if not (self._is_admin() or self._has_admin_token()):
+                        self._send_json(403, {"error": "Admin authorization required to run billing sweep."})
+                        return
+                    body = self._read_json()
+                    summary = app.run_designer_billing_sweep(force_monthly=bool(body.get("force_monthly")))
+                    self._send_json(200, summary)
                     return
 
                 if path == "/api/designs/license-pricing":

@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card, Bitcoin, or Cash App." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261221y" />
+  <link rel="stylesheet" href="/styles.css?v=20261224a" />
 </head>
 <body>
   <header class="topbar">
@@ -662,10 +662,12 @@
           <span id="desTabPill-earnings" class="shop-tab-pill" style="display:none"></span>
         </button>
         <button id="desTabBtn-payouts" class="shop-subtab" type="button" role="tab" aria-selected="false" data-des-tab="payouts">
-          <span>Payouts</span>
+          <span>Payouts &amp; Billing</span>
           <span id="desTabPill-payouts" class="shop-tab-pill" style="display:none"></span>
         </button>
       </div>
+
+      <div id="desBillingPublishGate" class="des-billing-gate" style="display:none"></div>
 
       <!-- 1. PUBLISH DESIGN / KIT -->
       <div id="desSection-publish" class="panel shop-card des-tab-pane active" data-des-pane="publish">
@@ -870,11 +872,12 @@
       <div id="desSection-earnings" class="panel shop-card des-tab-pane" data-des-pane="earnings">
         <div class="panel-head" style="margin-bottom:14px">
           <div>
-            <h2>Creator Earnings</h2>
-            <p>Live ADA print royalties and direct lifetime .STL license sales.</p>
+            <h2>Creator Earnings &amp; Platform Fees</h2>
+            <p>Live ADA print royalties, direct .STL license sales, and Adosia (LoboLoco LLC) 10% platform fee audit ledger.</p>
           </div>
+          <button id="btnDesPayFeesNowTop" class="btn btn-cta btn-sm" type="button" style="display:none;width:auto;padding:8px 14px">Pay Accrued Fees Now</button>
         </div>
-        <div class="ops-kpi-strip" style="grid-template-columns:repeat(3,1fr);margin-bottom:16px">
+        <div class="ops-kpi-strip" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px">
           <div class="kpi-card">
             <span class="kpi-label">SHIPPED PRINTS</span>
             <strong id="desKpiTxs" class="kpi-val num blue">0</strong>
@@ -884,16 +887,80 @@
             <strong id="desKpiAda" class="kpi-val num green">0 ADA</strong>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">.STL LICENSES</span>
+            <span class="kpi-label">.STL GROSS SALES</span>
             <strong id="desKpiLicUsd" class="kpi-val num green">$0.00</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">FEES OWED (10%)</span>
+            <strong id="desKpiFeeAccrued" class="kpi-val num">$0.00</strong>
           </div>
         </div>
         <div id="designerEarningsList"></div>
+        <div id="desFeeLedgerWrap" style="margin-top:18px"></div>
       </div>
 
-      <!-- 4. CREATOR PAYOUT ACCOUNTS -->
+      <!-- 4. CREATOR PAYOUTS & BILLING -->
       <div id="desSection-payouts" class="panel shop-card des-tab-pane" data-des-pane="payouts">
-        <div class="panel-head" style="margin-bottom:14px">
+        <div class="des-billing-box" id="desBillingCardPanel">
+          <div class="des-billing-head">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h3 style="margin:0;font-size:0.98rem">Platform Fee Billing Card</h3>
+                <span id="desBillingStatusBadge" class="badge">Card Required</span>
+              </div>
+              <p style="margin:4px 0 0;font-size:0.78rem;color:var(--text-2);line-height:1.45">
+                Required before publishing designs. <strong>Adosia (LoboLoco LLC)</strong> charges a <strong>10% platform fee</strong> on all .STL sales (including RiverArk Official). Card sales settle the 10% fee automatically via Stripe; Bitcoin, Cash App &amp; ADO .STL sales are post-billed to your card on file at <strong>$10.00 accrued</strong> or on the <strong>1st of each month</strong> (min $1.00). Unpaid balances pause listings after 7 days.
+              </p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button id="btnDesToggleCardForm" class="btn btn-cta btn-sm" type="button" style="width:auto;padding:8px 14px">Add Credit Card</button>
+              <button id="btnDesPayFeesNow" class="btn btn-secondary btn-sm" type="button" style="display:none;width:auto;padding:8px 14px">Pay Balance Now</button>
+            </div>
+          </div>
+
+          <div id="desBillingSavedRow" class="des-billing-saved" style="display:none"></div>
+
+          <form id="desBillingCardForm" class="des-billing-drawer" style="display:none">
+            <div id="desBillingModeNote" class="des-billing-mode-note"></div>
+            <div id="desStripeCardMountWrap" style="display:none;margin-bottom:10px">
+              <label class="f-lbl">Credit or Debit Card (Secured by Stripe)</label>
+              <div id="desStripeCardElement" class="des-stripe-el"></div>
+            </div>
+            <div id="desSandboxCardFields" class="field-grid" style="margin-bottom:10px">
+              <div>
+                <label class="f-lbl" for="desCardBrand">Card Brand</label>
+                <select id="desCardBrand">
+                  <option value="visa" selected>Visa</option>
+                  <option value="mastercard">Mastercard</option>
+                  <option value="amex">American Express</option>
+                  <option value="discover">Discover</option>
+                </select>
+              </div>
+              <div>
+                <label class="f-lbl" for="desCardLast4">Last 4 Digits (Staging / Test)</label>
+                <input id="desCardLast4" type="text" maxlength="4" value="4242" placeholder="4242" />
+              </div>
+              <div>
+                <label class="f-lbl" for="desCardExp">Expiration (MM/YY)</label>
+                <input id="desCardExp" type="text" maxlength="5" value="12/29" placeholder="12/29" />
+              </div>
+              <div>
+                <label class="f-lbl" for="desCardHolder">Billing Contact Name</label>
+                <input id="desCardHolder" type="text" placeholder="Your name or business name" />
+              </div>
+            </div>
+            <label class="des-billing-terms">
+              <input id="desBillingTermsChk" type="checkbox" required />
+              <span>I authorize <strong>Adosia (LoboLoco LLC)</strong> to keep this payment card on file and charge it off-session for accrued 10% platform fees on non-Stripe .STL sales ($10.00 auto-bill threshold or 1st of month &ge; $1.00). Original transaction invoices, payment references, and delivery records serve as proof of sale.</span>
+            </label>
+            <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px">
+              <button id="btnDesCancelCardForm" class="btn btn-secondary btn-sm" type="button" style="width:auto">Cancel</button>
+              <button id="btnDesSaveBillingCard" class="btn btn-cta btn-sm" type="submit" style="width:auto;padding:8px 18px">Save Billing Card</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="panel-head" style="margin-bottom:14px;margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
           <div>
             <h2>Creator Payout Accounts</h2>
             <p>Receive automatic ADA print royalties on Cardano plus direct Bitcoin, Cash App &amp; Card payouts for .STL licenses.</p>
@@ -2133,8 +2200,8 @@
   </div>
 
   <script src="/riverark-qr.js"></script>
-  <script src="/stl-viewer.js?v=20261221z"></script>
-  <script type="module" src="/cardano-tx.js?v=20261221z"></script>
-  <script src="/app.js?v=20261221z"></script>
+  <script src="/stl-viewer.js?v=20261224a"></script>
+  <script type="module" src="/cardano-tx.js?v=20261224a"></script>
+  <script src="/app.js?v=20261224a"></script>
 </body>
 </html>

@@ -25,7 +25,12 @@ CARD_SURCHARGE_PCT = 0.02          # +2% credit / debit card fee
 CARD_FIXED_FEE_USD = 1.00          # +$1.00 flat card & chargeback protection fee
 RIVERARK_DISCOUNT_PCT = 0.02       # -2% instant buyer discount for Bitcoin / riverArk (offsets Strike/Cash App 1% + rewards buyer)
 RIVERARK_PLATFORM_FEE_PCT = 0.01   # 1% riverArk platform fee
-DEFAULT_PLATFORM_FEE_PCT = 0.03    # Optional Stripe Connect application_fee_amount (3%)
+DEFAULT_PLATFORM_FEE_PCT = 0.03    # Stripe Connect application_fee_amount for physical prints (3%)
+STL_PLATFORM_FEE_PCT = max(0.0, min(0.50, float(os.environ.get("ADOSIA_STL_PLATFORM_FEE_PCT", "0.10") or "0.10")))
+BILLING_ENTITY_NAME = (os.environ.get("ADOSIA_BILLING_ENTITY", "Adosia (LoboLoco LLC)") or "Adosia (LoboLoco LLC)").strip()
+BILLING_THRESHOLD_USD = max(1.0, float(os.environ.get("ADOSIA_BILLING_THRESHOLD_USD", "10.00") or "10.00"))
+BILLING_MONTHLY_MIN_USD = max(0.50, float(os.environ.get("ADOSIA_BILLING_MONTHLY_MIN_USD", "1.00") or "1.00"))
+BILLING_PAST_DUE_GRACE_SECONDS = 7 * 86400  # 7 days before pausing listings
 
 
 def compute_dual_rail_pricing(
@@ -130,6 +135,110 @@ class StripeConnectClient:
             "sandbox": False,
         }
 
+    def _platform_request(self, method: str, endpoint: str, form: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """Make a platform-level Stripe API call on Adosia (LoboLoco LLC)'s own Stripe account."""
+        headers = {"Authorization": self._auth_header()}
+        data_bytes = None
+        if form is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            data_bytes = urlparse.urlencode(form).encode("utf-8")
+        req = urlrequest.Request(
+            f"{STRIPE_API_BASE}/{endpoint.lstrip('/')}",
+            data=data_bytes,
+            headers=headers,
+            method=method.upper(),
+        )
+        try:
+            with urlrequest.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urlerror.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            raise StripeConnectError(f"Stripe API HTTP {exc.code}: {err_body[:240]}", status=exc.code) from exc
+        except urlerror.URLError as exc:
+            raise StripeConnectError(f"Could not reach Stripe API: {exc.reason}") from exc
+
+    def create_customer(self, email: str, name: str, user_id: str) -> Dict[str, Any]:
+        form: Dict[str, str] = {
+            "metadata[user_id]": str(user_id),
+            "metadata[role]": "designer",
+            "metadata[billing_entity]": BILLING_ENTITY_NAME,
+        }
+        if email:
+            form["email"] = email.strip()
+        if name:
+            form["name"] = name.strip()[:120]
+        data = self._platform_request("POST", "customers", form)
+        return {"customer_id": str(data.get("id") or ""), "sandbox": False}
+
+    def create_setup_intent(self, customer_id: str, user_id: str) -> Dict[str, Any]:
+        form: Dict[str, str] = {
+            "customer": customer_id,
+            "usage": "off_session",
+            "payment_method_types[0]": "card",
+            "description": f"{BILLING_ENTITY_NAME} Designer Platform Fee Billing Card",
+            "metadata[user_id]": str(user_id),
+            "metadata[billing_entity]": BILLING_ENTITY_NAME,
+        }
+        data = self._platform_request("POST", "setup_intents", form)
+        return {
+            "setup_intent_id": str(data.get("id") or ""),
+            "client_secret": str(data.get("client_secret") or ""),
+            "customer_id": customer_id,
+            "publishable_key": os.environ.get("STRIPE_PUBLISHABLE_KEY", "").strip(),
+            "sandbox": False,
+        }
+
+    def get_payment_method(self, payment_method_id: str) -> Dict[str, Any]:
+        data = self._platform_request("GET", f"payment_methods/{urlparse.quote(payment_method_id, safe='')}")
+        card = data.get("card") or {}
+        exp_m = int(card.get("exp_month") or 0)
+        exp_y = int(card.get("exp_year") or 0)
+        exp_str = f"{exp_m:02d}/{str(exp_y)[-2:]}" if (exp_m and exp_y) else ""
+        return {
+            "payment_method_id": str(data.get("id") or payment_method_id),
+            "brand": str(card.get("brand") or "card").lower(),
+            "last4": str(card.get("last4") or "0000"),
+            "exp": exp_str,
+            "customer_id": str(data.get("customer") or ""),
+            "sandbox": False,
+        }
+
+    def charge_off_session(
+        self,
+        customer_id: str,
+        payment_method_id: str,
+        amount_usd: float,
+        invoice_id: str,
+        description: str,
+        metadata: Optional[Dict[str, str]] = None,
+        currency: str = "usd",
+    ) -> Dict[str, Any]:
+        cur = (currency or "usd").strip().lower() or "usd"
+        is_zero_dec = cur in ("jpy", "krw")
+        amount_minor = max(50, int(round(float(amount_usd)))) if is_zero_dec else max(50, int(round(float(amount_usd) * 100)))
+        form: Dict[str, str] = {
+            "amount": str(amount_minor),
+            "currency": cur,
+            "customer": customer_id,
+            "payment_method": payment_method_id,
+            "off_session": "true",
+            "confirm": "true",
+            "description": description[:220],
+            "metadata[invoice_id]": invoice_id,
+            "metadata[billing_entity]": BILLING_ENTITY_NAME,
+            "metadata[billing_type]": "designer_platform_fee",
+        }
+        for k, v in (metadata or {}).items():
+            form[f"metadata[{str(k)[:40]}]"] = str(v)[:450]
+        data = self._platform_request("POST", "payment_intents", form)
+        return {
+            "payment_intent_id": str(data.get("id") or ""),
+            "status": str(data.get("status") or "failed"),
+            "amount_usd": round(float(amount_usd), 2),
+            "currency": cur.upper(),
+            "sandbox": False,
+        }
+
 
 class SandboxStripeClient:
     """Offline test-mode Visa / Mastercard / Apple Pay simulator."""
@@ -154,6 +263,50 @@ class SandboxStripeClient:
             "stripe_account_id": self.stripe_account_id,
             "amount_usd": round(float(amount_usd), 2),
             "application_fee_usd": round(float(application_fee_usd), 2),
+            "sandbox": True,
+        }
+
+    def create_customer(self, email: str, name: str, user_id: str) -> Dict[str, Any]:
+        return {"customer_id": "cus_sandbox_" + secrets.token_hex(8), "sandbox": True}
+
+    def create_setup_intent(self, customer_id: str, user_id: str) -> Dict[str, Any]:
+        seti_id = "seti_sandbox_" + secrets.token_hex(8)
+        return {
+            "setup_intent_id": seti_id,
+            "client_secret": f"{seti_id}_secret_{secrets.token_hex(8)}",
+            "customer_id": customer_id,
+            "publishable_key": "",
+            "sandbox": True,
+        }
+
+    def get_payment_method(self, payment_method_id: str) -> Dict[str, Any]:
+        return {
+            "payment_method_id": payment_method_id or ("pm_sandbox_" + secrets.token_hex(8)),
+            "brand": "visa",
+            "last4": "4242",
+            "exp": "12/29",
+            "customer_id": "",
+            "sandbox": True,
+        }
+
+    def charge_off_session(
+        self,
+        customer_id: str,
+        payment_method_id: str,
+        amount_usd: float,
+        invoice_id: str,
+        description: str,
+        metadata: Optional[Dict[str, str]] = None,
+        currency: str = "usd",
+    ) -> Dict[str, Any]:
+        if "fail" in str(payment_method_id or "").lower():
+            raise StripeConnectError("Your card was declined (sandbox test failure).", status=402)
+        pi_id = "pi_sandbox_bill_" + secrets.token_hex(8)
+        return {
+            "payment_intent_id": pi_id,
+            "status": "succeeded",
+            "amount_usd": round(float(amount_usd), 2),
+            "currency": (currency or "usd").strip().upper() or "USD",
             "sandbox": True,
         }
 

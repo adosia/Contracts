@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -561,7 +562,61 @@ class SpaceFabDB:
                     "designer_riverark_api_key": "TEXT NOT NULL DEFAULT ''",
                     "designer_riverark_base_url": "TEXT NOT NULL DEFAULT 'https://ark.riverark.io'",
                     "designer_currency": "TEXT NOT NULL DEFAULT 'USD'",
+                    "billing_stripe_customer_id": "TEXT NOT NULL DEFAULT ''",
+                    "billing_payment_method_id": "TEXT NOT NULL DEFAULT ''",
+                    "billing_card_brand": "TEXT NOT NULL DEFAULT ''",
+                    "billing_card_last4": "TEXT NOT NULL DEFAULT ''",
+                    "billing_card_exp": "TEXT NOT NULL DEFAULT ''",
+                    "billing_terms_accepted_at": "INTEGER NOT NULL DEFAULT 0",
+                    "billing_terms_ip": "TEXT NOT NULL DEFAULT ''",
+                    "billing_status": "TEXT NOT NULL DEFAULT 'none'",
+                    "billing_past_due_since": "INTEGER NOT NULL DEFAULT 0",
                 },
+            )
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS designer_fee_ledger (
+                    ledger_id TEXT PRIMARY KEY,
+                    designer_user_id TEXT NOT NULL DEFAULT '',
+                    designer_handle TEXT NOT NULL DEFAULT '',
+                    license_id TEXT NOT NULL UNIQUE,
+                    design_key TEXT NOT NULL DEFAULT '',
+                    item_name TEXT NOT NULL DEFAULT '',
+                    license_tier TEXT NOT NULL DEFAULT 'personal',
+                    gross_usd REAL NOT NULL DEFAULT 0.0,
+                    fee_pct REAL NOT NULL DEFAULT 0.10,
+                    fee_usd REAL NOT NULL DEFAULT 0.0,
+                    currency TEXT NOT NULL DEFAULT 'USD',
+                    payment_rail TEXT NOT NULL DEFAULT 'riverark',
+                    original_invoice_ref TEXT NOT NULL DEFAULT '',
+                    original_payment_ref TEXT NOT NULL DEFAULT '',
+                    buyer_user_id TEXT NOT NULL DEFAULT '',
+                    buyer_email TEXT NOT NULL DEFAULT '',
+                    sale_paid_at INTEGER NOT NULL DEFAULT 0,
+                    billing_status TEXT NOT NULL DEFAULT 'accrued',
+                    billing_invoice_id TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_fee_ledger_designer ON designer_fee_ledger(designer_user_id, billing_status, created_at);
+                CREATE TABLE IF NOT EXISTS designer_billing_invoices (
+                    invoice_id TEXT PRIMARY KEY,
+                    designer_user_id TEXT NOT NULL,
+                    designer_handle TEXT NOT NULL DEFAULT '',
+                    billing_entity TEXT NOT NULL DEFAULT 'Adosia (LoboLoco LLC)',
+                    amount_usd REAL NOT NULL DEFAULT 0.0,
+                    currency TEXT NOT NULL DEFAULT 'USD',
+                    line_count INTEGER NOT NULL DEFAULT 0,
+                    trigger_reason TEXT NOT NULL DEFAULT 'threshold',
+                    stripe_payment_intent_id TEXT NOT NULL DEFAULT '',
+                    card_summary TEXT NOT NULL DEFAULT '',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    failure_reason TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL DEFAULT 0,
+                    paid_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_billing_invoices_designer ON designer_billing_invoices(designer_user_id, created_at);
+                """
             )
 
     @staticmethod
@@ -4068,4 +4123,387 @@ class SpaceFabDB:
             d["item_type"] = "pack"
             d["design_key"] = f"pack:{d['pack_id']}"
             out.append(d)
+        return out
+
+    # ------------------------------------------------------------------
+    # Designer Platform Fee Ledger & Post-Billing (Adosia / LoboLoco LLC)
+    # ------------------------------------------------------------------
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        clean = str(email or "").strip().lower()
+        if not clean:
+            return None
+        with self._lock, self._connect() as conn:
+            r = conn.execute("SELECT * FROM users WHERE lower(email) = ? LIMIT 1", (clean,)).fetchone()
+        return dict(r) if r else None
+
+    def set_designer_stripe_customer(self, user_id: str, customer_id: str) -> None:
+        uid = str(user_id or "").strip()
+        cid = str(customer_id or "").strip()
+        if not uid or not cid:
+            return
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET billing_stripe_customer_id = ? WHERE user_id = ?",
+                (cid, uid),
+            )
+
+    def save_designer_billing_card(
+        self,
+        user_id: str,
+        *,
+        customer_id: str,
+        payment_method_id: str,
+        card_brand: str,
+        card_last4: str,
+        card_exp: str,
+        terms_ip: str = "",
+    ) -> Dict[str, Any]:
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise ValueError("user_id is required")
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT billing_status FROM users WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+            cur_status = str(row["billing_status"] or "none") if row else "none"
+            unpaid_row = conn.execute(
+                "SELECT COALESCE(SUM(fee_usd), 0.0) FROM designer_fee_ledger WHERE designer_user_id = ? AND billing_status IN ('accrued', 'failed')",
+                (uid,),
+            ).fetchone()
+            unpaid_amt = round(float(unpaid_row[0] or 0.0), 2) if unpaid_row else 0.0
+            next_status = cur_status if (cur_status in ("past_due", "paused") and unpaid_amt > 0.0) else "active"
+            conn.execute(
+                """
+                UPDATE users
+                SET billing_stripe_customer_id = ?,
+                    billing_payment_method_id = ?,
+                    billing_card_brand = ?,
+                    billing_card_last4 = ?,
+                    billing_card_exp = ?,
+                    billing_terms_accepted_at = ?,
+                    billing_terms_ip = ?,
+                    billing_status = ?,
+                    billing_past_due_since = CASE WHEN ? = 'active' THEN 0 ELSE billing_past_due_since END
+                WHERE user_id = ?
+                """,
+                (
+                    str(customer_id or "").strip(),
+                    str(payment_method_id or "").strip(),
+                    str(card_brand or "card").strip().lower()[:24],
+                    str(card_last4 or "0000").strip()[-4:],
+                    str(card_exp or "").strip()[:10],
+                    now,
+                    str(terms_ip or "").strip()[:64],
+                    next_status,
+                    next_status,
+                    uid,
+                ),
+            )
+        return self.get_designer_billing(uid)
+
+    def refresh_past_due_pauses(self, grace_seconds: int = 7 * 86400) -> int:
+        cutoff = int(time.time()) - max(60, int(grace_seconds))
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE users
+                SET billing_status = 'paused'
+                WHERE billing_status = 'past_due'
+                  AND billing_past_due_since > 0
+                  AND billing_past_due_since <= ?
+                """,
+                (cutoff,),
+            )
+            return int(cur.rowcount or 0)
+
+    def get_designer_billing(self, user_id: str, include_all_for_admin: bool = False) -> Dict[str, Any]:
+        uid = str(user_id or "").strip()
+        self.refresh_past_due_pauses()
+        with self._lock, self._connect() as conn:
+            u = conn.execute(
+                """
+                SELECT user_id, email, display_name, default_designer_handle,
+                       billing_stripe_customer_id, billing_payment_method_id,
+                       billing_card_brand, billing_card_last4, billing_card_exp,
+                       billing_terms_accepted_at, billing_terms_ip,
+                       billing_status, billing_past_due_since
+                FROM users WHERE user_id = ?
+                """,
+                (uid,),
+            ).fetchone()
+            if include_all_for_admin:
+                ledger_rows = conn.execute(
+                    "SELECT * FROM designer_fee_ledger ORDER BY created_at DESC LIMIT 100"
+                ).fetchall()
+                inv_rows = conn.execute(
+                    "SELECT * FROM designer_billing_invoices ORDER BY created_at DESC LIMIT 50"
+                ).fetchall()
+            else:
+                ledger_rows = conn.execute(
+                    "SELECT * FROM designer_fee_ledger WHERE designer_user_id = ? ORDER BY created_at DESC LIMIT 100",
+                    (uid,),
+                ).fetchall()
+                inv_rows = conn.execute(
+                    "SELECT * FROM designer_billing_invoices WHERE designer_user_id = ? ORDER BY created_at DESC LIMIT 50",
+                    (uid,),
+                ).fetchall()
+
+        ledger = [dict(r) for r in ledger_rows]
+        invoices = []
+        for r in inv_rows:
+            d = dict(r)
+            try:
+                d["evidence"] = json.loads(d.pop("evidence_json", "[]") or "[]")
+            except Exception:
+                d["evidence"] = []
+            invoices.append(d)
+
+        accrued_usd = round(
+            sum(float(r.get("fee_usd") or 0.0) for r in ledger if r.get("billing_status") in ("accrued", "failed")),
+            2,
+        )
+        collected_checkout_usd = round(
+            sum(float(r.get("fee_usd") or 0.0) for r in ledger if r.get("billing_status") == "collected_at_checkout"),
+            2,
+        )
+        billed_paid_usd = round(
+            sum(float(r.get("fee_usd") or 0.0) for r in ledger if r.get("billing_status") == "paid"),
+            2,
+        )
+        gross_stl_usd = round(sum(float(r.get("gross_usd") or 0.0) for r in ledger), 2)
+
+        has_card = bool(u and str(u["billing_payment_method_id"] or "").strip())
+        status = str(u["billing_status"] or ("active" if has_card else "none")) if u else "none"
+        brand = str(u["billing_card_brand"] or "").strip().lower() if u else ""
+        last4 = str(u["billing_card_last4"] or "").strip() if u else ""
+        exp = str(u["billing_card_exp"] or "").strip() if u else ""
+        card_summary = f"{brand.title() if brand else 'Card'} .... {last4}" + (f" (Exp {exp})" if exp else "") if has_card else ""
+        past_due_since = int(u["billing_past_due_since"] or 0) if u else 0
+        days_until_pause = 0
+        if status == "past_due" and past_due_since > 0:
+            rem = (past_due_since + 7 * 86400) - int(time.time())
+            days_until_pause = max(0, int((rem + 86399) // 86400))
+
+        return {
+            "user_id": uid,
+            "has_card": has_card,
+            "can_publish": bool(has_card and status != "paused"),
+            "billing_status": status,
+            "stripe_customer_id": str(u["billing_stripe_customer_id"] or "") if u else "",
+            "payment_method_id": str(u["billing_payment_method_id"] or "") if u else "",
+            "card_brand": brand,
+            "card_last4": last4,
+            "card_exp": exp,
+            "card_summary": card_summary,
+            "terms_accepted_at": int(u["billing_terms_accepted_at"] or 0) if u else 0,
+            "past_due_since": past_due_since,
+            "days_until_pause": days_until_pause,
+            "gross_stl_usd": gross_stl_usd,
+            "accrued_fee_usd": accrued_usd,
+            "collected_at_checkout_usd": collected_checkout_usd,
+            "billed_paid_usd": billed_paid_usd,
+            "total_platform_fees_usd": round(accrued_usd + collected_checkout_usd + billed_paid_usd, 2),
+            "ledger": ledger,
+            "invoices": invoices,
+        }
+
+    def record_license_platform_fee(
+        self,
+        license_row: Dict[str, Any],
+        fee_pct: float = 0.10,
+        designer_user_id_override: str = "",
+        provider_ref: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Idempotently record Adosia (LoboLoco LLC) platform fee on a paid .STL license (ALL designers incl. RiverArk Official)."""
+        lic_id = str(license_row.get("license_id") or "").strip()
+        if not lic_id:
+            return None
+        gross = round(max(0.0, float(license_row.get("price_usd") or 0.0)), 2)
+        if gross <= 0.0:
+            return None
+        pct = round(max(0.0, min(0.50, float(fee_pct))), 4)
+        fee_usd = round(gross * pct, 2)
+        if fee_usd <= 0.0:
+            fee_usd = 0.01
+        rail = str(license_row.get("payment_rail") or "riverark").strip().lower()
+        b_status = "collected_at_checkout" if rail.startswith("stripe_") else "accrued"
+        uid = str(designer_user_id_override or license_row.get("designer_user_id") or "").strip()
+        handle = str(license_row.get("designer_handle") or "Community Designer").strip()
+        if not uid and handle.lower() == "riverark official":
+            uid = "riverark_official"
+        now = int(time.time())
+        orig_pay_ref = str(provider_ref or license_row.get("stripe_payment_intent_id") or "").strip()
+        ledger_id = f"FEE-{now}-{secrets.token_hex(4).upper()}"
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM designer_fee_ledger WHERE license_id = ?",
+                (lic_id,),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+            conn.execute(
+                """
+                INSERT INTO designer_fee_ledger (
+                    ledger_id, designer_user_id, designer_handle, license_id,
+                    design_key, item_name, license_tier, gross_usd, fee_pct, fee_usd,
+                    currency, payment_rail, original_invoice_ref, original_payment_ref,
+                    buyer_user_id, buyer_email, sale_paid_at, billing_status,
+                    billing_invoice_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+                """,
+                (
+                    ledger_id,
+                    uid,
+                    handle,
+                    lic_id,
+                    str(license_row.get("design_key") or ""),
+                    str(license_row.get("item_name") or ""),
+                    str(license_row.get("license_tier") or "personal"),
+                    gross,
+                    pct,
+                    fee_usd,
+                    normalize_shop_currency(license_row.get("currency", "USD")),
+                    rail,
+                    str(license_row.get("invoice_ref") or ""),
+                    orig_pay_ref,
+                    str(license_row.get("buyer_user_id") or ""),
+                    str(license_row.get("buyer_email") or ""),
+                    int(license_row.get("paid_at") or now),
+                    b_status,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM designer_fee_ledger WHERE ledger_id = ?", (ledger_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_unpaid_fee_rows(self, designer_user_id: str) -> List[Dict[str, Any]]:
+        uid = str(designer_user_id or "").strip()
+        if not uid:
+            return []
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM designer_fee_ledger
+                WHERE designer_user_id = ? AND billing_status IN ('accrued', 'failed')
+                ORDER BY created_at ASC
+                """,
+                (uid,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_designer_ids_with_unpaid_fees(self) -> List[str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT designer_user_id FROM designer_fee_ledger
+                WHERE billing_status IN ('accrued', 'failed') AND designer_user_id != ''
+                """
+            ).fetchall()
+        return [str(r[0]) for r in rows if r[0]]
+
+    def record_billing_invoice_attempt(
+        self,
+        *,
+        invoice_id: str,
+        designer_user_id: str,
+        designer_handle: str,
+        billing_entity: str,
+        amount_usd: float,
+        currency: str,
+        trigger_reason: str,
+        card_summary: str,
+        ledger_rows: List[Dict[str, Any]],
+        succeeded: bool,
+        stripe_payment_intent_id: str = "",
+        failure_reason: str = "",
+    ) -> Dict[str, Any]:
+        now = int(time.time())
+        evidence = [
+            {
+                "ledger_id": r["ledger_id"],
+                "license_id": r["license_id"],
+                "item_name": r["item_name"],
+                "license_tier": r["license_tier"],
+                "gross_usd": float(r["gross_usd"]),
+                "fee_usd": float(r["fee_usd"]),
+                "payment_rail": r["payment_rail"],
+                "original_invoice_ref": r["original_invoice_ref"],
+                "original_payment_ref": r["original_payment_ref"],
+                "buyer_email": r["buyer_email"],
+                "sale_paid_at": int(r["sale_paid_at"] or 0),
+            }
+            for r in ledger_rows
+        ]
+        status = "paid" if succeeded else "failed"
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO designer_billing_invoices (
+                    invoice_id, designer_user_id, designer_handle, billing_entity,
+                    amount_usd, currency, line_count, trigger_reason,
+                    stripe_payment_intent_id, card_summary, evidence_json,
+                    status, failure_reason, created_at, paid_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    invoice_id,
+                    designer_user_id,
+                    designer_handle,
+                    billing_entity,
+                    round(float(amount_usd), 2),
+                    normalize_shop_currency(currency or "USD"),
+                    len(ledger_rows),
+                    trigger_reason,
+                    str(stripe_payment_intent_id or ""),
+                    str(card_summary or ""),
+                    json.dumps(evidence),
+                    status,
+                    str(failure_reason or "")[:300],
+                    now,
+                    now if succeeded else None,
+                ),
+            )
+            lids = [r["ledger_id"] for r in ledger_rows]
+            if lids:
+                placeholders = ",".join("?" for _ in lids)
+                if succeeded:
+                    conn.execute(
+                        f"UPDATE designer_fee_ledger SET billing_status = 'paid', billing_invoice_id = ? WHERE ledger_id IN ({placeholders})",
+                        [invoice_id] + lids,
+                    )
+                else:
+                    conn.execute(
+                        f"UPDATE designer_fee_ledger SET billing_status = 'failed', billing_invoice_id = ? WHERE ledger_id IN ({placeholders})",
+                        [invoice_id] + lids,
+                    )
+            if succeeded:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET billing_status = 'active',
+                        billing_past_due_since = 0
+                    WHERE user_id = ?
+                    """,
+                    (designer_user_id,),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET billing_status = CASE WHEN billing_status = 'paused' THEN 'paused' ELSE 'past_due' END,
+                        billing_past_due_since = CASE WHEN billing_past_due_since > 0 THEN billing_past_due_since ELSE ? END
+                    WHERE user_id = ?
+                    """,
+                    (now, designer_user_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM designer_billing_invoices WHERE invoice_id = ?",
+                (invoice_id,),
+            ).fetchone()
+        out = dict(row)
+        out["evidence"] = evidence
+        out.pop("evidence_json", None)
         return out
