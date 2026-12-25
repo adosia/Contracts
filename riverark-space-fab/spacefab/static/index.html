@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card, Bitcoin, or Cash App." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261225a" />
+  <link rel="stylesheet" href="/styles.css?v=20261225b" />
 </head>
 <body>
   <header class="topbar">
@@ -1075,18 +1075,22 @@
       <!-- Sub-view 3: Test-Print & Earn (Clean Centered Tabbed Interface) -->
       <div id="opSub-qc" class="op-subpanel">
         <div class="shop-settings-wrap">
-          <div class="wallet-b-stats" style="margin-bottom:16px">
-            <div class="wallet-b-stat">
+          <div class="qc-kpi-strip">
+            <div class="qc-kpi-card sky">
               <span>Funded Pool</span>
-              <strong id="bpAvailAda" class="num" style="color:#7dd3fc">0 ADA</strong>
+              <strong id="bpAvailAda" class="num">0 ADA</strong>
             </div>
-            <div class="wallet-b-stat">
+            <div class="qc-kpi-card emerald">
               <span>Your Claimable</span>
-              <strong id="bpMyClaimable" class="num good">0 ADA</strong>
+              <strong id="bpMyClaimable" class="num">0 ADA</strong>
             </div>
-            <div class="wallet-b-stat">
+            <div class="qc-kpi-card">
               <span>Claimed Total</span>
               <strong id="bpMyClaimed" class="num">0 ADA</strong>
+            </div>
+            <div class="qc-kpi-card accent">
+              <span>Reward Rate</span>
+              <strong class="num">+5 ADA / print</strong>
             </div>
           </div>
 
@@ -1110,80 +1114,104 @@
 
           <!-- 1. SUBMIT TEST PRINT -->
           <div id="qcSection-submit" class="panel shop-card qc-tab-pane active" data-qc-pane="submit">
-            <div class="panel-head" style="margin-bottom:14px">
+            <div class="panel-head" style="margin-bottom:16px">
               <div>
-                <h2>Submit Test-Print Photo</h2>
-                <p>Print 1 or more catalog designs on your bed, upload a clear photo, and earn <strong>+5 ADA</strong> per verified test print.</p>
+                <h2>Submit Test-Print Proof</h2>
+                <p>Select 1 or more catalog designs to nest on your build plate, print them, and upload 1 clear photo to earn <strong>+5 ADA</strong> per verified design.</p>
               </div>
             </div>
-            <form id="evidenceSubmitForm">
-              <div class="field-grid" style="margin-bottom:12px">
-                <div class="field-full">
-                  <label class="f-lbl">Catalog Design / Kit (search more than 5,000 designs &amp; add 1 or more to the same bed)</label>
-                  <input id="opQcDesignSelect" type="hidden" value="" />
-                  <div class="catalog-picker" id="opQcPicker">
-                    <div class="catalog-picker-bar">
-                      <input id="opQcSearchInput" type="search" placeholder="Search all kits &amp; parts to test-print..." autocomplete="off" />
-                      <select id="opQcCatFilter" aria-label="Filter category">
-                        <option value="all">All Categories</option>
-                      </select>
-                      <select id="opQcTypeFilter" aria-label="Filter type">
-                        <option value="all">All Types</option>
-                        <option value="kit">Kits Only</option>
-                        <option value="single">Singles Only</option>
-                      </select>
-                    </div>
-                    <div class="catalog-picker-meta">
-                      <span id="opQcMatchMeta">Loading full catalog...</span>
-                    </div>
-                    <div id="opQcSearchResults" class="catalog-picker-list compact"></div>
+            <form id="evidenceSubmitForm" class="qc-form">
+              <div class="qc-step">
+                <div class="qc-step-head">
+                  <span class="qc-step-num">1</span>
+                  <div>
+                    <div class="qc-step-title">Select Designs for Your Test Bed</div>
+                    <div class="qc-step-sub">Search more than 5,000 kits &amp; parts and add 1 or more to print together.</div>
                   </div>
-                  <div id="testBedChips" class="test-bed-chips" style="margin-top:8px"></div>
-                  <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-                    <button id="btnDownloadTestPlateZip" class="btn btn-secondary btn-sm" type="button">Download Test Plate (.ZIP)</button>
-                    <span id="testBedHint" style="font-size:0.74rem;color:var(--text-3)">Add 1 or more designs above to print on one bed, then upload 1 photo of the finished bed.</span>
+                </div>
+                <input id="opQcDesignSelect" type="hidden" value="" />
+                <div class="catalog-picker" id="opQcPicker">
+                  <div class="catalog-picker-bar">
+                    <input id="opQcSearchInput" type="search" placeholder="Search kits &amp; parts to test-print (e.g. hinge, rack, espresso, irrigation)..." autocomplete="off" />
+                    <select id="opQcCatFilter" aria-label="Filter category">
+                      <option value="all">All Categories</option>
+                    </select>
+                    <select id="opQcTypeFilter" aria-label="Filter type">
+                      <option value="all">All Types</option>
+                      <option value="kit">Kits Only</option>
+                      <option value="single">Singles Only</option>
+                    </select>
                   </div>
+                  <div class="catalog-picker-meta">
+                    <span id="opQcMatchMeta">Loading full catalog...</span>
+                  </div>
+                  <div id="opQcSearchResults" class="catalog-picker-list compact"></div>
+                </div>
+                <div class="qc-bed-tray">
+                  <div class="qc-bed-tray-left">
+                    <div id="testBedChips" class="test-bed-chips"></div>
+                    <span id="testBedHint" class="qc-bed-hint">Pick 1 or more designs above to build your test plate, then download the combined .ZIP for your slicer.</span>
+                  </div>
+                  <button id="btnDownloadTestPlateZip" class="btn btn-secondary btn-sm" style="white-space:nowrap;flex-shrink:0" type="button">Download Test Plate (.ZIP)</button>
                 </div>
               </div>
 
-              <div class="op-form-grid" style="margin-bottom:12px">
-                <div>
-                  <label class="f-lbl">Filament Used</label>
-                  <select id="evMaterial">
-                    <option value="PLA">PLA</option>
-                    <option value="PETG" selected>PETG</option>
-                    <option value="ABS">ABS</option>
-                    <option value="ASA">ASA</option>
-                    <option value="TPU">TPU</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="f-lbl">Print Quality</label>
-                  <select id="btPrintScore"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Fair</option><option value="2">2 - Rough</option><option value="1">1 - Failed</option></select>
-                </div>
-                <div>
-                  <label class="f-lbl">Fit &amp; Tolerance</label>
-                  <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
-                </div>
-              </div>
-
-              <div class="field-grid" style="margin-bottom:14px">
-                <div class="field-full">
-                  <label class="f-lbl">Finished Print Photo (PNG / JPG / WebP)</label>
-                  <input id="evPhotoInput" type="file" accept=".png,.jpg,.jpeg,.webp" required />
-                  <div id="evPhotoPreviewWrap" style="display:none;margin-top:8px">
-                    <img id="evPhotoPreview" alt="Test print preview" style="max-height:140px;border-radius:10px;border:1px solid var(--border)" />
+              <div class="qc-step">
+                <div class="qc-step-head">
+                  <span class="qc-step-num">2</span>
+                  <div>
+                    <div class="qc-step-title">Print Settings &amp; Quality Check</div>
+                    <div class="qc-step-sub">Log filament used and grade how cleanly the parts printed and fit together.</div>
                   </div>
                 </div>
-                <div class="field-full">
-                  <label class="f-lbl">Print Notes (optional)</label>
+                <div class="op-form-grid" style="margin-bottom:10px">
+                  <div>
+                    <label class="f-lbl" for="evMaterial">Filament Used</label>
+                    <select id="evMaterial">
+                      <option value="PLA">PLA</option>
+                      <option value="PETG" selected>PETG</option>
+                      <option value="ABS">ABS</option>
+                      <option value="ASA">ASA</option>
+                      <option value="TPU">TPU</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="f-lbl" for="btPrintScore">Print Quality</label>
+                    <select id="btPrintScore"><option value="5">5 - Flawless</option><option value="4">4 - Good</option><option value="3">3 - Fair</option><option value="2">2 - Rough</option><option value="1">1 - Failed</option></select>
+                  </div>
+                  <div>
+                    <label class="f-lbl" for="btFitScore">Fit &amp; Tolerance</label>
+                    <select id="btFitScore"><option value="5">5 - Perfect Fit</option><option value="4">4 - Fits Well</option><option value="3">3 - Tight/Loose</option><option value="2">2 - Poor</option><option value="1">1 - Failed</option></select>
+                  </div>
+                </div>
+                <div>
+                  <label class="f-lbl" for="btNotes">Print Notes (optional)</label>
                   <input id="btNotes" type="text" placeholder="e.g. 0.20mm PETG on Bambu X1C, clean snap fit, no supports" />
                 </div>
               </div>
 
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-                <button id="btnFlagCadDefect" class="btn btn-secondary btn-sm" type="button">Flag CAD Defect</button>
-                <button class="btn btn-cta btn-sm" style="width:auto;padding:10px 20px" type="submit">Submit Photo Proof (+5 ADA)</button>
+              <div class="qc-step">
+                <div class="qc-step-head">
+                  <span class="qc-step-num">3</span>
+                  <div>
+                    <div class="qc-step-title">Upload Finished Bed Photo</div>
+                    <div class="qc-step-sub">One well-lit photo showing the finished print(s) on your bed or workbench.</div>
+                  </div>
+                </div>
+                <input id="evPhotoInput" type="file" accept=".png,.jpg,.jpeg,.webp" required style="display:none" />
+                <div id="evPhotoDropzone" class="des-dropzone qc-photo-dz" role="button" tabindex="0">
+                  <svg class="des-dz-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="12" cy="12" r="3.2"/><path d="M8.5 5 9.8 3.2h4.4L15.5 5"/></svg>
+                  <div class="des-dz-title" id="evPhotoDropTitle">Click to upload or drop finished print photo</div>
+                  <div class="des-dz-sub">PNG, JPG, or WebP - clear overhead or 3/4 view of the printed parts</div>
+                  <div id="evPhotoPreviewWrap" style="display:none;margin-top:12px">
+                    <img id="evPhotoPreview" alt="Test print preview" style="max-height:170px;max-width:100%;border-radius:10px;border:1px solid rgba(255,255,255,0.16);box-shadow:0 8px 24px rgba(0,0,0,0.4)" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="qc-submit-footer">
+                <button id="btnFlagCadDefect" class="btn-link-muted" type="button" style="font-size:0.78rem">Found a CAD / tolerance bug? Flag CAD Defect</button>
+                <button class="btn btn-cta btn-sm" style="width:auto;padding:11px 22px" type="submit">Submit Photo Proof (+5 ADA)</button>
               </div>
             </form>
 
@@ -2201,8 +2229,8 @@
   </div>
 
   <script src="/riverark-qr.js"></script>
-  <script src="/stl-viewer.js?v=20261225a"></script>
-  <script type="module" src="/cardano-tx.js?v=20261225a"></script>
-  <script src="/app.js?v=20261225a"></script>
+  <script src="/stl-viewer.js?v=20261225b"></script>
+  <script type="module" src="/cardano-tx.js?v=20261225b"></script>
+  <script src="/app.js?v=20261225b"></script>
 </body>
 </html>

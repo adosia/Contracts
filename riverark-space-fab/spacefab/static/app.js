@@ -2826,25 +2826,55 @@
 
   var evPhotoDataUrl = '';
   var evPhotoInp = document.getElementById('evPhotoInput');
+  var evPhotoDz = document.getElementById('evPhotoDropzone');
+  function loadEvPhotoFile(file) {
+    var wrap = document.getElementById('evPhotoPreviewWrap');
+    var img = document.getElementById('evPhotoPreview');
+    var titleEl = document.getElementById('evPhotoDropTitle');
+    if (!file) {
+      evPhotoDataUrl = '';
+      if (wrap) wrap.style.display = 'none';
+      if (titleEl) titleEl.textContent = 'Click to upload or drop finished print photo';
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      evPhotoDataUrl = String(reader.result || '');
+      if (img && wrap) {
+        img.src = evPhotoDataUrl;
+        wrap.style.display = 'block';
+      }
+      if (titleEl) titleEl.textContent = file.name + ' (click to replace)';
+    };
+    reader.readAsDataURL(file);
+  }
+  if (evPhotoDz && evPhotoInp) {
+    evPhotoDz.addEventListener('click', function () { evPhotoInp.click(); });
+    evPhotoDz.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); evPhotoInp.click(); }
+    });
+    evPhotoDz.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      evPhotoDz.classList.add('dragover');
+    });
+    evPhotoDz.addEventListener('dragleave', function () { evPhotoDz.classList.remove('dragover'); });
+    evPhotoDz.addEventListener('drop', function (e) {
+      e.preventDefault();
+      evPhotoDz.classList.remove('dragover');
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) {
+        try {
+          var dt = new DataTransfer();
+          dt.items.add(f);
+          evPhotoInp.files = dt.files;
+        } catch (_) {}
+        loadEvPhotoFile(f);
+      }
+    });
+  }
   if (evPhotoInp) {
     evPhotoInp.addEventListener('change', function () {
-      var file = evPhotoInp.files && evPhotoInp.files[0];
-      var wrap = document.getElementById('evPhotoPreviewWrap');
-      var img = document.getElementById('evPhotoPreview');
-      if (!file) {
-        evPhotoDataUrl = '';
-        if (wrap) wrap.style.display = 'none';
-        return;
-      }
-      var reader = new FileReader();
-      reader.onload = function () {
-        evPhotoDataUrl = String(reader.result || '');
-        if (img && wrap) {
-          img.src = evPhotoDataUrl;
-          wrap.style.display = 'block';
-        }
-      };
-      reader.readAsDataURL(file);
+      loadEvPhotoFile(evPhotoInp.files && evPhotoInp.files[0]);
     });
   }
 
