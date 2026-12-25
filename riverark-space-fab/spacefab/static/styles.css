@@ -540,19 +540,25 @@ main {
 
 .market-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(308px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(264px, 1fr));
+  gap: 16px;
 }
 
 .product-card {
   position: relative;
-  background: linear-gradient(180deg, rgba(22, 26, 38, 0.72), rgba(16, 19, 28, 0.94));
+  background: linear-gradient(180deg, rgba(22, 26, 38, 0.78), rgba(14, 17, 26, 0.96));
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: 16px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-card);
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.product-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(251, 146, 60, 0.35);
+}
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .product-card::before {
@@ -7333,6 +7339,41 @@ details.co-adv-drawer {
   background: rgba(248, 113, 113, 0.16);
   color: #fca5a5;
   border: 1px solid rgba(248, 113, 113, 0.35);
+}
+
+/* Sleek 48x5 Progressive Scroll Loader */
+.market-scroll-status {
+  margin: 22px auto 8px;
+  padding: 12px 18px;
+  max-width: 520px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(18, 22, 34, 0.84);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 0.8rem;
+  color: var(--text-2);
+}
+.market-scroll-status .scroll-more-btn {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  background: rgba(251, 146, 60, 0.14);
+  color: #fdba74;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.market-scroll-status .scroll-more-btn:hover {
+  background: rgba(251, 146, 60, 0.24);
+}
+.page-summary-pill {
+  font-size: 0.76rem;
+  color: var(--text-3);
+  margin-right: 8px;
+  white-space: nowrap;
 }
 
 

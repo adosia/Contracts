@@ -17,12 +17,14 @@
   var THUMB_CACHE = {};
   var WEBGL_THUMB_QUEUE = [];
   var WEBGL_THUMB_BUSY = false;
-  var PAGE_SIZE = 24;
+  var CHUNK_SIZE = 48;
+  var CHUNKS_PER_PAGE = 5;        // Initial 48 + 4 async auto-loads = 240 items per visual page
+  var PAGE_SIZE = CHUNK_SIZE * CHUNKS_PER_PAGE;
 
   var state = {
     mode: 'buyer',           // 'buyer' | 'operator'
     activeTab: 'marketplace',
-    items: [],               // Current page items
+    items: [],               // Current visual page items (48 up to 240 via 4 async chunks)
     stripItems: [],          // Top featured items for Studio horizontal strip
     selectedItemObj: null,   // Full currently-selected item object in Studio
     categories: [],
@@ -31,8 +33,11 @@
     catalogKitsCount: 0,
     catalogSinglesCount: 0,
     filteredTotalCount: 0,
-    page: 1,
+    page: 1,                 // Visual page (each visual page holds up to 240 items = 5 x 48)
     totalPages: 1,
+    loadedChunks: 1,         // Number of 48-item chunks loaded on current visual page (1..5)
+    chunkLoading: false,
+    catalogQuerySig: '',
     printers: [],
     orders: [],
     attestations: [],
@@ -670,10 +675,75 @@
     processWebGLThumbQueue();
   }
 
-  function renderPagination() {
+  function hasMoreChunksOnCurrentPage() {
+    if (state.loadedChunks >= CHUNKS_PER_PAGE) return false;
+    var pageStartIdx = (state.page - 1) * PAGE_SIZE;
+    return (pageStartIdx + state.items.length) < state.filteredTotalCount;
+  }
+
+  function updateMarketResultCount() {
+    var resCountEl = document.getElementById('marketResultCount');
+    if (!resCountEl) return;
+    if (!state.filteredTotalCount) {
+      resCountEl.textContent = '0 matching (' + state.catalogTotalCount.toLocaleString() + ' total)';
+      return;
+    }
+    var startNum = (state.page - 1) * PAGE_SIZE + 1;
+    var endNum = Math.min(state.filteredTotalCount, startNum + state.items.length - 1);
+    resCountEl.textContent =
+      'Showing ' + startNum.toLocaleString() + '-' + endNum.toLocaleString() +
+      ' of ' + state.filteredTotalCount.toLocaleString() +
+      ' (Page ' + state.page + ' of ' + state.totalPages + ')';
+  }
+
+  var marketScrollObserver = null;
+  function ensureMarketScrollObserver() {
+    if (marketScrollObserver || typeof IntersectionObserver === 'undefined') return;
+    var sentinel = document.getElementById('marketScrollStatus');
+    if (!sentinel) return;
+    marketScrollObserver = new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i].isIntersecting) {
+          if (state.activeTab === 'marketplace' && !state.chunkLoading && hasMoreChunksOnCurrentPage()) {
+            loadNextCatalogChunk();
+          }
+        }
+      }
+    }, { rootMargin: '650px 0px' });
+    marketScrollObserver.observe(sentinel);
+  }
+
+  function renderScrollStatusAndPagination() {
+    var statusEl = document.getElementById('marketScrollStatus');
     var bar = document.getElementById('marketPagination');
+    var moreChunks = hasMoreChunksOnCurrentPage();
+
+    if (statusEl) {
+      if (moreChunks) {
+        var pageCap = Math.min(PAGE_SIZE, Math.max(0, state.filteredTotalCount - (state.page - 1) * PAGE_SIZE));
+        statusEl.style.display = 'flex';
+        if (state.chunkLoading) {
+          statusEl.innerHTML =
+            '<span class="cat-spinner" aria-hidden="true"></span>' +
+            '<span>Loading next ' + CHUNK_SIZE + ' designs (' + state.items.length + ' / ' + pageCap + ' on Page ' + state.page + ')...</span>';
+        } else {
+          statusEl.innerHTML =
+            '<span>Loaded <strong class="num">' + state.items.length + ' / ' + pageCap + '</strong> on Page ' + state.page + ' &middot; Scroll for more</span>' +
+            '<button type="button" class="scroll-more-btn" id="btnLoadMoreChunk">Load next ' + CHUNK_SIZE + '</button>';
+          var btnMore = document.getElementById('btnLoadMoreChunk');
+          if (btnMore) btnMore.addEventListener('click', loadNextCatalogChunk);
+        }
+        ensureMarketScrollObserver();
+      } else {
+        statusEl.style.display = 'none';
+        statusEl.innerHTML = '';
+      }
+    }
+
+    if (!bar) return;
     bar.innerHTML = '';
-    if (state.totalPages <= 1) return;
+    // Keep page toggle hidden until the 5x48 chunks (or all remaining items) finish loading on this page
+    if (moreChunks || state.totalPages <= 1) return;
 
     function goPage(p) {
       state.page = Math.max(1, Math.min(state.totalPages, p));
@@ -681,10 +751,15 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
+    var summary = document.createElement('span');
+    summary.className = 'page-summary-pill num';
+    summary.textContent = 'Page ' + state.page + ' of ' + state.totalPages;
+    bar.appendChild(summary);
+
     var prev = document.createElement('button');
     prev.type = 'button';
     prev.className = 'page-btn';
-    prev.textContent = '← Prev';
+    prev.textContent = '\u2190 Prev';
     prev.disabled = state.page <= 1;
     prev.addEventListener('click', function () { goPage(state.page - 1); });
     bar.appendChild(prev);
@@ -716,10 +791,14 @@
     var next = document.createElement('button');
     next.type = 'button';
     next.className = 'page-btn';
-    next.textContent = 'Next →';
+    next.textContent = 'Next \u2192';
     next.disabled = state.page >= state.totalPages;
     next.addEventListener('click', function () { goPage(state.page + 1); });
     bar.appendChild(next);
+  }
+
+  function renderPagination() {
+    renderScrollStatusAndPagination();
   }
 
   function verificationBadgeHtml(v, withLabel) {
@@ -754,6 +833,160 @@
     '</button>';
   }
 
+  function buildProductCardElement(item, idx) {
+    var isKit = item.item_type === 'kit';
+    var q = item.quote;
+    var key = itemKey(item);
+    var preThumb = item.thumb_url || THUMB_CACHE[key] || '';
+    if (item.thumb_url) THUMB_CACHE[key] = item.thumb_url;
+
+    var card = document.createElement('article');
+    card.className = 'product-card' + (isKit ? ' is-kit' : '');
+
+    var topLeftBadge = isKit
+      ? '<span class="badge orange">' + item.total_pieces + '-PC KIT &middot; 10% OFF</span>'
+      : '';
+    var verCheckInline = verificationBadgeHtml(item.verification, false);
+
+    var descLine = item.tagline || item.description
+      ? escapeHtml(item.tagline || item.description)
+      : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' &times; ' + item.size_y_mm + ' &times; ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm&sup3;)');
+
+    var matSpec = '<span class="spec-pill">' + escapeHtml(item.recommended_material || state.material) + '</span>';
+    var isQuarantined = item.verification && item.verification.quarantined;
+    var partThumbs = (isKit && Array.isArray(item.part_thumbs)) ? item.part_thumbs : [];
+    var hasHero = Boolean(item.hero_url);
+    var hasCollage = !hasHero && isKit && partThumbs.length >= 2;
+    var isPngThumb = hasCollage || Boolean(!hasHero && preThumb && preThumb.indexOf('/api/thumbs/') === 0);
+
+    var mediaHtml = '';
+    if (hasHero) {
+      mediaHtml =
+        '<img class="kit-hero-img" loading="lazy" alt="' + escapeHtml(item.name) + ' assembled in use" src="' + escapeHtml(item.hero_url) + '" />' +
+        '<span class="kit-hero-tag">In-Use Preview</span>';
+    } else if (hasCollage) {
+      var shown = partThumbs.slice(0, 4);
+      var layoutCls = shown.length === 2 ? 'kit-collage-2' : (shown.length === 3 ? 'kit-collage-3' : 'kit-collage-4');
+      var extraCount = Math.max(0, (item.part_count || shown.length) - shown.length);
+      mediaHtml = '<div class="kit-collage ' + layoutCls + '">' +
+        shown.map(function (pt, pIdx) {
+          var moreBadge = (extraCount > 0 && pIdx === shown.length - 1)
+            ? '<span class="kit-cell-more">+' + extraCount + ' more</span>'
+            : '';
+          return '<div class="kit-collage-cell" title="' + escapeHtml(pt.name) + '">' +
+            '<img loading="lazy" alt="' + escapeHtml(pt.name) + '" src="' + escapeHtml(pt.thumb_url) + '" />' +
+            '<span class="kit-cell-cap">' + escapeHtml(pt.name) + '</span>' +
+            moreBadge +
+          '</div>';
+        }).join('') +
+      '</div>';
+    } else {
+      mediaHtml =
+        '<img class="' + (isPngThumb ? 'png-thumb' : '') + '" loading="lazy" alt="' + escapeHtml(item.name) + '" style="display:' + (preThumb ? 'block' : 'none') + '" src="' + escapeHtml(preThumb) + '" />' +
+        '<div class="thumb-placeholder" style="display:' + (preThumb ? 'none' : 'grid') + '">Rendering 3D preview...</div>';
+    }
+
+    var kitIncludesHtml = '';
+    if (isKit && Array.isArray(item.parts) && item.parts.length) {
+      var names = item.parts.slice(0, 3).map(function (p) { return p.name; });
+      var rem = item.parts.length - names.length;
+      kitIncludesHtml = '<div class="kit-includes-line"><strong>Includes:</strong> ' +
+        escapeHtml(names.join(', ')) + (rem > 0 ? ' +' + rem + ' more' : '') + '</div>';
+    }
+
+    var pStlUsd = Number(item.personal_download_usd || 0);
+    var cStlUsd = Number(item.commercial_license_usd || 0);
+    var hasDigitalStl = (pStlUsd > 0) || (cStlUsd > 0);
+    var minStlUsd = pStlUsd > 0 ? pStlUsd : cStlUsd;
+    var stlChipHtml = hasDigitalStl
+      ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><span class="stl-chip-top"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg><span>+ STL</span></span><span class="stl-chip-price num">$' + minStlUsd.toFixed(2) + '</span></button>'
+      : '';
+
+    card.innerHTML =
+      '<div class="thumb-stage' + (hasHero ? ' has-hero' : '') + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
+        mediaHtml +
+        (topLeftBadge ? '<div class="thumb-badges">' + topLeftBadge + '</div>' : '') +
+        (hasHero ? '' : '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>') +
+      '</div>' +
+      '<div class="product-body">' +
+        '<div class="product-meta-row">' +
+          '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
+          verCheckInline +
+        '</div>' +
+        '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
+        '<div class="product-tagline">' + descLine + '</div>' +
+        kitIncludesHtml +
+        '<div class="product-specs num">' +
+          matSpec +
+          '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
+          (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
+        '</div>' +
+        '<div class="product-footer">' +
+          stlChipHtml +
+          '<div class="product-build-group">' +
+            '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
+            '<button class="btn btn-cta product-build-btn" style="' + (isQuarantined ? 'opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    function openInStudio() {
+      state.selectedKey = key;
+      state.selectedItemObj = item;
+      state.activePartIndex = -1;
+      switchTab('studio');
+    }
+    var addStlBtn = card.querySelector('[data-addstl]');
+    if (addStlBtn) {
+      addStlBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        addStlToCart(item, pStlUsd > 0 ? 'personal' : 'commercial');
+        var origHtml = addStlBtn.innerHTML;
+        addStlBtn.textContent = 'Added \u2713';
+        setTimeout(function () { if (addStlBtn.isConnected) addStlBtn.innerHTML = origHtml; }, 1200);
+      });
+    }
+    var sealBtn = card.querySelector('[data-open-verify]');
+    if (sealBtn) {
+      sealBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        switchTab('verification');
+      });
+    }
+    card.querySelector('.thumb-stage').addEventListener('click', openInStudio);
+    card.querySelector('.product-title').addEventListener('click', openInStudio);
+    var addBtn = card.querySelector('[data-addcart]');
+    addBtn.addEventListener('click', function () {
+      addToCart({
+        item_type: item.item_type,
+        kit_id: isKit ? item.kit_id : '',
+        model_id: item.model_id,
+        name: item.name,
+        material: item.recommended_material || state.material,
+        color: state.color.id,
+        color_name: state.color.name,
+        layer_height: '0.20',
+        infill_pct: 20,
+        supports: false,
+        quantity: 1,
+        unit_print_usd: round2(q.material_usd + q.machine_usd - (q.bundle_discount_usd || 0)),
+        unit_grams: q.filament_grams,
+        unit_hours: q.print_hours,
+        part_count: isKit ? item.part_count : 1,
+        thumb_url: preThumb,
+      });
+      addBtn.textContent = 'Added \u2713';
+      setTimeout(function () { if (addBtn.isConnected) addBtn.textContent = '+ Build'; }, 1200);
+    });
+
+    if (!preThumb && !hasCollage) {
+      queueWebGLThumbnail(item, idx, card.querySelector('.thumb-stage img'));
+    }
+    return card;
+  }
+
   function renderMarketplaceGrid() {
     var grid = document.getElementById('marketGrid');
     grid.innerHTML = '';
@@ -767,10 +1000,7 @@
       state.maxPrice ||
       state.maxHours
     );
-    var resCountEl = document.getElementById('marketResultCount');
-    if (resCountEl) {
-      resCountEl.textContent = 'Showing ' + state.items.length + ' of ' + state.filteredTotalCount.toLocaleString() + ' matching (' + state.catalogTotalCount.toLocaleString() + ' total)';
-    }
+    updateMarketResultCount();
     var resetBtn = document.getElementById('btnResetFilters');
     if (resetBtn) {
       resetBtn.style.display = hasFilters ? 'inline-block' : 'none';
@@ -786,161 +1016,23 @@
       return;
     }
 
+    var frag = document.createDocumentFragment();
     state.items.forEach(function (item, idx) {
-      var isKit = item.item_type === 'kit';
-      var q = item.quote;
-      var key = itemKey(item);
-      var preThumb = item.thumb_url || THUMB_CACHE[key] || '';
-      if (item.thumb_url) THUMB_CACHE[key] = item.thumb_url;
-
-      var card = document.createElement('article');
-      card.className = 'product-card' + (isKit ? ' is-kit' : '');
-
-      var topLeftBadge = isKit
-        ? '<span class="badge orange">' + item.total_pieces + '-PC KIT &middot; 10% OFF</span>'
-        : '';
-      var verCheckInline = verificationBadgeHtml(item.verification, false);
-
-      var descLine = item.tagline || item.description
-        ? escapeHtml(item.tagline || item.description)
-        : ('Watertight STL mesh &middot; ' + item.size_x_mm + ' &times; ' + item.size_y_mm + ' &times; ' + item.size_z_mm + ' mm (' + item.volume_cm3 + ' cm&sup3;)');
-
-      var matSpec = '<span class="spec-pill">' + escapeHtml(item.recommended_material || state.material) + '</span>';
-      var isQuarantined = item.verification && item.verification.quarantined;
-      var partThumbs = (isKit && Array.isArray(item.part_thumbs)) ? item.part_thumbs : [];
-      var hasHero = Boolean(item.hero_url);
-      var hasCollage = !hasHero && isKit && partThumbs.length >= 2;
-      var isPngThumb = hasCollage || Boolean(!hasHero && preThumb && preThumb.indexOf('/api/thumbs/') === 0);
-
-      var mediaHtml = '';
-      if (hasHero) {
-        mediaHtml =
-          '<img class="kit-hero-img" loading="lazy" alt="' + escapeHtml(item.name) + ' assembled in use" src="' + escapeHtml(item.hero_url) + '" />' +
-          '<span class="kit-hero-tag">In-Use Preview</span>';
-      } else if (hasCollage) {
-        var shown = partThumbs.slice(0, 4);
-        var layoutCls = shown.length === 2 ? 'kit-collage-2' : (shown.length === 3 ? 'kit-collage-3' : 'kit-collage-4');
-        var extraCount = Math.max(0, (item.part_count || shown.length) - shown.length);
-        mediaHtml = '<div class="kit-collage ' + layoutCls + '">' +
-          shown.map(function (pt, pIdx) {
-            var moreBadge = (extraCount > 0 && pIdx === shown.length - 1)
-              ? '<span class="kit-cell-more">+' + extraCount + ' more</span>'
-              : '';
-            return '<div class="kit-collage-cell" title="' + escapeHtml(pt.name) + '">' +
-              '<img loading="lazy" alt="' + escapeHtml(pt.name) + '" src="' + escapeHtml(pt.thumb_url) + '" />' +
-              '<span class="kit-cell-cap">' + escapeHtml(pt.name) + '</span>' +
-              moreBadge +
-            '</div>';
-          }).join('') +
-        '</div>';
-      } else {
-        mediaHtml =
-          '<img class="' + (isPngThumb ? 'png-thumb' : '') + '" loading="lazy" alt="' + escapeHtml(item.name) + '" style="display:' + (preThumb ? 'block' : 'none') + '" src="' + escapeHtml(preThumb) + '" />' +
-          '<div class="thumb-placeholder" style="display:' + (preThumb ? 'none' : 'grid') + '">Rendering 3D preview...</div>';
-      }
-
-      var kitIncludesHtml = '';
-      if (isKit && Array.isArray(item.parts) && item.parts.length) {
-        var names = item.parts.slice(0, 3).map(function (p) { return p.name; });
-        var rem = item.parts.length - names.length;
-        kitIncludesHtml = '<div class="kit-includes-line"><strong>Includes:</strong> ' +
-          escapeHtml(names.join(', ')) + (rem > 0 ? ' +' + rem + ' more' : '') + '</div>';
-      }
-
-      var pStlUsd = Number(item.personal_download_usd || 0);
-      var cStlUsd = Number(item.commercial_license_usd || 0);
-      var hasDigitalStl = (pStlUsd > 0) || (cStlUsd > 0);
-      var minStlUsd = pStlUsd > 0 ? pStlUsd : cStlUsd;
-      var stlChipHtml = hasDigitalStl
-        ? '<button class="btn-stl-chip" data-addstl="' + escapeHtml(key) + '" type="button" title="Add Lifetime .STL ($' + minStlUsd.toFixed(2) + ') to Cart"><span class="stl-chip-top"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h2.2l1.6 8.2a1.2 1.2 0 0 0 1.2 1h7.6a1.2 1.2 0 0 0 1.2-.95l1.2-5.75H5.2"/><circle cx="8" cy="16.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.2" r="1.15" fill="currentColor" stroke="none"/></svg><span>+ STL</span></span><span class="stl-chip-price num">$' + minStlUsd.toFixed(2) + '</span></button>'
-        : '';
-
-      card.innerHTML =
-        '<div class="thumb-stage' + (hasHero ? ' has-hero' : '') + (isPngThumb ? ' has-png' : '') + (hasCollage ? ' has-collage' : '') + '">' +
-          mediaHtml +
-          (topLeftBadge ? '<div class="thumb-badges">' + topLeftBadge + '</div>' : '') +
-          (hasHero ? '' : '<div class="thumb-hover-pill">View Part &amp; 3D Preview &rarr;</div>') +
-        '</div>' +
-        '<div class="product-body">' +
-          '<div class="product-meta-row">' +
-            '<div class="product-cat">' + escapeHtml(item.category) + '</div>' +
-            verCheckInline +
-          '</div>' +
-          '<div class="product-title">' + escapeHtml(item.name) + '</div>' +
-          '<div class="product-tagline">' + descLine + '</div>' +
-          kitIncludesHtml +
-          '<div class="product-specs num">' +
-            matSpec +
-            '<span class="spec-pill">' + q.filament_grams + 'g</span>' +
-            (isKit ? '<span class="spec-pill">' + item.part_count + ' STLs</span>' : '') +
-          '</div>' +
-          '<div class="product-footer">' +
-            stlChipHtml +
-            '<div class="product-build-group">' +
-              '<div class="product-price num">$' + Number(q.item_price_usd != null ? q.item_price_usd : q.subtotal_usd).toFixed(2) + '</div>' +
-              '<button class="btn btn-cta product-build-btn" style="' + (isQuarantined ? 'opacity:0.4' : '') + '" ' + (isQuarantined ? 'disabled ' : '') + 'data-addcart="' + escapeHtml(key) + '" type="button">' + (isQuarantined ? 'Paused' : '+ Build') + '</button>' +
-            '</div>' +
-          '</div>' +
-        '</div>';
-
-      function openInStudio() {
-        state.selectedKey = key;
-        state.selectedItemObj = item;
-        state.activePartIndex = -1;
-        switchTab('studio');
-      }
-      var addStlBtn = card.querySelector('[data-addstl]');
-      if (addStlBtn) {
-        addStlBtn.addEventListener('click', function (e) {
-          e.preventDefault();
-          e.stopPropagation();
-          addStlToCart(item, pStlUsd > 0 ? 'personal' : 'commercial');
-          var origHtml = addStlBtn.innerHTML;
-          addStlBtn.textContent = 'Added \u2713';
-          setTimeout(function () { if (addStlBtn.isConnected) addStlBtn.innerHTML = origHtml; }, 1200);
-        });
-      }
-      var sealBtn = card.querySelector('[data-open-verify]');
-      if (sealBtn) {
-        sealBtn.addEventListener('click', function (e) {
-          e.preventDefault();
-          e.stopPropagation();
-          switchTab('verification');
-        });
-      }
-      card.querySelector('.thumb-stage').addEventListener('click', openInStudio);
-      card.querySelector('.product-title').addEventListener('click', openInStudio);
-      var addBtn = card.querySelector('[data-addcart]');
-      addBtn.addEventListener('click', function () {
-        addToCart({
-          item_type: item.item_type,
-          kit_id: isKit ? item.kit_id : '',
-          model_id: item.model_id,
-          name: item.name,
-          material: item.recommended_material || state.material,
-          color: state.color.id,
-          color_name: state.color.name,
-          layer_height: '0.20',
-          infill_pct: 20,
-          supports: false,
-          quantity: 1,
-          unit_print_usd: round2(q.material_usd + q.machine_usd - (q.bundle_discount_usd || 0)),
-          unit_grams: q.filament_grams,
-          unit_hours: q.print_hours,
-          part_count: isKit ? item.part_count : 1,
-          thumb_url: preThumb,
-        });
-        addBtn.textContent = 'Added ✓';
-        setTimeout(function () { if (addBtn.isConnected) addBtn.textContent = '+ Build'; }, 1200);
-      });
-
-      grid.appendChild(card);
-
-      if (!preThumb && !hasCollage) {
-        queueWebGLThumbnail(item, idx, card.querySelector('.thumb-stage img'));
-      }
+      frag.appendChild(buildProductCardElement(item, idx));
     });
+    grid.appendChild(frag);
+    renderPagination();
+  }
 
+  function appendMarketplaceCards(newItems, startIdx) {
+    var grid = document.getElementById('marketGrid');
+    if (!grid || !newItems.length) return;
+    var frag = document.createDocumentFragment();
+    newItems.forEach(function (item, offset) {
+      frag.appendChild(buildProductCardElement(item, startIdx + offset));
+    });
+    grid.appendChild(frag);
+    updateMarketResultCount();
     renderPagination();
   }
 
@@ -1810,7 +1902,7 @@
     if (cntEl) cntEl.innerHTML = '<span class="cat-spinner" aria-hidden="true"></span> Loading parts...';
   }
 
-  function applyCatalogResponse(data) {
+  function applyCatalogResponse(data, visualPage) {
     state.items = data.items || [];
     state.categories = data.categories || [];
     state.categoryCounts = data.category_counts || {};
@@ -1818,8 +1910,10 @@
     state.catalogKitsCount = data.catalog_kits_count || 0;
     state.catalogSinglesCount = data.catalog_singles_count || 0;
     state.filteredTotalCount = data.total_count || state.items.length;
-    state.page = data.page || 1;
-    state.totalPages = data.total_pages || 1;
+    state.page = visualPage || state.page || 1;
+    state.totalPages = Math.max(1, Math.ceil(state.filteredTotalCount / PAGE_SIZE));
+    state.loadedChunks = 1;
+    state.chunkLoading = false;
 
     if (!state.stripItems.length || (!state.searchQuery && state.categoryFilter === 'all' && state.page === 1)) {
       state.stripItems = state.items.slice(0, 16);
@@ -1884,16 +1978,8 @@
     }
   }
 
-  async function loadCatalog(opts) {
-    var forceFresh = Boolean(opts && opts.force);
-    // When viewing a product in Studio, re-quote THAT exact item immediately via /api/item/...
-    // so changing filament, layer height, infill, supports, or quantity always updates the price
-    // (even for deep-linked /p/kit/... items not in page 1 of state.items!).
-    if (state.activeTab === 'studio' && state.selectedItemObj && !forceFresh) {
-      var okStudio = await refreshSelectedItemQuote();
-      if (okStudio) return;
-    }
-    var params = {
+  function buildCatalogParams(apiPage) {
+    return {
       material: state.material,
       layer_height: state.layerHeight,
       infill_pct: String(state.infillPct),
@@ -1907,10 +1993,63 @@
       verification: state.verificationFilter,
       max_price: state.maxPrice,
       max_hours: state.maxHours,
-      page: String(state.page),
-      page_size: String(PAGE_SIZE),
+      page: String(apiPage),
+      page_size: String(CHUNK_SIZE),
     };
+  }
+
+  async function loadNextCatalogChunk() {
+    if (state.chunkLoading || !hasMoreChunksOnCurrentPage()) return;
+    var expectedSig = state.catalogQuerySig;
+    var nextChunkIdx = state.loadedChunks; // 1..4 -> 4 async loads after initial 48
+    var apiPage = (state.page - 1) * CHUNKS_PER_PAGE + nextChunkIdx + 1;
+    state.chunkLoading = true;
+    renderScrollStatusAndPagination();
+    try {
+      var qs = new URLSearchParams(buildCatalogParams(apiPage)).toString();
+      var cached = catalogRespCache[qs];
+      var data;
+      if (cached && (Date.now() - cached.ts) < 30000) {
+        data = cached.data;
+      } else {
+        data = await api('/api/catalog?' + qs);
+        catalogRespCache[qs] = { ts: Date.now(), data: data };
+      }
+      if (state.catalogQuerySig !== expectedSig) return;
+      var incoming = (data && data.items) || [];
+      var startIdx = state.items.length;
+      state.loadedChunks = nextChunkIdx + 1;
+      state.chunkLoading = false;
+      if (incoming.length) {
+        state.items = state.items.concat(incoming);
+        appendMarketplaceCards(incoming, startIdx);
+      } else {
+        state.loadedChunks = CHUNKS_PER_PAGE;
+        renderScrollStatusAndPagination();
+      }
+    } catch (err) {
+      if (state.catalogQuerySig === expectedSig) {
+        state.chunkLoading = false;
+        renderScrollStatusAndPagination();
+      }
+    }
+  }
+
+  async function loadCatalog(opts) {
+    var forceFresh = Boolean(opts && opts.force);
+    // When viewing a product in Studio, re-quote THAT exact item immediately via /api/item/...
+    // so changing filament, layer height, infill, supports, or quantity always updates the price
+    // (even for deep-linked /p/kit/... items not in page 1 of state.items!).
+    if (state.activeTab === 'studio' && state.selectedItemObj && !forceFresh) {
+      var okStudio = await refreshSelectedItemQuote();
+      if (okStudio) return;
+    }
+    var visualPage = Math.max(1, state.page || 1);
+    var firstApiPage = (visualPage - 1) * CHUNKS_PER_PAGE + 1;
+    var params = buildCatalogParams(firstApiPage);
     var qs = new URLSearchParams(params).toString();
+    state.catalogQuerySig = qs + '|' + visualPage;
+    state.chunkLoading = false;
 
     // Update category chip active highlight immediately so click feels responsive
     if (state.categories && state.categories.length) {
@@ -1920,7 +2059,7 @@
     // Serve instant 0ms cached response for recently visited categories/pages (30s TTL)
     var cached = !forceFresh ? catalogRespCache[qs] : null;
     if (cached && (Date.now() - cached.ts) < 30000) {
-      applyCatalogResponse(cached.data);
+      applyCatalogResponse(cached.data, visualPage);
       setPdpPriceLoading(false);
       return;
     }
@@ -1933,6 +2072,10 @@
 
     if (state.activeTab === 'marketplace') {
       renderCatalogSkeleton();
+      var stEl = document.getElementById('marketScrollStatus');
+      if (stEl) stEl.style.display = 'none';
+      var pgEl = document.getElementById('marketPagination');
+      if (pgEl) pgEl.innerHTML = '';
     } else if (state.activeTab === 'studio') {
       setPdpPriceLoading(true);
     }
@@ -1942,10 +2085,10 @@
       if (myCtrl && myCtrl !== catalogAbortCtrl) return;
       catalogRespCache[qs] = { ts: Date.now(), data: data };
       var cacheKeys = Object.keys(catalogRespCache);
-      if (cacheKeys.length > 24) {
+      if (cacheKeys.length > 36) {
         delete catalogRespCache[cacheKeys[0]];
       }
-      applyCatalogResponse(data);
+      applyCatalogResponse(data, visualPage);
       if (state.activeTab === 'studio') {
         setPdpPriceLoading(false);
         flashPdpPricePop();
