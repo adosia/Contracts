@@ -1238,6 +1238,11 @@ class ModelCatalog:
                 "part_count": int(it.get("part_count") or 1),
                 "thumb_url": it.get("hero_url") or it.get("thumb_url") or "",
                 "recommended_material": it.get("recommended_material") or "PETG",
+                "size_x_mm": round(float(it.get("size_x_mm") or 45.0), 1),
+                "size_y_mm": round(float(it.get("size_y_mm") or 45.0), 1),
+                "size_z_mm": round(float(it.get("size_z_mm") or 20.0), 1),
+                "filament_grams": round(float((it.get("quote") or {}).get("filament_grams") or 18.0), 1),
+                "print_hours": round(float((it.get("quote") or {}).get("print_hours") or 0.8), 2),
             }
             for it in matched[:lim]
         ]

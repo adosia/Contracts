@@ -3018,20 +3018,121 @@
 
   var testBedItems = [];
 
+  function layoutTestBedParts(items) {
+    // 2D shelf-packing on a 220 x 220 mm PEI plate (with 6 mm slicer margin + 5 mm gap)
+    var BED = 220;
+    var PAD = 7;
+    var GAP = 5;
+    var curX = PAD;
+    var curY = PAD;
+    var rowH = 0;
+    var placements = [];
+    var totalAreaMm2 = 0;
+    var overflowCount = 0;
+
+    items.forEach(function (it, idx) {
+      var rawW = Math.max(22, Number(it.size_x_mm || 48));
+      var rawH = Math.max(22, Number(it.size_y_mm || 48));
+      // Multi-part kits show a compact representative footprint on the 220x220 preview
+      var w = it.item_type === 'kit' ? Math.min(108, Math.max(58, rawW)) : Math.min(100, Math.max(34, rawW));
+      var h = it.item_type === 'kit' ? Math.min(86, Math.max(48, rawH)) : Math.min(84, Math.max(34, rawH));
+      totalAreaMm2 += Math.min(BED * BED, rawW * rawH);
+
+      if (curX + w > BED - PAD) {
+        curX = PAD;
+        curY += rowH + GAP;
+        rowH = 0;
+      }
+      if (curY + h > BED - 14) {
+        overflowCount += 1;
+        return;
+      }
+      placements.push({
+        idx: idx,
+        item: it,
+        xPct: (curX / BED) * 100,
+        yPct: (curY / BED) * 100,
+        wPct: (w / BED) * 100,
+        hPct: (h / BED) * 100,
+      });
+      curX += w + GAP;
+      if (h > rowH) rowH = h;
+    });
+    return {
+      placements: placements,
+      overflowCount: overflowCount,
+      areaPct: Math.min(100, Math.round((totalAreaMm2 / (BED * BED)) * 100)),
+    };
+  }
+
   function renderTestBedChips() {
     var wrap = document.getElementById('testBedChips');
     var dlBtn = document.getElementById('btnDownloadTestPlateZip');
+    var dlLbl = document.getElementById('btnDownloadTestPlateLbl');
     var hint = document.getElementById('testBedHint');
+    var layer = document.getElementById('qcBedPartsLayer');
+    var emptyEl = document.getElementById('qcBedEmptyState');
+    var bountyBadge = document.getElementById('qcBedBountyBadge');
+    var clearBtn = document.getElementById('btnClearTestBed');
+    var telArea = document.getElementById('qcTelArea');
+    var telAreaFill = document.getElementById('qcTelAreaFill');
+    var telGrams = document.getElementById('qcTelGrams');
+    var telHours = document.getElementById('qcTelHours');
+    var submitBtn = document.getElementById('btnSubmitTestProof');
+
+    var count = testBedItems.length;
+    var maxAda = count * 5;
+    if (bountyBadge) bountyBadge.textContent = '+' + maxAda + ' ADA';
+    if (clearBtn) clearBtn.style.display = count > 0 ? 'inline-block' : 'none';
+    if (submitBtn) submitBtn.textContent = 'Submit Photo Proof (+' + Math.max(5, maxAda) + ' ADA)';
+
+    var totGrams = testBedItems.reduce(function (acc, x) { return acc + Number(x.filament_grams || 18); }, 0);
+    var totHours = testBedItems.reduce(function (acc, x) { return acc + Number(x.print_hours || 0.8); }, 0);
+    var laid = layoutTestBedParts(testBedItems);
+
+    if (telArea) telArea.textContent = laid.areaPct + '%';
+    if (telAreaFill) telAreaFill.style.width = laid.areaPct + '%';
+    if (telGrams) telGrams.textContent = Math.round(totGrams) + ' g';
+    if (telHours) telHours.textContent = totHours.toFixed(1) + ' hrs';
+
+    if (emptyEl) emptyEl.style.display = count ? 'none' : 'flex';
+    if (layer) {
+      layer.innerHTML = laid.placements.map(function (pl) {
+        var it = pl.item;
+        var dims = Math.round(it.size_x_mm || 45) + '\u00d7' + Math.round(it.size_y_mm || 45) + 'mm';
+        return '<div class="qc-bed-part' + (it.item_type === 'kit' ? ' is-kit' : '') + '" style="left:' + pl.xPct.toFixed(2) + '%;top:' + pl.yPct.toFixed(2) + '%;width:' + pl.wPct.toFixed(2) + '%;height:' + pl.hPct.toFixed(2) + '%" title="' + escapeHtml(it.name || it.label) + ' (' + dims + ')">' +
+          (it.thumb_url ? '<img class="qc-bed-part-bg" src="' + escapeHtml(it.thumb_url) + '" alt="" />' : '') +
+          '<div class="qc-bed-part-top">' +
+            '<span class="qc-bed-part-name">' + escapeHtml(it.name || it.label) + '</span>' +
+            '<button type="button" class="qc-bed-part-rm" data-rm-testbed="' + pl.idx + '" aria-label="Remove from plate">&times;</button>' +
+          '</div>' +
+          '<div class="qc-bed-part-dims">' + escapeHtml(dims) + ' &middot; +5 ADA</div>' +
+        '</div>';
+      }).join('');
+      layer.querySelectorAll('[data-rm-testbed]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var i = parseInt(btn.dataset.rmTestbed, 10);
+          if (!isNaN(i)) {
+            testBedItems.splice(i, 1);
+            renderTestBedChips();
+            renderOpQcPickerList();
+          }
+        });
+      });
+    }
+
     if (!wrap) return;
-    if (!testBedItems.length) {
+    if (!count) {
       wrap.innerHTML = '';
-      if (dlBtn) dlBtn.textContent = 'Download Selected STL (.ZIP)';
-      if (hint) hint.textContent = 'Click "+ Add to Bed" to batch multiple single parts onto one print bed, then upload 1 photo of the finished bed.';
+      if (dlBtn) dlBtn.disabled = true;
+      if (dlLbl) dlLbl.textContent = 'Add Designs to Create Test Plate (.ZIP)';
+      if (hint) hint.textContent = 'Unzip \u2192 drag STLs into Bambu Studio, OrcaSlicer, PrusaSlicer, or Anycubic Slicer \u2192 print \u2192 upload 1 bed photo below.';
       return;
     }
     wrap.innerHTML = testBedItems.map(function (it, idx) {
       return '<span class="test-bed-chip">' +
-        escapeHtml(it.label) +
+        escapeHtml(it.name || it.label) +
         '<button type="button" data-rm-testbed="' + idx + '" aria-label="Remove">&times;</button>' +
       '</span>';
     }).join('');
@@ -3045,8 +3146,54 @@
         }
       });
     });
-    if (dlBtn) dlBtn.textContent = 'Download Combined Test Plate (' + testBedItems.length + ' items .ZIP)';
-    if (hint) hint.textContent = testBedItems.length + ' items queued on this test bed. One bed photo verifies all ' + testBedItems.length + ' designs (+' + (testBedItems.length * 5) + ' ADA max).';
+    if (dlBtn) dlBtn.disabled = false;
+    if (dlLbl) dlLbl.textContent = 'Download Test Plate .ZIP (' + count + ' ' + (count === 1 ? 'Design' : 'Designs') + ' \u00b7 +' + maxAda + ' ADA)';
+    if (hint) {
+      hint.textContent = (laid.overflowCount > 0 ? (laid.overflowCount + ' extra item(s) spill to Plate 2. ') : '') +
+        'One finished bed photo verifies all ' + count + ' ' + (count === 1 ? 'design' : 'designs') + ' (+' + maxAda + ' ADA potential).';
+    }
+  }
+
+  var btnClearBed = document.getElementById('btnClearTestBed');
+  if (btnClearBed) {
+    btnClearBed.addEventListener('click', function () {
+      testBedItems = [];
+      renderTestBedChips();
+      renderOpQcPickerList();
+    });
+  }
+
+  var btnQcQuickFill = document.getElementById('btnQcQuickFill');
+  if (btnQcQuickFill) {
+    btnQcQuickFill.addEventListener('click', function () {
+      if (!opQcLastResults.length) {
+        toast('Catalog is still loading...', 'err');
+        return;
+      }
+      var added = 0;
+      for (var i = 0; i < opQcLastResults.length && added < 3; i++) {
+        var it = opQcLastResults[i];
+        if (testBedItems.some(function (x) { return x.key === it.design_key; })) continue;
+        if (testBedItems.length >= 25) break;
+        testBedItems.push({
+          key: it.design_key,
+          name: it.name,
+          label: it.name + ' [' + (it.item_type === 'kit' ? 'KIT' : 'PART') + ']',
+          item_type: it.item_type,
+          thumb_url: it.thumb_url || '',
+          size_x_mm: Number(it.size_x_mm || 45),
+          size_y_mm: Number(it.size_y_mm || 45),
+          filament_grams: Number(it.filament_grams || 18),
+          print_hours: Number(it.print_hours || 0.8),
+        });
+        var hid = document.getElementById('opQcDesignSelect');
+        if (hid) hid.value = it.design_key;
+        added++;
+      }
+      renderTestBedChips();
+      renderOpQcPickerList();
+      if (added > 0) toast('Added ' + added + ' designs to your 220\u00d7220 mm test plate!', 'ok');
+    });
   }
 
   var opQcPickerTimer = null;
@@ -3079,27 +3226,30 @@
       listEl.innerHTML = '<div class="catalog-picker-empty">No matching designs found. Try a broader search or switch categories.</div>';
       return;
     }
-    listEl.innerHTML = opQcLastResults.map(function (it) {
+    listEl.innerHTML = opQcLastResults.map(function (it, rIdx) {
       var onBed = testBedItems.some(function (x) { return x.key === it.design_key; });
       var tClass = it.item_type === 'kit' ? 'kit' : '';
-      var tLbl = it.item_type === 'kit' ? ('KIT · ' + (it.part_count || 1) + ' parts') : 'PART';
+      var tLbl = it.item_type === 'kit' ? ('KIT \u00b7 ' + (it.part_count || 1) + 'p') : 'PART';
+      var dimsLbl = Math.round(it.size_x_mm || 45) + '\u00d7' + Math.round(it.size_y_mm || 45) + 'mm';
+      var gramsLbl = Math.round(it.filament_grams || 18) + 'g';
       var thumb = it.thumb_url ? ('<img src="' + escapeHtml(it.thumb_url) + '" alt="" loading="lazy" />') : '';
       return '<div class="catalog-picker-row' + (onBed ? ' is-added' : '') + '">' +
         '<div class="catalog-picker-thumb">' + thumb + '</div>' +
         '<div class="catalog-picker-info">' +
           '<div class="catalog-picker-name" title="' + escapeHtml(it.name) + '">' + escapeHtml(it.name) + '</div>' +
-          '<div class="catalog-picker-sub"><span class="catalog-picker-type ' + tClass + '">' + escapeHtml(tLbl) + '</span><span>' + escapeHtml(it.category || '') + '</span></div>' +
+          '<div class="catalog-picker-sub"><span class="catalog-picker-type ' + tClass + '">' + escapeHtml(tLbl) + '</span><span class="num">' + escapeHtml(dimsLbl) + ' &middot; ' + escapeHtml(gramsLbl) + '</span><span>' + escapeHtml(it.category || '') + '</span></div>' +
         '</div>' +
-        '<button type="button" class="btn ' + (onBed ? 'btn-secondary' : 'btn-cta') + ' btn-xs" data-qc-toggle="' + escapeHtml(it.design_key) + '" data-qc-label="' + escapeHtml(it.name + ' [' + (it.item_type === 'kit' ? 'KIT' : 'PART') + ']') + '">' +
-          (onBed ? '&#10003; On Bed' : '+ Add to Bed') +
+        '<button type="button" class="btn ' + (onBed ? 'btn-secondary' : 'btn-cta') + ' btn-xs" data-qc-idx="' + rIdx + '">' +
+          (onBed ? '&#10003; On Bed' : '+ Add') +
         '</button>' +
       '</div>';
     }).join('');
 
-    listEl.querySelectorAll('[data-qc-toggle]').forEach(function (btn) {
+    listEl.querySelectorAll('[data-qc-idx]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        var k = btn.dataset.qcToggle;
-        var lbl = btn.dataset.qcLabel || k;
+        var it = opQcLastResults[parseInt(btn.dataset.qcIdx, 10)];
+        if (!it) return;
+        var k = it.design_key;
         var idx = testBedItems.findIndex(function (x) { return x.key === k; });
         if (idx >= 0) {
           testBedItems.splice(idx, 1);
@@ -3108,7 +3258,17 @@
             toast('Maximum 25 items per test bed plate.', 'err');
             return;
           }
-          testBedItems.push({ key: k, label: lbl });
+          testBedItems.push({
+            key: k,
+            name: it.name,
+            label: it.name + ' [' + (it.item_type === 'kit' ? 'KIT' : 'PART') + ']',
+            item_type: it.item_type,
+            thumb_url: it.thumb_url || '',
+            size_x_mm: Number(it.size_x_mm || 45),
+            size_y_mm: Number(it.size_y_mm || 45),
+            filament_grams: Number(it.filament_grams || 18),
+            print_hours: Number(it.print_hours || 0.8),
+          });
           var hid = document.getElementById('opQcDesignSelect');
           if (hid) hid.value = k;
         }
