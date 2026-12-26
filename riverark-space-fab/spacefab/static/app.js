@@ -188,7 +188,15 @@
         subEl.textContent = 'Print assigned orders and confirm carrier shipments.';
       }
     }
-    if (activeOpSub === 'qc' && typeof loadBountyPool === 'function') loadBountyPool();
+    if (activeOpSub === 'qc') {
+      if (typeof loadBountyPool === 'function') loadBountyPool();
+      requestAnimationFrame(function () {
+        if (typeof ensureQcBedViewer === 'function') {
+          var v = ensureQcBedViewer();
+          if (v) v.render();
+        }
+      });
+    }
   }
 
   var DEFAULT_PAGE_TITLE = 'Adosia Space Fab - Decentralized 3D Manufacturing & Kit Procurement';
@@ -3341,6 +3349,7 @@
   var qcBedViewer = null;
   var qcStlRawCache = Object.create(null);
   var qcBedRenderSeq = 0;
+  var qcActivePlateIdx = 0;
 
   function makeTestBedItem(it) {
     var rawParts = Array.isArray(it.plate_parts) && it.plate_parts.length
@@ -3367,23 +3376,22 @@
     };
   }
 
-  function packSingleBed220(designItems) {
-    // Exact 2D MaxRects (Best Short Side Fit with 90-degree rotation) on ONE 220x220 mm bed.
-    // Strictly enforces single-plate fit: zero overflow to a second plate.
+  function packMultiBed220(designItems) {
+    // Exact 2D MaxRects (Best Short Side Fit with 90-degree rotation) across 1 or more 220x220 mm plates.
+    // Supports large multi-part kits automatically by opening Plate 2, Plate 3, etc. as needed.
     var BED = 220;
-    var MARGIN = 6;
-    var GAP = 5;
-    var USABLE = BED - 2 * MARGIN; // 208 x 208 mm
+    var MARGIN = 5;
+    var GAP = 4;
+    var USABLE = BED - 2 * MARGIN; // 210 x 210 mm
     var flatParts = [];
-    var totalAreaMm2 = 0;
 
     (designItems || []).forEach(function (des, dIdx) {
       var pts = (des.plate_parts && des.plate_parts.length)
         ? des.plate_parts
         : [{ name: des.name, stl_url: '', x_mm: Number(des.size_x_mm || 45), y_mm: Number(des.size_y_mm || 45), z_mm: 20 }];
       pts.forEach(function (p) {
-        var pw = Math.max(8, Number(p.x_mm || 35));
-        var ph = Math.max(8, Number(p.y_mm || 35));
+        var pw = Math.max(8, Math.min(USABLE, Number(p.x_mm || 35)));
+        var ph = Math.max(8, Math.min(USABLE, Number(p.y_mm || 35)));
         flatParts.push({
           designIdx: dIdx,
           designKey: des.key,
@@ -3394,43 +3402,36 @@
           h: ph,
           accent: (dIdx % 2 === 1),
         });
-        totalAreaMm2 += pw * ph;
       });
     });
 
     if (!flatParts.length) {
-      return { fits: true, placements: [], areaPct: 0, partCount: 0 };
+      return { plates: [], plateCount: 0, partCount: 0, areaPct: 0 };
     }
 
-    // Check individual part limits first
-    for (var chk = 0; chk < flatParts.length; chk++) {
-      var fp = flatParts[chk];
-      if ((fp.w > USABLE || fp.h > USABLE) && (fp.h > USABLE || fp.w > USABLE)) {
-        return { fits: false, reason: 'exceeds_bed', placements: [], areaPct: 0, partCount: flatParts.length };
-      }
-    }
-
-    // Largest side / area first for tight slicer packing
     var ordered = flatParts.slice().sort(function (a, b) {
       var ma = Math.max(a.w, a.h), mb = Math.max(b.w, b.h);
       if (mb !== ma) return mb - ma;
       return (b.w * b.h) - (a.w * a.h);
     });
 
-    // Add GAP to usable boundary so trailing edge of a row/column uses full margin
-    var freeRects = [{ x: MARGIN, y: MARGIN, w: USABLE + GAP, h: USABLE + GAP }];
-    var placements = [];
+    function createPlate() {
+      return {
+        freeRects: [{ x: MARGIN, y: MARGIN, w: USABLE + GAP, h: USABLE + GAP }],
+        placements: [],
+        areaMm2: 0,
+      };
+    }
 
-    for (var i = 0; i < ordered.length; i++) {
-      var pt = ordered[i];
+    function tryPlaceOnPlate(plate, pt) {
       var rw = pt.w + GAP;
       var rh = pt.h + GAP;
       var bestShort = Infinity;
       var bestLong = Infinity;
       var bestNode = null;
 
-      for (var r = 0; r < freeRects.length; r++) {
-        var fr = freeRects[r];
+      for (var r = 0; r < plate.freeRects.length; r++) {
+        var fr = plate.freeRects[r];
         if (fr.w >= rw && fr.h >= rh) {
           var s1 = Math.min(fr.w - rw, fr.h - rh);
           var l1 = Math.max(fr.w - rw, fr.h - rh);
@@ -3449,13 +3450,11 @@
         }
       }
 
-      if (!bestNode) {
-        return { fits: false, reason: 'bed_full', placements: [], areaPct: 0, partCount: flatParts.length };
-      }
+      if (!bestNode) return false;
 
       var placedW = bestNode.rot ? pt.h : pt.w;
       var placedH = bestNode.rot ? pt.w : pt.h;
-      placements.push({
+      plate.placements.push({
         part: pt,
         xMm: bestNode.x,
         yMm: bestNode.y,
@@ -3466,11 +3465,11 @@
         rotate90: bestNode.rot,
         accent: pt.accent,
       });
+      plate.areaMm2 += placedW * placedH;
 
-      // Split every intersecting free rectangle
       var nextFree = [];
-      for (var k = 0; k < freeRects.length; k++) {
-        var fr2 = freeRects[k];
+      for (var k = 0; k < plate.freeRects.length; k++) {
+        var fr2 = plate.freeRects[k];
         if (bestNode.x >= fr2.x + fr2.w || bestNode.x + bestNode.w <= fr2.x ||
             bestNode.y >= fr2.y + fr2.h || bestNode.y + bestNode.h <= fr2.y) {
           nextFree.push(fr2);
@@ -3490,8 +3489,7 @@
         }
       }
 
-      // Prune redundant contained free rectangles
-      freeRects = [];
+      var pruned = [];
       for (var a = 0; a < nextFree.length; a++) {
         var ra = nextFree[a];
         if (ra.w < 10 || ra.h < 10) continue;
@@ -3506,40 +3504,83 @@
             }
           }
         }
-        if (!contained) freeRects.push(ra);
+        if (!contained) pruned.push(ra);
+      }
+      plate.freeRects = pruned;
+      return true;
+    }
+
+    var rawPlates = [createPlate()];
+    for (var i = 0; i < ordered.length; i++) {
+      var pt = ordered[i];
+      var placed = false;
+      for (var pi = 0; pi < rawPlates.length; pi++) {
+        if (tryPlaceOnPlate(rawPlates[pi], pt)) {
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        var np = createPlate();
+        if (!tryPlaceOnPlate(np, pt)) {
+          // Oversized single part fallback: center directly on its own plate
+          np.placements.push({
+            part: pt,
+            xMm: (BED - pt.w) / 2,
+            yMm: (BED - pt.h) / 2,
+            wMm: pt.w,
+            hMm: pt.h,
+            cxMm: BED / 2,
+            cyMm: BED / 2,
+            rotate90: false,
+            accent: pt.accent,
+          });
+          np.areaMm2 += pt.w * pt.h;
+        }
+        rawPlates.push(np);
       }
     }
 
-    // Center the packed cluster nicely on the 220x220 mm PEI plate
-    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    placements.forEach(function (pl) {
-      if (pl.xMm < minX) minX = pl.xMm;
-      if (pl.yMm < minY) minY = pl.yMm;
-      if (pl.xMm + pl.wMm > maxX) maxX = pl.xMm + pl.wMm;
-      if (pl.yMm + pl.hMm > maxY) maxY = pl.yMm + pl.hMm;
-    });
-    var shiftX = (BED - (maxX - minX)) / 2 - minX;
-    var shiftY = (BED - (maxY - minY)) / 2 - minY;
-    placements.forEach(function (pl) {
-      pl.xMm += shiftX;
-      pl.yMm += shiftY;
-      pl.cxMm += shiftX;
-      pl.cyMm += shiftY;
+    var plates = rawPlates.map(function (plObj, idx) {
+      var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      plObj.placements.forEach(function (pl) {
+        if (pl.xMm < minX) minX = pl.xMm;
+        if (pl.yMm < minY) minY = pl.yMm;
+        if (pl.xMm + pl.wMm > maxX) maxX = pl.xMm + pl.wMm;
+        if (pl.yMm + pl.hMm > maxY) maxY = pl.yMm + pl.hMm;
+      });
+      if (plObj.placements.length) {
+        var shiftX = (BED - (maxX - minX)) / 2 - minX;
+        var shiftY = (BED - (maxY - minY)) / 2 - minY;
+        plObj.placements.forEach(function (pl) {
+          pl.xMm += shiftX;
+          pl.yMm += shiftY;
+          pl.cxMm += shiftX;
+          pl.cyMm += shiftY;
+        });
+      }
+      return {
+        plateNum: idx + 1,
+        placements: plObj.placements,
+        partCount: plObj.placements.length,
+        areaPct: Math.min(100, Math.round((plObj.areaMm2 / (USABLE * USABLE)) * 100)),
+      };
     });
 
     return {
-      fits: true,
-      placements: placements,
-      areaPct: Math.min(100, Math.round((totalAreaMm2 / (USABLE * USABLE)) * 100)),
-      partCount: placements.length,
+      plates: plates,
+      plateCount: plates.length,
+      partCount: flatParts.length,
+      areaPct: plates[0] ? plates[0].areaPct : 0,
     };
   }
 
   function ensureQcBedViewer() {
     var canvas = document.getElementById('qcBed3DCanvas');
-    if (!canvas || !window.STLViewer) return null;
+    var ViewerCtor = window.AdosiaSTLViewer || window.STLViewer;
+    if (!canvas || !ViewerCtor) return null;
     if (!qcBedViewer) {
-      qcBedViewer = new window.STLViewer(canvas);
+      qcBedViewer = new ViewerCtor(canvas);
       qcBedViewer.setColorScheme('#27272a', '#f97316', 'split_parts');
       qcBedViewer.yaw = 0.68;
       qcBedViewer.pitch = 0.58;
@@ -3605,35 +3646,36 @@
   })();
 
   async function loadParsedStlCached(url) {
-    if (!url || !window.STLViewer || !window.STLViewer.parseRawSTL) return null;
+    var ViewerCtor = window.AdosiaSTLViewer || window.STLViewer;
+    if (!url || !ViewerCtor || !ViewerCtor.parseRawSTL) return null;
     if (qcStlRawCache[url]) return qcStlRawCache[url];
     var resp = await fetch(url);
     if (!resp.ok) return null;
     var buf = await resp.arrayBuffer();
-    var parsed = window.STLViewer.parseRawSTL(buf);
+    var parsed = ViewerCtor.parseRawSTL(buf);
     qcStlRawCache[url] = parsed;
     return parsed;
   }
 
-  async function syncTestBed3DViewer(laid) {
+  async function syncTestBed3DViewer(plateObj) {
     var viewer = ensureQcBedViewer();
     var loadPill = document.getElementById('qcBedLoadingPill');
     var seq = ++qcBedRenderSeq;
     if (!viewer) return;
-    if (!laid || !laid.placements || !laid.placements.length) {
+    if (!plateObj || !plateObj.placements || !plateObj.placements.length) {
       if (loadPill) loadPill.style.display = 'none';
       viewer.clearMesh();
       return;
     }
 
     var uniqueUrls = [];
-    laid.placements.forEach(function (pl) {
+    plateObj.placements.forEach(function (pl) {
       var u = pl.part && pl.part.stl_url;
       if (u && uniqueUrls.indexOf(u) === -1) uniqueUrls.push(u);
     });
     var needFetch = uniqueUrls.some(function (u) { return !qcStlRawCache[u]; });
     if (loadPill && needFetch) {
-      loadPill.textContent = 'Loading ' + laid.placements.length + ' 3D part' + (laid.placements.length === 1 ? '' : 's') + '...';
+      loadPill.textContent = 'Loading ' + plateObj.placements.length + ' 3D part' + (plateObj.placements.length === 1 ? '' : 's') + '...';
       loadPill.style.display = 'inline-block';
     }
 
@@ -3643,7 +3685,7 @@
       }));
       if (seq !== qcBedRenderSeq) return;
       var ready = [];
-      laid.placements.forEach(function (pl) {
+      plateObj.placements.forEach(function (pl) {
         var u = pl.part && pl.part.stl_url;
         var raw = u ? qcStlRawCache[u] : null;
         if (raw) {
@@ -3681,6 +3723,8 @@
     var telGrams = document.getElementById('qcTelGrams');
     var telHours = document.getElementById('qcTelHours');
     var submitBtn = document.getElementById('btnSubmitTestProof');
+    var switcherEl = document.getElementById('qcPlateSwitcher');
+    var bezelEl = document.getElementById('qcBedFrontBezel');
 
     var count = testBedItems.length;
     var rateAda = (window._bountyPerPrintAda > 0) ? window._bountyPerPrintAda : 5;
@@ -3691,23 +3735,60 @@
 
     var totGrams = testBedItems.reduce(function (acc, x) { return acc + Number(x.filament_grams || 18); }, 0);
     var totHours = testBedItems.reduce(function (acc, x) { return acc + Number(x.print_hours || 0.8); }, 0);
-    var laid = packSingleBed220(testBedItems);
+    var packed = packMultiBed220(testBedItems);
+    if (qcActivePlateIdx >= packed.plates.length) {
+      qcActivePlateIdx = Math.max(0, packed.plates.length - 1);
+    }
+    var activePlate = packed.plates[qcActivePlateIdx] || null;
 
-    if (telArea) telArea.textContent = laid.areaPct + '%';
-    if (telAreaFill) telAreaFill.style.width = laid.areaPct + '%';
+    if (switcherEl) {
+      if (packed.plateCount > 1) {
+        switcherEl.style.display = 'flex';
+        switcherEl.innerHTML = packed.plates.map(function (pl, idx) {
+          var isAct = idx === qcActivePlateIdx;
+          return '<button type="button" class="qc-plate-tab' + (isAct ? ' active' : '') + '" data-qc-plate-idx="' + idx + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' +
+            'Plate ' + pl.plateNum + ' <small>(' + pl.partCount + 'p &middot; ' + pl.areaPct + '%)</small>' +
+          '</button>';
+        }).join('');
+        switcherEl.querySelectorAll('[data-qc-plate-idx]').forEach(function (tabBtn) {
+          tabBtn.addEventListener('click', function () {
+            var nextIdx = parseInt(tabBtn.dataset.qcPlateIdx, 10);
+            if (!isNaN(nextIdx) && nextIdx !== qcActivePlateIdx) {
+              qcActivePlateIdx = nextIdx;
+              renderTestBedChips();
+            }
+          });
+        });
+      } else {
+        switcherEl.style.display = 'none';
+        switcherEl.innerHTML = '';
+      }
+    }
+
+    if (bezelEl) {
+      if (packed.plateCount > 1) {
+        bezelEl.textContent = 'PLATE ' + (qcActivePlateIdx + 1) + ' OF ' + packed.plateCount + ' \u00b7 220 \u00d7 220 mm PEI \u00b7 DRAG TO ORBIT';
+      } else {
+        bezelEl.textContent = 'PLATE 1 OF 1 \u00b7 220 \u00d7 220 mm PEI \u00b7 DRAG TO ORBIT';
+      }
+    }
+
+    var activeAreaPct = activePlate ? activePlate.areaPct : 0;
+    if (telArea) telArea.textContent = activeAreaPct + '%';
+    if (telAreaFill) telAreaFill.style.width = activeAreaPct + '%';
     if (telGrams) telGrams.textContent = Math.round(totGrams) + ' g';
     if (telHours) telHours.textContent = totHours.toFixed(1) + ' hrs';
     if (emptyEl) emptyEl.style.display = count ? 'none' : 'flex';
 
-    // Render real 3D STL meshes onto the live WebGL 220x220 mm PEI build plate
-    syncTestBed3DViewer(laid);
+    // Render real 3D STL meshes for the active plate onto the live WebGL 220x220 mm PEI build plate
+    syncTestBed3DViewer(activePlate);
 
     if (!wrap) return;
     if (!count) {
       wrap.innerHTML = '';
       if (dlBtn) dlBtn.disabled = true;
       if (dlLbl) dlLbl.textContent = 'Add Designs to Create Test Plate (.ZIP)';
-      if (hint) hint.textContent = 'Fill one 220 \u00d7 220 mm plate \u2192 download .ZIP \u2192 slice & print \u2192 upload 1 bed photo below.';
+      if (hint) hint.textContent = 'Add parts or full kits \u2192 preview every 220 \u00d7 220 mm plate in 3D \u2192 download .ZIP \u2192 upload your finished print photo below.';
       return;
     }
     wrap.innerHTML = testBedItems.map(function (it, idx) {
@@ -3728,9 +3809,14 @@
       });
     });
     if (dlBtn) dlBtn.disabled = false;
-    if (dlLbl) dlLbl.textContent = 'Download Test Plate .ZIP (' + count + ' ' + (count === 1 ? 'Design' : 'Designs') + ' \u00b7 ' + laid.partCount + ' ' + (laid.partCount === 1 ? 'STL' : 'STLs') + ')';
+    var plateTag = packed.plateCount > 1 ? (' \u00b7 ' + packed.plateCount + ' Plates') : '';
+    if (dlLbl) dlLbl.textContent = 'Download Test Plate .ZIP (' + count + ' ' + (count === 1 ? 'Design' : 'Designs') + ' \u00b7 ' + packed.partCount + ' ' + (packed.partCount === 1 ? 'STL' : 'STLs') + plateTag + ')';
     if (hint) {
-      hint.textContent = 'All ' + laid.partCount + ' ' + (laid.partCount === 1 ? 'part fits' : 'parts fit') + ' on one 220 \u00d7 220 mm bed (' + laid.areaPct + '% area). One finished bed photo verifies all ' + count + ' ' + (count === 1 ? 'design' : 'designs') + ' (+' + maxAda + ' ADA).';
+      if (packed.plateCount > 1) {
+        hint.textContent = packed.partCount + ' parts packed cleanly across ' + packed.plateCount + ' plates (click Plate tabs above to inspect each bed in 3D). Upload your finished print photo below (+' + maxAda + ' ADA).';
+      } else {
+        hint.textContent = 'All ' + packed.partCount + ' ' + (packed.partCount === 1 ? 'part fits' : 'parts fit') + ' on one 220 \u00d7 220 mm bed (' + activeAreaPct + '% area). One finished bed photo verifies all ' + count + ' ' + (count === 1 ? 'design' : 'designs') + ' (+' + maxAda + ' ADA).';
+      }
     }
   }
 
@@ -3738,6 +3824,7 @@
   if (btnClearBed) {
     btnClearBed.addEventListener('click', function () {
       testBedItems = [];
+      qcActivePlateIdx = 0;
       renderTestBedChips();
       renderOpQcPickerList();
     });
@@ -3750,25 +3837,27 @@
         toast('Catalog is still loading...', 'err');
         return;
       }
+      var curPlates = Math.max(1, packMultiBed220(testBedItems).plateCount);
       var added = 0;
       for (var i = 0; i < opQcLastResults.length && testBedItems.length < 12; i++) {
         var it = opQcLastResults[i];
         if (testBedItems.some(function (x) { return x.key === it.design_key; })) continue;
         var candidate = makeTestBedItem(it);
-        var check = packSingleBed220(testBedItems.concat([candidate]));
-        if (!check.fits) continue;
+        var check = packMultiBed220(testBedItems.concat([candidate]));
+        if (check.plateCount > curPlates) continue;
         testBedItems.push(candidate);
         var hid = document.getElementById('opQcDesignSelect');
         if (hid) hid.value = it.design_key;
         added++;
-        if (check.areaPct >= 72) break;
+        var lastPl = check.plates[check.plates.length - 1];
+        if (lastPl && lastPl.areaPct >= 72) break;
       }
       renderTestBedChips();
       renderOpQcPickerList();
       if (added > 0) {
-        toast('Packed ' + added + ' design' + (added === 1 ? '' : 's') + ' onto your single 220\u00d7220 mm build plate!', 'ok');
+        toast('Packed ' + added + ' design' + (added === 1 ? '' : 's') + ' onto your 220\u00d7220 mm build plate!', 'ok');
       } else {
-        toast('No additional visible designs fit in the remaining space on this 220\u00d7220 mm plate.', 'err');
+        toast('No additional visible designs fit in the remaining space on this plate. You can still click + Add on any kit to open another plate.', 'err');
       }
     });
   }
@@ -3806,23 +3895,18 @@
     }
     listEl.innerHTML = opQcLastResults.map(function (it, rIdx) {
       var onBed = testBedItems.some(function (x) { return x.key === it.design_key; });
-      var fitCheck = onBed ? { fits: true } : packSingleBed220(testBedItems.concat([makeTestBedItem(it)]));
-      var soloFit = onBed || fitCheck.fits ? true : packSingleBed220([makeTestBedItem(it)]).fits;
+      var soloPlates = it.item_type === 'kit' ? packMultiBed220([makeTestBedItem(it)]).plateCount : 1;
       var tClass = it.item_type === 'kit' ? 'kit' : '';
-      var tLbl = it.item_type === 'kit' ? ('KIT \u00b7 ' + (it.total_pieces || it.part_count || 1) + 'p') : 'PART';
+      var tLbl = it.item_type === 'kit'
+        ? ('KIT \u00b7 ' + (it.total_pieces || it.part_count || 1) + 'p' + (soloPlates > 1 ? (' \u00b7 ' + soloPlates + ' beds') : ''))
+        : 'PART';
       var dimsLbl = Math.round(it.size_x_mm || 45) + '\u00d7' + Math.round(it.size_y_mm || 45) + 'mm';
       var gramsLbl = Math.round(it.filament_grams || 18) + 'g';
       var thumb = it.thumb_url ? ('<img src="' + escapeHtml(it.thumb_url) + '" alt="" loading="lazy" />') : '';
-      var btnHtml;
-      if (onBed) {
-        btnHtml = '<button type="button" class="btn btn-secondary btn-xs" data-qc-idx="' + rIdx + '">&#10003; On Plate</button>';
-      } else if (fitCheck.fits) {
-        btnHtml = '<button type="button" class="btn btn-cta btn-xs" data-qc-idx="' + rIdx + '">+ Add</button>';
-      } else {
-        var noFitLbl = !soloFit ? '> 1 Plate' : 'Bed Full';
-        btnHtml = '<button type="button" class="btn btn-xs btn-wont-fit" data-qc-idx="' + rIdx + '" title="' + (!soloFit ? 'This kit has too many/large parts for a single 220x220 mm plate' : 'Not enough remaining bed space - remove an item or pick a smaller part') + '">' + noFitLbl + '</button>';
-      }
-      return '<div class="catalog-picker-row' + (onBed ? ' is-added' : (!fitCheck.fits ? ' is-no-fit' : '')) + '">' +
+      var btnHtml = onBed
+        ? '<button type="button" class="btn btn-secondary btn-xs" data-qc-idx="' + rIdx + '">&#10003; Added</button>'
+        : '<button type="button" class="btn btn-cta btn-xs" data-qc-idx="' + rIdx + '">+ Add</button>';
+      return '<div class="catalog-picker-row' + (onBed ? ' is-added' : '') + '">' +
         '<div class="catalog-picker-thumb">' + thumb + '</div>' +
         '<div class="catalog-picker-info">' +
           '<div class="catalog-picker-name" title="' + escapeHtml(it.name) + '">' + escapeHtml(it.name) + '</div>' +
@@ -3841,15 +3925,11 @@
         if (idx >= 0) {
           testBedItems.splice(idx, 1);
         } else {
-          var candidate = makeTestBedItem(it);
-          var check = packSingleBed220(testBedItems.concat([candidate]));
-          if (!check.fits) {
-            var alone = packSingleBed220([candidate]).fits;
-            toast(alone
-              ? 'Not enough free space left on this 220\u00d7220 mm plate. Remove an item or pick a smaller design.'
-              : 'This kit exceeds a single 220\u00d7220 mm plate. Pick single parts or a compact kit that fits on one bed.', 'err');
+          if (testBedItems.length >= 25) {
+            toast('Maximum 25 designs per test-print batch.', 'err');
             return;
           }
+          var candidate = makeTestBedItem(it);
           testBedItems.push(candidate);
           var hid = document.getElementById('opQcDesignSelect');
           if (hid) hid.value = k;

@@ -1130,34 +1130,35 @@
               <div class="qc-plate-builder">
                 <!-- LEFT: LIVE 3D 220x220 mm PEI BUILD PLATE -->
                 <div class="qc-plate-stage">
-                  <div class="qc-plate-topbar">
-                    <div class="qc-plate-title">
-                      <span class="qc-plate-dot"></span>
-                      <span>220 &times; 220 mm 3D Build Plate</span>
+                    <div class="qc-plate-topbar">
+                      <div class="qc-plate-title">
+                        <span class="qc-plate-dot"></span>
+                        <span>220 &times; 220 mm 3D Build Plate</span>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px">
+                        <span id="qcBedBountyBadge" class="badge green num">+0 ADA</span>
+                        <button id="btnClearTestBed" class="btn-link-subtle" type="button" style="display:none">Clear</button>
+                      </div>
                     </div>
-                    <div style="display:flex;align-items:center;gap:8px">
-                      <span id="qcBedBountyBadge" class="badge green num">+0 ADA</span>
-                      <button id="btnClearTestBed" class="btn-link-subtle" type="button" style="display:none">Clear</button>
-                    </div>
-                  </div>
+                    <div id="qcPlateSwitcher" class="qc-plate-switcher" style="display:none" role="tablist" aria-label="Build plates"></div>
 
-                  <div class="qc-bed-frame">
-                    <div id="qcBedCanvas" class="qc-bed-canvas qc-bed-3d-wrap" aria-label="Interactive 3D 220 by 220 millimeter printer build plate preview">
-                      <canvas id="qcBed3DCanvas" class="qc-bed-3d-canvas"></canvas>
-                      <div class="qc-bed-3d-toolbar">
-                        <button id="btnQcBed3DView" type="button" class="qc-bed-3d-btn active">3D</button>
-                        <button id="btnQcBedTopView" type="button" class="qc-bed-3d-btn">Top</button>
-                        <button id="btnQcBedSpin" type="button" class="qc-bed-3d-btn active">Spin</button>
-                        <button id="btnQcBedReset" type="button" class="qc-bed-3d-btn">Reset</button>
+                    <div class="qc-bed-frame">
+                      <div id="qcBedCanvas" class="qc-bed-canvas qc-bed-3d-wrap" aria-label="Interactive 3D 220 by 220 millimeter printer build plate preview">
+                        <canvas id="qcBed3DCanvas" class="qc-bed-3d-canvas"></canvas>
+                        <div class="qc-bed-3d-toolbar">
+                          <button id="btnQcBed3DView" type="button" class="qc-bed-3d-btn active">3D</button>
+                          <button id="btnQcBedTopView" type="button" class="qc-bed-3d-btn">Top</button>
+                          <button id="btnQcBedSpin" type="button" class="qc-bed-3d-btn active">Spin</button>
+                          <button id="btnQcBedReset" type="button" class="qc-bed-3d-btn">Reset</button>
+                        </div>
+                        <div id="qcBedLoadingPill" class="qc-bed-loading-pill" style="display:none">Loading 3D meshes...</div>
+                        <div id="qcBedEmptyState" class="qc-bed-empty qc-bed-empty-float">
+                          <strong>Empty 220 &times; 220 mm Build Plate</strong>
+                          <span>Click <b>+ Add</b> on the right to drop real 3D parts or full kits onto the build plate (drag to orbit, scroll to zoom)</span>
+                        </div>
                       </div>
-                      <div id="qcBedLoadingPill" class="qc-bed-loading-pill" style="display:none">Loading 3D meshes...</div>
-                      <div id="qcBedEmptyState" class="qc-bed-empty qc-bed-empty-float">
-                        <strong>Empty 220 &times; 220 mm Build Plate</strong>
-                        <span>Click <b>+ Add</b> on the right to drop real 3D parts onto this single plate (drag to orbit, scroll to zoom)</span>
-                      </div>
+                      <div id="qcBedFrontBezel" class="qc-bed-front-bezel">PLATE 1 OF 1 &middot; 220 &times; 220 mm PEI &middot; DRAG TO ORBIT</div>
                     </div>
-                    <div class="qc-bed-front-bezel">SINGLE PLATE &middot; 220 &times; 220 mm PEI &middot; DRAG TO ORBIT</div>
-                  </div>
 
                   <div class="qc-plate-telemetry">
                     <div class="qc-tel-cell">

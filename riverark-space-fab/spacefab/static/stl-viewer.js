@@ -789,4 +789,5 @@
   };
 
   root.AdosiaSTLViewer = STLViewer;
+  root.STLViewer = STLViewer;
 }(window));
