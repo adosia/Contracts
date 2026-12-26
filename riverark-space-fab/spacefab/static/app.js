@@ -4049,8 +4049,8 @@
     if (!count) {
       wrap.innerHTML = '';
       if (dlBtn) dlBtn.disabled = true;
-      if (dlLbl) dlLbl.textContent = 'Add Designs to Create Test Plate (.ZIP)';
-      if (hint) hint.textContent = 'Add parts or full kits \u2192 preview every 220 \u00d7 220 mm plate in 3D \u2192 download .ZIP \u2192 upload your finished print photo below.';
+      if (dlLbl) dlLbl.textContent = 'Download Test Plate .ZIP';
+      if (hint) hint.textContent = 'Pack parts onto one 220 \u00d7 220 mm plate (or select 1 multi-plate kit solo), preview in 3D, and download your verified .ZIP.';
       return;
     }
     wrap.innerHTML = testBedItems.map(function (it, idx) {
@@ -4071,13 +4071,16 @@
       });
     });
     if (dlBtn) dlBtn.disabled = false;
-    var plateTag = packed.plateCount > 1 ? (' \u00b7 ' + packed.plateCount + ' Plates') : '';
-    if (dlLbl) dlLbl.textContent = 'Download Test Plate .ZIP (' + count + ' ' + (count === 1 ? 'Design' : 'Designs') + ' \u00b7 ' + packed.partCount + ' ' + (packed.partCount === 1 ? 'STL' : 'STLs') + plateTag + ')';
+    if (dlLbl) {
+      dlLbl.textContent = packed.plateCount > 1
+        ? ('Download Kit .ZIP (' + packed.plateCount + ' Plates)')
+        : 'Download Test Plate .ZIP';
+    }
     if (hint) {
       if (packed.plateCount > 1) {
-        hint.textContent = packed.partCount + ' parts packed cleanly across ' + packed.plateCount + ' plates (click Plate tabs above to inspect each bed in 3D). Upload your finished print photo below (+' + maxAda + ' ADA).';
+        hint.textContent = packed.partCount + ' STLs across ' + packed.plateCount + ' plates (use Plate tabs above to inspect each bed in 3D). Upload your finished print photo below (+' + maxAda + ' ADA).';
       } else {
-        hint.textContent = 'All ' + packed.partCount + ' ' + (packed.partCount === 1 ? 'part fits' : 'parts fit') + ' on one 220 \u00d7 220 mm bed (' + activeAreaPct + '% area). One finished bed photo verifies all ' + count + ' ' + (count === 1 ? 'design' : 'designs') + ' (+' + maxAda + ' ADA).';
+        hint.textContent = count + ' ' + (count === 1 ? 'design' : 'designs') + ' (' + packed.partCount + ' ' + (packed.partCount === 1 ? 'STL' : 'STLs') + ') on one 220 \u00d7 220 mm bed (' + activeAreaPct + '% area). One photo verifies all (+' + maxAda + ' ADA).';
       }
     }
   }
@@ -4099,27 +4102,30 @@
         toast('Catalog is still loading...', 'err');
         return;
       }
-      var curPlates = Math.max(1, packMultiBed220(testBedItems).plateCount);
+      if (packMultiBed220(testBedItems).plateCount > 1) {
+        toast('A multi-plate kit is already loaded. Clear it first to auto-fill a single 220\u00d7220 mm plate.', 'err');
+        return;
+      }
       var added = 0;
       for (var i = 0; i < opQcLastResults.length && testBedItems.length < 12; i++) {
         var it = opQcLastResults[i];
         if (testBedItems.some(function (x) { return x.key === it.design_key; })) continue;
         var candidate = makeTestBedItem(it);
         var check = packMultiBed220(testBedItems.concat([candidate]));
-        if (check.plateCount > curPlates) continue;
+        if (check.plateCount > 1) continue;
         testBedItems.push(candidate);
         var hid = document.getElementById('opQcDesignSelect');
         if (hid) hid.value = it.design_key;
         added++;
-        var lastPl = check.plates[check.plates.length - 1];
-        if (lastPl && lastPl.areaPct >= 72) break;
+        var pl0 = check.plates[0];
+        if (pl0 && pl0.areaPct >= 72) break;
       }
       renderTestBedChips();
       renderOpQcPickerList();
       if (added > 0) {
-        toast('Packed ' + added + ' design' + (added === 1 ? '' : 's') + ' onto your 220\u00d7220 mm build plate!', 'ok');
+        toast('Packed ' + added + ' design' + (added === 1 ? '' : 's') + ' onto your single 220\u00d7220 mm build plate!', 'ok');
       } else {
-        toast('No additional visible designs fit in the remaining space on this plate. You can still click + Add on any kit to open another plate.', 'err');
+        toast('No additional visible designs fit in the remaining space on this 220\u00d7220 mm plate.', 'err');
       }
     });
   }
@@ -4155,20 +4161,52 @@
       listEl.innerHTML = '<div class="catalog-picker-empty">No matching designs found. Try a broader search or switch categories.</div>';
       return;
     }
+    var curPacked = packMultiBed220(testBedItems);
+    var curIsMulti = curPacked.plateCount > 1;
     listEl.innerHTML = opQcLastResults.map(function (it, rIdx) {
       var onBed = testBedItems.some(function (x) { return x.key === it.design_key; });
-      var soloPlates = it.item_type === 'kit' ? packMultiBed220([makeTestBedItem(it)]).plateCount : 1;
+      var cand = makeTestBedItem(it);
+      var soloPlates = it.item_type === 'kit' ? packMultiBed220([cand]).plateCount : 1;
       var tClass = it.item_type === 'kit' ? 'kit' : '';
       var tLbl = it.item_type === 'kit'
-        ? ('KIT \u00b7 ' + (it.total_pieces || it.part_count || 1) + 'p' + (soloPlates > 1 ? (' \u00b7 ' + soloPlates + ' beds') : ''))
+        ? ('KIT \u00b7 ' + (it.total_pieces || it.part_count || 1) + 'p' + (soloPlates > 1 ? (' \u00b7 ' + soloPlates + ' plates') : ''))
         : 'PART';
       var dimsLbl = Math.round(it.size_x_mm || 45) + '\u00d7' + Math.round(it.size_y_mm || 45) + 'mm';
       var gramsLbl = Math.round(it.filament_grams || 18) + 'g';
       var thumb = it.thumb_url ? ('<img src="' + escapeHtml(it.thumb_url) + '" alt="" loading="lazy" />') : '';
-      var btnHtml = onBed
-        ? '<button type="button" class="btn btn-secondary btn-xs" data-qc-idx="' + rIdx + '">&#10003; Added</button>'
-        : '<button type="button" class="btn btn-cta btn-xs" data-qc-idx="' + rIdx + '">+ Add</button>';
-      return '<div class="catalog-picker-row' + (onBed ? ' is-added' : '') + '">' +
+
+      var canAdd = true;
+      var blockLabel = '';
+      var blockTip = '';
+      if (!onBed) {
+        if (curIsMulti) {
+          canAdd = false;
+          blockLabel = '1 Kit Max';
+          blockTip = 'Only one multi-plate kit can be tested at a time - remove the current kit first';
+        } else if (soloPlates > 1 && testBedItems.length > 0) {
+          canAdd = false;
+          blockLabel = 'Solo Kit';
+          blockTip = 'Multi-plate kits are tested one at a time - clear your current plate first';
+        } else if (soloPlates === 1 && testBedItems.length > 0) {
+          var testPack = packMultiBed220(testBedItems.concat([cand]));
+          if (testPack.plateCount > 1) {
+            canAdd = false;
+            blockLabel = 'Bed Full';
+            blockTip = 'Not enough free space left on this 220x220 mm plate';
+          }
+        }
+      }
+
+      var btnHtml;
+      if (onBed) {
+        btnHtml = '<button type="button" class="btn btn-secondary btn-xs" data-qc-idx="' + rIdx + '">&#10003; Added</button>';
+      } else if (canAdd) {
+        btnHtml = '<button type="button" class="btn btn-cta btn-xs" data-qc-idx="' + rIdx + '">+ Add</button>';
+      } else {
+        btnHtml = '<button type="button" class="btn btn-xs btn-wont-fit" data-qc-idx="' + rIdx + '" title="' + escapeHtml(blockTip) + '">' + escapeHtml(blockLabel) + '</button>';
+      }
+
+      return '<div class="catalog-picker-row' + (onBed ? ' is-added' : (!canAdd ? ' is-no-fit' : '')) + '">' +
         '<div class="catalog-picker-thumb">' + thumb + '</div>' +
         '<div class="catalog-picker-info">' +
           '<div class="catalog-picker-name" title="' + escapeHtml(it.name) + '">' + escapeHtml(it.name) + '</div>' +
@@ -4187,11 +4225,28 @@
         if (idx >= 0) {
           testBedItems.splice(idx, 1);
         } else {
+          var candidate = makeTestBedItem(it);
+          var soloPl = packMultiBed220([candidate]).plateCount;
+          var curPl = packMultiBed220(testBedItems).plateCount;
+          if (curPl > 1) {
+            toast('Only one multi-plate kit can be tested at a time. Remove the current kit first.', 'err');
+            return;
+          }
+          if (soloPl > 1 && testBedItems.length > 0) {
+            toast('Multi-plate kits are tested solo - clear your current plate first.', 'err');
+            return;
+          }
+          if (soloPl === 1 && testBedItems.length > 0) {
+            var check = packMultiBed220(testBedItems.concat([candidate]));
+            if (check.plateCount > 1) {
+              toast('Not enough space left on this 220\u00d7220 mm plate. Remove an item or pick a smaller design.', 'err');
+              return;
+            }
+          }
           if (testBedItems.length >= 25) {
             toast('Maximum 25 designs per test-print batch.', 'err');
             return;
           }
-          var candidate = makeTestBedItem(it);
           testBedItems.push(candidate);
           var hid = document.getElementById('opQcDesignSelect');
           if (hid) hid.value = k;
