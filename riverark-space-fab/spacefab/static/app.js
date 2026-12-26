@@ -2878,6 +2878,229 @@
     });
   }
 
+  var BP_ASSET_PRESETS = {
+    ADA: {
+      ticker: 'ADA',
+      display_name: 'Cardano ADA',
+      policy_id: '',
+      asset_name: '',
+      decimals: 6,
+      amount: 100,
+      reward_per_print: 5,
+      quick: [50, 100, 250, 500],
+    },
+    USDM: {
+      ticker: 'USDM',
+      display_name: 'Mehen USDM',
+      policy_id: 'c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad',
+      asset_name: '0014df105553444d',
+      decimals: 6,
+      amount: 250,
+      reward_per_print: 2.5,
+      quick: [50, 100, 250, 500],
+    },
+    HOSKY: {
+      ticker: 'HOSKY',
+      display_name: 'HOSKY Token',
+      policy_id: 'a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235',
+      asset_name: '484f534b59',
+      decimals: 0,
+      amount: 100000000,
+      reward_per_print: 5000000,
+      quick: [10000000, 50000000, 100000000, 500000000],
+    },
+    NIGHT: {
+      ticker: 'NIGHT',
+      display_name: 'Midnight NIGHT',
+      policy_id: '',
+      asset_name: '4e49474854',
+      decimals: 6,
+      amount: 1000,
+      reward_per_print: 25,
+      quick: [250, 500, 1000, 5000],
+    },
+    ADO: {
+      ticker: 'ADO',
+      display_name: 'Adosia ADO',
+      policy_id: '',
+      asset_name: '41444f',
+      decimals: 0,
+      amount: 5000,
+      reward_per_print: 100,
+      quick: [1000, 5000, 10000, 25000],
+    },
+    CUSTOM: {
+      ticker: '',
+      display_name: '',
+      policy_id: '',
+      asset_name: '',
+      decimals: 6,
+      amount: 100,
+      reward_per_print: 5,
+      quick: [50, 100, 500, 1000],
+    },
+  };
+
+  function fmtTokenAmt(amt) {
+    var n = Number(amt || 0);
+    if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + 'M';
+    if (n >= 1000 && Math.abs(n - Math.round(n)) < 0.001) return Math.round(n).toLocaleString();
+    return Number(n.toFixed(2)).toLocaleString();
+  }
+
+  function applyBpAssetPreset(key) {
+    var p = BP_ASSET_PRESETS[key] || BP_ASSET_PRESETS.ADA;
+    document.querySelectorAll('.bp-preset-pill').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.assetPreset === key);
+    });
+    var tEl = document.getElementById('bpAssetTicker');
+    var aEl = document.getElementById('bpDepositAda');
+    var rEl = document.getElementById('bpRewardPerPrint');
+    var dEl = document.getElementById('bpAssetDecimals');
+    var pidEl = document.getElementById('bpAssetPolicyId');
+    var anEl = document.getElementById('bpAssetName');
+    var dnEl = document.getElementById('bpAssetDisplayName');
+    var natWrap = document.getElementById('bpNativeAssetFields');
+    if (tEl) tEl.value = p.ticker;
+    if (aEl) aEl.value = String(p.amount);
+    if (rEl) rEl.value = String(p.reward_per_print);
+    if (dEl) dEl.value = String(p.decimals);
+    if (pidEl) pidEl.value = p.policy_id;
+    if (anEl) anEl.value = p.asset_name;
+    if (dnEl) dnEl.value = p.display_name;
+    if (natWrap) natWrap.style.display = key === 'ADA' ? 'none' : 'grid';
+
+    var qWrap = document.getElementById('bpQuickAmtPills');
+    if (qWrap && p.quick) {
+      qWrap.innerHTML = p.quick.map(function (v, i) {
+        return '<button type="button" class="btn btn-secondary btn-sm quick-pool-pill' + (i === 1 ? ' active' : '') + '" data-quick-pool="' + v + '">' + fmtTokenAmt(v) + ' ' + escapeHtml(p.ticker || '') + '</button>';
+      }).join('');
+      qWrap.querySelectorAll('.quick-pool-pill').forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          var val = pill.dataset.quickPool || '100';
+          if (aEl) aEl.value = val;
+          qWrap.querySelectorAll('.quick-pool-pill').forEach(function (x) { x.classList.toggle('active', x === pill); });
+        });
+      });
+    }
+  }
+
+  document.querySelectorAll('.bp-preset-pill').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      applyBpAssetPreset(btn.dataset.assetPreset || 'ADA');
+    });
+  });
+
+  function renderMultiAssetPoolUI(pool) {
+    var pools = (pool && pool.asset_pools) || [];
+    var activeFunded = pools.filter(function (p) { return p.active && Number(p.reward_per_print || 0) > 0; });
+    var stackedEl = document.getElementById('bpStackedRate');
+    if (stackedEl) {
+      if (activeFunded.length) {
+        stackedEl.textContent = activeFunded.map(function (p) {
+          return '+' + fmtTokenAmt(p.reward_per_print) + ' ' + p.ticker;
+        }).join(' · ');
+      } else {
+        stackedEl.textContent = '+5 ADA';
+      }
+    }
+
+    var stripEl = document.getElementById('bpActivePoolsStrip');
+    if (stripEl) {
+      var showPools = pools.filter(function (p) { return p.active || Number(p.available_amount || 0) > 0; });
+      if (showPools.length > 1 || (showPools.length === 1 && showPools[0].ticker !== 'ADA')) {
+        stripEl.style.display = 'flex';
+        stripEl.innerHTML = showPools.map(function (p) {
+          var funded = Number(p.available_amount || 0) >= Number(p.reward_per_print || 0) && Number(p.available_amount || 0) > 0;
+          return '<div class="bp-pool-pill' + (funded ? ' funded' : '') + '">' +
+            '<strong>+' + escapeHtml(fmtTokenAmt(p.reward_per_print)) + ' ' + escapeHtml(p.ticker) + '</strong>' +
+            '<span>/ print &middot; ' + escapeHtml(fmtTokenAmt(p.available_amount)) + ' avail</span>' +
+            (!p.active ? '<span class="badge warn" style="font-size:0.65rem">Paused</span>' : '') +
+          '</div>';
+        }).join('');
+      } else {
+        stripEl.style.display = 'none';
+      }
+    }
+
+    var claimAssetsBox = document.getElementById('bpClaimableAssetsBox');
+    var claimableAssets = (pool && pool.my_claimable_assets) || [];
+    if (claimAssetsBox) {
+      if (claimableAssets.length) {
+        claimAssetsBox.style.display = 'flex';
+        claimAssetsBox.innerHTML = '<span style="font-size:0.76rem;color:#86efac;font-weight:700;align-self:center">Claimable Native Tokens:</span>' +
+          claimableAssets.map(function (a) {
+            return '<span class="badge green num">+' + escapeHtml(fmtTokenAmt(a.amount)) + ' ' + escapeHtml(a.ticker) + '</span>';
+          }).join('');
+      } else {
+        claimAssetsBox.style.display = 'none';
+      }
+    }
+
+    var manageEl = document.getElementById('bpAssetPoolsManageList');
+    if (manageEl && pool && pool.is_admin) {
+      if (!pools.length) {
+        manageEl.innerHTML = '<div style="font-size:0.8rem;color:var(--text-3)">No reward asset pools configured yet.</div>';
+      } else {
+        manageEl.innerHTML = pools.map(function (p) {
+          return '<div class="bp-manage-row">' +
+            '<div>' +
+              '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">' +
+                '<strong>' + escapeHtml(p.display_name || p.ticker) + ' (' + escapeHtml(p.ticker) + ')</strong>' +
+                '<span class="badge ' + (p.active ? 'green' : 'warn') + '">' + (p.active ? 'Active' : 'Paused') + '</span>' +
+                '<span class="badge blue num">Avail: ' + escapeHtml(fmtTokenAmt(p.available_amount)) + ' ' + escapeHtml(p.ticker) + '</span>' +
+              '</div>' +
+              '<div class="mono" style="font-size:0.69rem;color:var(--text-3);margin-top:3px">' +
+                (p.policy_id ? ('Policy: ' + escapeHtml(p.policy_id.slice(0, 20)) + '... &middot; ') : 'Native Layer-1 ADA &middot; ') +
+                'Deposited: ' + escapeHtml(fmtTokenAmt(p.deposited_amount)) + ' &middot; Claimed: ' + escapeHtml(fmtTokenAmt(p.claimed_amount)) +
+                ' &middot; ~' + (p.prints_remaining || 0) + ' prints left' +
+              '</div>' +
+            '</div>' +
+            '<div class="bp-manage-controls">' +
+              '<label style="font-size:0.72rem;color:var(--text-3)">Per print:</label>' +
+              '<input type="number" step="any" min="0" value="' + escapeHtml(String(p.reward_per_print)) + '" data-pool-rate-inp="' + escapeHtml(p.asset_key) + '" />' +
+              '<button type="button" class="btn btn-secondary btn-xs" data-pool-save-rate="' + escapeHtml(p.asset_key) + '">Save Rate</button>' +
+              '<button type="button" class="btn btn-secondary btn-xs" data-pool-toggle-active="' + escapeHtml(p.asset_key) + '" data-next-active="' + (p.active ? '0' : '1') + '">' + (p.active ? 'Pause' : 'Activate') + '</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+
+        manageEl.querySelectorAll('[data-pool-save-rate]').forEach(function (btn) {
+          btn.addEventListener('click', async function () {
+            var ak = btn.dataset.poolSaveRate;
+            var inp = manageEl.querySelector('[data-pool-rate-inp="' + ak + '"]');
+            var val = parseFloat(inp ? inp.value : '0');
+            try {
+              await api('/api/bounty-pool/asset-config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ asset_key: ak, reward_per_print: val }),
+              });
+              toast('Updated ' + ak + ' reward rate to ' + val + ' per print!', 'ok');
+              await loadBountyPool();
+            } catch (e) { toast(e.message, 'err'); }
+          });
+        });
+
+        manageEl.querySelectorAll('[data-pool-toggle-active]').forEach(function (btn) {
+          btn.addEventListener('click', async function () {
+            var ak = btn.dataset.poolToggleActive;
+            var nextAct = btn.dataset.nextActive === '1';
+            try {
+              await api('/api/bounty-pool/asset-config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ asset_key: ak, active: nextAct }),
+              });
+              toast(ak + ' pool ' + (nextAct ? 'activated' : 'paused') + '.', 'ok');
+              await loadBountyPool();
+            } catch (e) { toast(e.message, 'err'); }
+          });
+        });
+      }
+    }
+  }
+
   async function loadBountyPool() {
     if (!isOperatorUnlocked()) return;
     try {
@@ -2891,11 +3114,13 @@
       var avail = Number(pool.pool_available_ada || 0);
       var myC = Number(pool.my_claimable_ada || 0);
       var myD = Number(pool.my_claimed_ada || 0);
+      var myAssets = pool.my_claimable_assets || [];
+      var hasAnyClaimable = myC > 0 || myAssets.length > 0;
       if (availEl) availEl.textContent = avail.toLocaleString() + ' ADA';
-      if (myClmEl) myClmEl.textContent = myC.toLocaleString() + ' ADA';
+      if (myClmEl) myClmEl.textContent = myC.toLocaleString() + ' ADA' + (myAssets.length ? (' + ' + myAssets.length + ' token' + (myAssets.length > 1 ? 's' : '')) : '');
       if (myDoneEl) myDoneEl.textContent = myD.toLocaleString() + ' ADA';
       if (kpiClm) kpiClm.textContent = myC.toLocaleString() + ' ADA';
-      if (badgeClm) badgeClm.textContent = myC > 0 ? (myC + ' ADA') : '0';
+      if (badgeClm) badgeClm.textContent = myC > 0 ? (myC + ' ADA') : (myAssets.length ? (myAssets.length + ' tok') : '0');
 
       var addrInp = document.getElementById('bpClaimAddr');
       if (addrInp && !addrInp.value) {
@@ -2905,15 +3130,17 @@
       }
       var claimBtn = document.getElementById('btnClaimEarnedAda');
       if (claimBtn) {
-        claimBtn.disabled = myC <= 0;
-        claimBtn.textContent = myC > 0 ? ('Claim ' + myC + ' ADA Now') : 'Claim Earned ADA';
+        claimBtn.disabled = !hasAnyClaimable;
+        claimBtn.textContent = hasAnyClaimable
+          ? ('Claim ' + (myC > 0 ? (myC + ' ADA') : '') + (myC > 0 && myAssets.length ? ' + ' : '') + (myAssets.length ? (myAssets.length + ' Native Token' + (myAssets.length > 1 ? 's' : '')) : '') + ' Now')
+          : 'Claim Earned Rewards';
       }
       var claimTabPill = document.getElementById('qcTabPill-claim');
       if (claimTabPill) {
-        if (myC > 0) {
+        if (hasAnyClaimable) {
           claimTabPill.style.display = 'inline-flex';
           claimTabPill.className = 'shop-tab-pill ok';
-          claimTabPill.textContent = myC + ' ADA';
+          claimTabPill.textContent = myC > 0 ? (myC + ' ADA') : (myAssets.length + ' tok');
         } else {
           claimTabPill.style.display = 'none';
         }
@@ -2933,6 +3160,7 @@
       if (fundTabBtn) {
         fundTabBtn.style.display = pool.is_admin ? 'inline-flex' : 'none';
       }
+      renderMultiAssetPoolUI(pool);
       renderBountyClaims(claimsArr);
     } catch (_) {}
   }
@@ -2968,12 +3196,25 @@
     var wrap = document.getElementById('bpClaimsList');
     if (!wrap) return;
     if (!claims.length) {
-      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.82rem;padding:6px 0">No test-print photo submissions yet. Print any catalog design, upload a photo on the left, and earn +5 ADA from the funded pool.</div>';
+      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.82rem;padding:6px 0">No test-print photo submissions yet. Print any catalog design, upload a photo on the left, and earn stacked ADA + native token rewards from the active pools.</div>';
       return;
     }
     wrap.innerHTML = claims.map(function (c) {
       var stCls = c.status === 'claimed' ? 'green' : (c.status === 'claimable' ? 'blue' : 'orange');
       var stTxt = c.status === 'claimed' ? 'CLAIMED' : (c.status === 'claimable' ? 'CLAIMABLE' : 'VERIFIED (AWAITING POOL)');
+      var rewardChips = [];
+      if (Number(c.reward_ada || 0) > 0) {
+        rewardChips.push('<strong class="num" style="color:#6ee7b7">+' + fmtBountyAmt(c.reward_ada, 'ADA') + ' ADA</strong>');
+      }
+      var aRews = Array.isArray(c.asset_rewards) ? c.asset_rewards : [];
+      aRews.forEach(function (ar) {
+        if (Number(ar.reward_amount || 0) > 0) {
+          rewardChips.push('<strong class="num" style="color:#93c5fd">+' + fmtBountyAmt(ar.reward_amount, ar.ticker) + ' ' + escapeHtml(ar.ticker) + '</strong>');
+        }
+      });
+      if (!rewardChips.length) {
+        rewardChips.push('<strong class="num" style="color:var(--text-3)">+0 ADA</strong>');
+      }
       return (
         '<div class="bp-claim-row">' +
           (c.evidence_url ? '<img class="bp-claim-thumb" src="' + escapeHtml(c.evidence_url) + '" alt="Evidence" />' : '') +
@@ -2984,7 +3225,7 @@
             '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-3);margin-top:2px">' +
               escapeHtml(c.material_used || 'PETG') + ' &middot; Print ' + c.print_score + '/5 &middot; Fit ' + c.fit_score + '/5 &middot; ' +
-              '<strong class="num" style="color:#6ee7b7">+' + Number(c.reward_ada || 0).toFixed(0) + ' ADA</strong>' +
+              rewardChips.join(' <span style="opacity:0.55">+</span> ') +
             '</div>' +
             '<div class="mono" style="font-size:0.68rem;color:var(--text-3);margin-top:2px">SHA-256: ' + escapeHtml((c.evidence_sha256 || '').slice(0, 18)) + '...' +
               (c.claim_tx_hash ? ' &middot; Claim: ' + escapeHtml(c.claim_tx_hash.slice(0, 16)) + '...' : '') +
@@ -3000,17 +3241,34 @@
     bpDepositForm.addEventListener('submit', async function (ev) {
       ev.preventDefault();
       try {
+        var ticker = ((document.getElementById('bpAssetTicker') && document.getElementById('bpAssetTicker').value) || 'ADA').trim().toUpperCase();
         var amt = parseFloat(document.getElementById('bpDepositAda').value || '0');
+        var rpp = parseFloat((document.getElementById('bpRewardPerPrint') && document.getElementById('bpRewardPerPrint').value) || '5');
+        var dec = parseInt((document.getElementById('bpAssetDecimals') && document.getElementById('bpAssetDecimals').value) || '6', 10);
+        var pid = ((document.getElementById('bpAssetPolicyId') && document.getElementById('bpAssetPolicyId').value) || '').trim();
+        var aname = ((document.getElementById('bpAssetName') && document.getElementById('bpAssetName').value) || '').trim();
+        var dname = ((document.getElementById('bpAssetDisplayName') && document.getElementById('bpAssetDisplayName').value) || ticker).trim();
         var txh = (document.getElementById('bpDepositTx').value || '').trim();
         var notes = (document.getElementById('bpDepositNotes').value || '').trim();
         await api('/api/bounty-pool/deposit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ amount_ada: amt, tx_hash: txh, notes: notes }),
+          body: JSON.stringify({
+            ticker: ticker,
+            display_name: dname,
+            policy_id: pid,
+            asset_name: aname,
+            decimals: isNaN(dec) ? 6 : dec,
+            amount: amt,
+            amount_ada: ticker === 'ADA' ? amt : 0,
+            reward_per_print: rpp,
+            tx_hash: txh,
+            notes: notes,
+          }),
         });
-        toast('Deposited ' + amt + ' ADA into the Test-Print Bounty Pool!', 'ok');
-        bpDepositForm.reset();
-        document.getElementById('bpDepositAda').value = '100';
+        toast('Recorded ' + fmtTokenAmt(amt) + ' ' + ticker + ' (' + fmtTokenAmt(rpp) + ' ' + ticker + '/print) in Bounty Pool!', 'ok');
+        document.getElementById('bpDepositTx').value = '';
+        document.getElementById('bpDepositNotes').value = '';
         await loadBountyPool();
       } catch (e) { toast(e.message, 'err'); }
     });
@@ -5919,33 +6177,56 @@
         toast('Cardano transaction builder is still loading. Try again in a second.', 'err');
         return;
       }
+      var ticker = ((document.getElementById('bpAssetTicker') && document.getElementById('bpAssetTicker').value) || 'ADA').trim().toUpperCase();
       var amt = parseFloat(document.getElementById('bpDepositAda').value || '100');
+      var rpp = parseFloat((document.getElementById('bpRewardPerPrint') && document.getElementById('bpRewardPerPrint').value) || '5');
+      var dec = parseInt((document.getElementById('bpAssetDecimals') && document.getElementById('bpAssetDecimals').value) || '6', 10);
+      var pid = ((document.getElementById('bpAssetPolicyId') && document.getElementById('bpAssetPolicyId').value) || '').trim();
+      var aname = ((document.getElementById('bpAssetName') && document.getElementById('bpAssetName').value) || '').trim();
+      var dname = ((document.getElementById('bpAssetDisplayName') && document.getElementById('bpAssetDisplayName').value) || ticker).trim();
       var notes = (document.getElementById('bpDepositNotes').value || '').trim();
+      if (ticker !== 'ADA' && pid.length !== 56) {
+        toast('Enter the 56-hex Cardano Policy ID for ' + ticker + ' to deposit on-chain (or use Advanced -> Record Pool Deposit for staging tests).', 'err');
+        return;
+      }
       btnDepositChain.disabled = true;
       if (box) {
         box.className = 'hw-status show';
-        box.textContent = 'Building Plutus V3 Bounty Pool deposit transaction and waiting for wallet signature...';
+        box.textContent = 'Building Plutus V3 ' + ticker + ' Bounty Pool deposit transaction and waiting for wallet signature...';
       }
       try {
         var txRes = await window.AdosiaCardanoTx.depositBountyPoolOnChain({
           walletKey: state.connectedWalletKey || localStorage.getItem('adosia_wallet_key') || '',
-          amountAda: amt,
+          amount: amt,
+          amountAda: ticker === 'ADA' ? amt : 0,
+          ticker: ticker,
+          policyId: pid,
+          assetNameHex: aname,
+          decimals: isNaN(dec) ? 6 : dec,
+          rewardPerPrint: rpp,
         });
         document.getElementById('bpDepositTx').value = txRes.txHash || '';
         await api('/api/bounty-pool/deposit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            amount_ada: txRes.amountAda,
+            ticker: ticker,
+            display_name: dname,
+            policy_id: pid,
+            asset_name: aname,
+            decimals: isNaN(dec) ? 6 : dec,
+            amount: amt,
+            amount_ada: ticker === 'ADA' ? amt : 0,
+            reward_per_print: rpp,
             cardano_address: txRes.walletAddress,
             tx_hash: txRes.txHash,
-            notes: notes || ('On-chain ' + txRes.network + ' deposit'),
+            notes: notes || ('On-chain ' + txRes.network + ' ' + ticker + ' deposit'),
           }),
         });
-        toast('Deposited ' + txRes.amountAda + ' ADA on Cardano ' + txRes.network + '!', 'ok');
+        toast('Deposited ' + fmtTokenAmt(amt) + ' ' + ticker + ' (' + fmtTokenAmt(rpp) + '/print) on Cardano ' + txRes.network + '!', 'ok');
         if (box) {
           box.className = 'hw-status show ok';
-          box.innerHTML = 'Deposited ' + txRes.amountAda + ' ADA on-chain! Tx: <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 20)) + '...</a>';
+          box.innerHTML = 'Deposited ' + escapeHtml(fmtTokenAmt(amt)) + ' ' + escapeHtml(ticker) + ' on-chain! Tx: <a href="' + escapeHtml(txRes.explorerUrl) + '" target="_blank" rel="noopener" class="mono" style="color:#7dd3fc">' + escapeHtml(txRes.txHash.slice(0, 20)) + '...</a>';
         }
         await loadBountyPool();
       } catch (err) {

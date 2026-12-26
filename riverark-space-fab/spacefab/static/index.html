@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card, Bitcoin, or Cash App." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261225c" />
+  <link rel="stylesheet" href="/styles.css?v=20261225d" />
 </head>
 <body>
   <header class="topbar">
@@ -1089,10 +1089,11 @@
               <strong id="bpMyClaimed" class="num">0 ADA</strong>
             </div>
             <div class="qc-kpi-card accent">
-              <span>Reward Rate</span>
-              <strong class="num">+5 ADA / design</strong>
+              <span>Active Reward / Design</span>
+              <strong id="bpStackedRate" class="num">+5 ADA</strong>
             </div>
           </div>
+          <div id="bpActivePoolsStrip" class="bp-active-pools-strip" style="display:none"></div>
 
           <div class="shop-subtabs" role="tablist" aria-label="Test-Print &amp; Earn sections">
             <button id="qcTabBtn-submit" class="shop-subtab active" type="button" role="tab" aria-selected="true" data-qc-tab="submit">
@@ -1271,14 +1272,15 @@
             </div>
           </div>
 
-          <!-- 2. CLAIM EARNED ADA -->
+          <!-- 2. CLAIM EARNED ADA & NATIVE ASSETS -->
           <div id="qcSection-claim" class="panel shop-card qc-tab-pane" data-qc-pane="claim">
             <div class="panel-head" style="margin-bottom:14px">
               <div>
-                <h2>Claim Earned ADA</h2>
-                <p>Claim your verified test-print ADA directly to your Cardano wallet, Account Bond, or Wallet B gas.</p>
+                <h2>Claim Earned ADA &amp; Native Tokens</h2>
+                <p>Claim your verified test-print ADA and Cardano native assets (USDM, HOSKY, NIGHT, ADO, etc.) to your wallet, Account Bond, or Wallet B gas.</p>
               </div>
             </div>
+            <div id="bpClaimableAssetsBox" class="bp-claimable-assets-box" style="display:none;margin-bottom:14px"></div>
             <div class="field-grid" style="margin-bottom:14px">
               <div>
                 <label class="f-lbl" for="bpClaimDest">Claim Destination</label>
@@ -1320,47 +1322,95 @@
             </details>
           </div>
 
-          <!-- 4. ADMIN ONLY: FUND TEST-PRINT BOUNTY POOL -->
+          <!-- 4. ADMIN ONLY: MULTI-ASSET TEST-PRINT BOUNTY POOL -->
           <div id="bpAdminFundDrawer" class="panel shop-card qc-tab-pane" data-qc-pane="fund">
             <div class="panel-head" style="margin-bottom:14px">
               <div>
-                <h2>Fund Test-Print Bounty Pool <span class="wallet-role-tag">Admin</span></h2>
-                <p>Deposit ADA into the bounty pool smart contract (pays 5 ADA per verified test print).</p>
+                <h2>Fund Multi-Asset Bounty Pool <span class="wallet-role-tag">Admin</span></h2>
+                <p>Fund the test-print bounty pool with <strong>ADA</strong> or Cardano native assets (<strong>USDM, HOSKY, MIDNIGHT, ADO</strong>, or any custom policy ID) and set custom <strong>X per print</strong> rewards. Active funded pools stack automatically on every verified test print.</p>
               </div>
             </div>
+
+            <div class="bp-preset-pills" id="bpAssetPresetPills">
+              <button type="button" class="bp-preset-pill active" data-asset-preset="ADA">ADA</button>
+              <button type="button" class="bp-preset-pill" data-asset-preset="USDM">USDM</button>
+              <button type="button" class="bp-preset-pill" data-asset-preset="HOSKY">HOSKY</button>
+              <button type="button" class="bp-preset-pill" data-asset-preset="NIGHT">MIDNIGHT (NIGHT)</button>
+              <button type="button" class="bp-preset-pill" data-asset-preset="ADO">ADO</button>
+              <button type="button" class="bp-preset-pill" data-asset-preset="CUSTOM">+ Custom Asset</button>
+            </div>
+
             <form id="bpDepositForm">
-              <div class="bond-action-row" style="margin-bottom:12px">
-                <div class="bond-amt-group">
-                  <div class="bond-pills">
-                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="50">50 ADA</button>
-                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill active" data-quick-pool="100">100 ADA</button>
-                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="250">250 ADA</button>
-                    <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="500">500 ADA</button>
-                  </div>
-                  <input id="bpDepositAda" type="number" min="5" step="1" value="100" aria-label="Pool deposit ADA" required style="width:105px" />
+              <div class="field-grid" style="margin-bottom:12px">
+                <div>
+                  <label class="f-lbl" for="bpAssetTicker">Asset Ticker</label>
+                  <input id="bpAssetTicker" type="text" value="ADA" placeholder="e.g. ADA, USDM, HOSKY, NIGHT" required />
                 </div>
-                <button id="btnDepositPoolOnChain" class="btn btn-cta" style="width:auto;padding:10px 20px" type="button">Fund Pool</button>
+                <div>
+                  <label class="f-lbl" for="bpDepositAda">Deposit Amount</label>
+                  <input id="bpDepositAda" type="number" min="0" step="any" value="100" aria-label="Pool deposit amount" required />
+                </div>
+                <div>
+                  <label class="f-lbl" for="bpRewardPerPrint">Reward per Verified Print (X)</label>
+                  <input id="bpRewardPerPrint" type="number" min="0" step="any" value="5" placeholder="e.g. 5" required />
+                </div>
+                <div>
+                  <label class="f-lbl" for="bpAssetDecimals">Token Decimals</label>
+                  <input id="bpAssetDecimals" type="number" min="0" max="12" step="1" value="6" />
+                </div>
+              </div>
+
+              <div id="bpNativeAssetFields" class="field-grid" style="display:none;margin-bottom:12px">
+                <div class="field-full">
+                  <label class="f-lbl" for="bpAssetPolicyId">Cardano Policy ID (56 hex chars)</label>
+                  <input id="bpAssetPolicyId" class="mono" type="text" placeholder="56-character hex policy ID (e.g. a0028f... for HOSKY, c48cbb... for USDM)" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="bpAssetName">Asset Name (ASCII or Hex)</label>
+                  <input id="bpAssetName" class="mono" type="text" placeholder="e.g. HOSKY or 0014df105553444d" />
+                </div>
+                <div>
+                  <label class="f-lbl" for="bpAssetDisplayName">Display Name</label>
+                  <input id="bpAssetDisplayName" type="text" placeholder="e.g. Mehen USDM / Midnight NIGHT" />
+                </div>
+              </div>
+
+              <div class="bond-action-row" style="margin-bottom:12px">
+                <div class="bond-pills" id="bpQuickAmtPills">
+                  <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="50">50</button>
+                  <button type="button" class="btn btn-secondary btn-sm quick-pool-pill active" data-quick-pool="100">100</button>
+                  <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="250">250</button>
+                  <button type="button" class="btn btn-secondary btn-sm quick-pool-pill" data-quick-pool="500">500</button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button id="btnDepositPoolOnChain" class="btn btn-cta" style="width:auto;padding:10px 20px" type="button">Fund Pool On-Chain</button>
+                </div>
               </div>
               <div id="bpDepositOnChainStatus" class="hw-status" style="margin-bottom:12px"></div>
               <details class="shop-inline-details">
-                <summary>Advanced (record manual CLI deposit)</summary>
+                <summary>Advanced (record manual deposit / CLI tx hash)</summary>
                 <div class="shop-inline-details-body">
                   <div class="field-grid">
                     <div>
                       <label class="f-lbl" for="bpDepositTx">Cardano Deposit Tx Hash</label>
-                      <input id="bpDepositTx" type="text" placeholder="64-hex tx hash" />
+                      <input id="bpDepositTx" type="text" placeholder="64-hex tx hash (optional for staging test)" />
                     </div>
                     <div>
                       <label class="f-lbl" for="bpDepositNotes">Note</label>
-                      <input id="bpDepositNotes" type="text" placeholder="e.g. Preprod/Mainnet launch pool" />
+                      <input id="bpDepositNotes" type="text" placeholder="e.g. HOSKY / USDM / Midnight partner campaign" />
                     </div>
                   </div>
                   <div style="margin-top:10px;display:flex;justify-content:flex-end">
-                    <button class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px" type="submit">Record CLI Deposit</button>
+                    <button class="btn btn-secondary btn-sm" style="width:auto;padding:8px 14px" type="submit">Record Pool Deposit</button>
                   </div>
                 </div>
               </details>
             </form>
+
+            <div class="bp-manage-section">
+              <div class="des-ledger-section-title" style="margin-top:18px">Configured Asset Reward Pools (Edit Rate or Pause Anytime)</div>
+              <div id="bpAssetPoolsManageList"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -2275,8 +2325,8 @@
   </div>
 
   <script src="/riverark-qr.js"></script>
-  <script src="/stl-viewer.js?v=20261225c"></script>
-  <script type="module" src="/cardano-tx.js?v=20261225c"></script>
-  <script src="/app.js?v=20261225c"></script>
+  <script src="/stl-viewer.js?v=20261225d"></script>
+  <script type="module" src="/cardano-tx.js?v=20261225d"></script>
+  <script src="/app.js?v=20261225d"></script>
 </body>
 </html>

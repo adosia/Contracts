@@ -5137,18 +5137,53 @@ def make_handler(app: SpaceFabApp):
                         return
                     user = self._current_user()
                     body = self._read_json()
-                    amt = float(body.get("amount_ada") or 0.0)
+                    ticker = str(body.get("ticker") or "ADA").strip().upper()
+                    amt = float(body.get("amount") if body.get("amount") is not None else (body.get("amount_ada") or 0.0))
+                    rpp_raw = body.get("reward_per_print")
+                    rpp = float(rpp_raw) if (rpp_raw is not None and str(rpp_raw).strip() != "") else (5.0 if ticker == "ADA" else 0.0)
                     tx_hash = str(body.get("tx_hash") or "").strip()
                     notes = str(body.get("notes") or "").strip()
                     addr = str(body.get("cardano_address") or (user.get("cardano_address") if user else "") or "").strip()
-                    summary = app.db.deposit_bounty_pool(
-                        amount_ada=amt,
+                    summary = app.db.deposit_bounty_asset_pool(
+                        ticker=ticker,
+                        display_name=str(body.get("display_name") or ticker).strip(),
+                        policy_id=str(body.get("policy_id") or "").strip(),
+                        asset_name=str(body.get("asset_name") or body.get("asset_name_hex") or "").strip(),
+                        decimals=int(body.get("decimals") if body.get("decimals") is not None else (6 if ticker in ("ADA", "USDM", "NIGHT") else 0)),
+                        amount=amt,
+                        reward_per_print=rpp,
+                        active=bool(body.get("active", True)),
                         user_id=user["user_id"] if user else "admin",
                         cardano_address=addr,
                         tx_hash=tx_hash,
                         notes=notes,
                     )
                     self._send_json(201, {"ok": True, "pool": summary})
+                    return
+
+                if path == "/api/bounty-pool/asset-config":
+                    if not self._is_admin():
+                        self._send_json(
+                            403,
+                            {"error": "Only authorized Adosia admins can configure multi-asset bounty pool rates."},
+                        )
+                        return
+                    user = self._current_user()
+                    body = self._read_json()
+                    ak = str(body.get("asset_key") or body.get("ticker") or "").strip()
+                    if not ak:
+                        raise ValueError("asset_key or ticker is required.")
+                    rpp_val = float(body["reward_per_print"]) if (body.get("reward_per_print") is not None and str(body.get("reward_per_print")).strip() != "") else None
+                    act_val = bool(body["active"]) if ("active" in body and body["active"] is not None) else None
+                    summary = app.db.configure_bounty_asset_pool(
+                        asset_key=ak,
+                        reward_per_print=rpp_val,
+                        active=act_val,
+                        policy_id=body.get("policy_id"),
+                        asset_name=body.get("asset_name"),
+                        user_id=user["user_id"] if user else "admin",
+                    )
+                    self._send_json(200, {"ok": True, "pool": summary})
                     return
 
                 if path == "/api/orders/batch-stl-bundle":
@@ -5254,7 +5289,6 @@ def make_handler(app: SpaceFabApp):
                                 notes=notes,
                                 evidence_url=ev_url,
                                 evidence_sha256=ev_hash,
-                                reward_ada=5.0,
                             )
                             created_claims.append(clm)
                             try:
@@ -5303,8 +5337,9 @@ def make_handler(app: SpaceFabApp):
                     acct = app.db.get_operator_account(user["user_id"])
                     pool = app.db.get_bounty_pool_summary(user["user_id"])
                     claimable_ada = float(pool.get("my_claimable_ada") or 0.0)
-                    if claimable_ada <= 0:
-                        raise ValueError("You have 0 claimable ADA right now. Submit a photo-verified test print first.")
+                    claimable_assets = pool.get("my_claimable_assets") or []
+                    if claimable_ada <= 0 and not claimable_assets:
+                        raise ValueError("You have 0 claimable ADA or native-token rewards right now. Submit a photo-verified test print first.")
                     dest = str(body.get("destination") or "wallet").strip().lower()
                     claim_addr = str(body.get("claim_address") or acct.get("cardano_address") or user.get("cardano_address") or "").strip()
                     pkh = str(acct.get("operator_pkh") or user.get("operator_pkh") or "").strip()

@@ -538,28 +538,84 @@ async function withdrawBondOnChain({ walletKey, expectedPkh, expectedAddress, on
   };
 }
 
-async function depositBountyPoolOnChain({ walletKey, amountAda }) {
+function asciiToHex(str) {
+  const bytes = new TextEncoder().encode(String(str || ''));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function depositBountyPoolOnChain({
+  walletKey,
+  amountAda,
+  amount,
+  ticker = 'ADA',
+  policyId = '',
+  assetNameHex = '',
+  decimals = 6,
+  rewardPerPrint = 5,
+}) {
   const ctx = await initConnectedLucid(walletKey);
   const { bp, lucid, Constr, Data, walletAddr } = ctx;
-  const amt = Math.max(5, Math.round(Number(amountAda || 100)));
-  const lovelace = BigInt(amt) * 1_000_000n;
-  const poolDatum = Data.to(new Constr(0, [0n, 0n, 0n]));
+  const cleanTicker = String(ticker || 'ADA').trim().toUpperCase() || 'ADA';
+  const pid = String(policyId || '').trim().toLowerCase();
+  const isNative = cleanTicker !== 'ADA' && pid.length === 56;
+  const rawAmt = Number(amount != null ? amount : (amountAda || 0));
+  if (!(rawAmt > 0)) {
+    throw new Error('Deposit amount must be greater than 0.');
+  }
 
-  const tx = await lucid
+  let assetsPayload;
+  let anHex = String(assetNameHex || '').trim().toLowerCase();
+  if (isNative) {
+    if (anHex && !/^[0-9a-f]+$/i.test(anHex)) {
+      anHex = asciiToHex(anHex);
+    }
+    const dec = Math.max(0, Math.min(12, Number(decimals || 0)));
+    const scale = 10n ** BigInt(dec);
+    const wholeAndFrac = rawAmt.toFixed(dec).split('.');
+    const whole = BigInt(wholeAndFrac[0] || '0');
+    const frac = wholeAndFrac[1] ? BigInt(wholeAndFrac[1].padEnd(dec, '0').slice(0, dec)) : 0n;
+    const rawUnits = whole * scale + frac;
+    if (rawUnits <= 0n) {
+      throw new Error('Native token deposit raw units must be greater than 0.');
+    }
+    const unit = pid + anHex;
+    // Include 2 ADA min-UTxO alongside the native token bounty deposit
+    assetsPayload = { lovelace: 2_000_000n, [unit]: rawUnits };
+  } else {
+    const amtAda = Math.max(2, Number(rawAmt));
+    const lovelace = BigInt(Math.round(amtAda * 1_000_000));
+    assetsPayload = { lovelace };
+  }
+
+  // Keep existing 3-field PoolDatum on live ADA UTxO; attach multi-asset fields when native token
+  const poolDatum = isNative
+    ? Data.to(new Constr(0, [0n, 0n, 0n, pid, anHex]))
+    : Data.to(new Constr(0, [0n, 0n, 0n]));
+
+  let txBuilder = lucid
     .newTx()
     .pay.ToContract(
       bp.bounty_pool_address,
       { kind: 'inline', value: poolDatum },
-      { lovelace }
+      assetsPayload
     )
-    .complete();
+    .attachMetadata(674, {
+      msg: [
+        'Adosia Bounty Pool Deposit: ' + rawAmt + ' ' + cleanTicker + ' (' + rewardPerPrint + ' ' + cleanTicker + '/print)',
+      ],
+    });
+  const tx = await txBuilder.complete();
 
   const signed = await tx.sign.withWallet().complete();
   const txHash = await signed.submit();
   return {
     action: 'FundPool',
     txHash,
-    amountAda: amt,
+    ticker: cleanTicker,
+    amount: rawAmt,
+    amountAda: isNative ? 0 : rawAmt,
+    policyId: pid,
+    assetNameHex: anHex,
     walletAddress: walletAddr,
     poolAddress: bp.bounty_pool_address,
     network: bp.network,

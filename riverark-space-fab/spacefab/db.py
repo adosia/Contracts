@@ -396,6 +396,57 @@ CREATE TABLE IF NOT EXISTS bounty_pool_ledger (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bounty_asset_pools (
+    asset_key TEXT PRIMARY KEY,
+    ticker TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    policy_id TEXT NOT NULL DEFAULT '',
+    asset_name_hex TEXT NOT NULL DEFAULT '',
+    decimals INTEGER NOT NULL DEFAULT 6,
+    reward_per_print REAL NOT NULL DEFAULT 5.0,
+    deposited_amount REAL NOT NULL DEFAULT 0.0,
+    allocated_amount REAL NOT NULL DEFAULT 0.0,
+    claimed_amount REAL NOT NULL DEFAULT 0.0,
+    active INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS bounty_asset_deposits (
+    deposit_id TEXT PRIMARY KEY,
+    asset_key TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    policy_id TEXT NOT NULL DEFAULT '',
+    asset_name_hex TEXT NOT NULL DEFAULT '',
+    decimals INTEGER NOT NULL DEFAULT 6,
+    amount REAL NOT NULL,
+    reward_per_print REAL NOT NULL DEFAULT 0.0,
+    user_id TEXT NOT NULL DEFAULT '',
+    cardano_address TEXT NOT NULL DEFAULT '',
+    tx_hash TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS test_print_asset_claims (
+    asset_claim_id TEXT PRIMARY KEY,
+    claim_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    design_key TEXT NOT NULL,
+    asset_key TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    policy_id TEXT NOT NULL DEFAULT '',
+    asset_name_hex TEXT NOT NULL DEFAULT '',
+    decimals INTEGER NOT NULL DEFAULT 6,
+    reward_amount REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'claimable',
+    claim_destination TEXT NOT NULL DEFAULT '',
+    claim_address TEXT NOT NULL DEFAULT '',
+    claim_tx_hash TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    claimed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tp_asset_claims_user ON test_print_asset_claims(user_id, status);
+
 CREATE TABLE IF NOT EXISTS test_print_claims (
     claim_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -3543,9 +3594,87 @@ class SpaceFabDB:
     # Funded Test-Print Bounty Pool & Claimable ADA Rewards
     # ------------------------------------------------------------------
 
+    def _ensure_ada_asset_pool_row(self, conn: sqlite3.Connection) -> Dict[str, Any]:
+        """Keep the canonical ADA entry in bounty_asset_pools synchronized with bounty_pool_ledger."""
+        row = conn.execute("SELECT * FROM bounty_asset_pools WHERE asset_key = 'ADA'").fetchone()
+        deposited_ll = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'deposit'"
+            ).fetchone()[0]
+            or 0
+        )
+        withdrawn_ll = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'withdraw'"
+            ).fetchone()[0]
+            or 0
+        )
+        allocated_ll = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('claimable', 'claimed')"
+            ).fetchone()[0]
+            or 0
+        )
+        claimed_ll = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status = 'claimed'"
+            ).fetchone()[0]
+            or 0
+        )
+        dep_ada = round(max(0, deposited_ll - withdrawn_ll) / LOVELACE_PER_ADA, 6)
+        alloc_ada = round(allocated_ll / LOVELACE_PER_ADA, 6)
+        claim_ada = round(claimed_ll / LOVELACE_PER_ADA, 6)
+        now = int(time.time())
+        if not row:
+            conn.execute(
+                """
+                INSERT INTO bounty_asset_pools (
+                    asset_key, ticker, display_name, policy_id, asset_name_hex, decimals,
+                    reward_per_print, deposited_amount, allocated_amount, claimed_amount, active, updated_at
+                ) VALUES ('ADA', 'ADA', 'Cardano ADA', '', '', 6, 5.0, ?, ?, ?, 1, ?)
+                """,
+                (dep_ada, alloc_ada, claim_ada, now),
+            )
+            row = conn.execute("SELECT * FROM bounty_asset_pools WHERE asset_key = 'ADA'").fetchone()
+        else:
+            conn.execute(
+                """
+                UPDATE bounty_asset_pools
+                SET deposited_amount = ?, allocated_amount = ?, claimed_amount = ?
+                WHERE asset_key = 'ADA'
+                """,
+                (dep_ada, alloc_ada, claim_ada),
+            )
+            row = conn.execute("SELECT * FROM bounty_asset_pools WHERE asset_key = 'ADA'").fetchone()
+        return dict(row)
+
+    @staticmethod
+    def _normalize_asset_key(ticker: str, policy_id: str = "", asset_name_hex: str = "") -> str:
+        t = "".join(ch for ch in str(ticker or "").strip().upper() if ch.isalnum() or ch in ("_", "-"))[:16]
+        pid = str(policy_id or "").strip().lower()
+        if t == "ADA" or (not pid and (not t or t == "LOVELACE")):
+            return "ADA"
+        if not t:
+            t = "TOKEN"
+        return t
+
+    @staticmethod
+    def _normalize_asset_name_hex(raw: str) -> str:
+        s = str(raw or "").strip()
+        if not s:
+            return ""
+        try:
+            bytes.fromhex(s)
+            if len(s) % 2 == 0:
+                return s.lower()
+        except ValueError:
+            pass
+        return s.encode("utf-8").hex()
+
     def get_bounty_pool_summary(self, user_id: str = "") -> Dict[str, Any]:
-        """Return real funded ADA pool balance, operator's earned/claimable ADA, and claim history."""
+        """Return multi-asset funded pools (ADA + native Cardano tokens), operator claimable balances, and history."""
         with self._lock, self._connect() as conn:
+            ada_row = self._ensure_ada_asset_pool_row(conn)
             deposited_ll = int(
                 conn.execute(
                     "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'deposit'"
@@ -3573,25 +3702,90 @@ class SpaceFabDB:
             total_submissions = int(
                 conn.execute("SELECT COUNT(*) FROM test_print_claims").fetchone()[0] or 0
             )
+
+            raw_pools = conn.execute(
+                "SELECT * FROM bounty_asset_pools ORDER BY CASE WHEN asset_key = 'ADA' THEN 0 ELSE 1 END, ticker ASC"
+            ).fetchall()
+            asset_pools: List[Dict[str, Any]] = []
+            for p in raw_pools:
+                pd = dict(p)
+                dep = float(pd.get("deposited_amount") or 0.0)
+                alloc = float(pd.get("allocated_amount") or 0.0)
+                clm = float(pd.get("claimed_amount") or 0.0)
+                avail = round(max(0.0, dep - alloc), 6)
+                pd["available_amount"] = avail
+                pd["deposited_amount"] = round(dep, 6)
+                pd["allocated_amount"] = round(alloc, 6)
+                pd["claimed_amount"] = round(clm, 6)
+                pd["reward_per_print"] = round(float(pd.get("reward_per_print") or 0.0), 6)
+                pd["active"] = bool(pd.get("active"))
+                pd["unit"] = (str(pd.get("policy_id") or "") + str(pd.get("asset_name_hex") or "")) if pd.get("policy_id") else "lovelace"
+                pd["prints_remaining"] = int(avail // pd["reward_per_print"]) if (pd["reward_per_print"] > 0 and avail > 0) else 0
+                asset_pools.append(pd)
+
             my_claims: List[Dict[str, Any]] = []
             my_claimable_ll = 0
             my_claimed_ll = 0
+            my_asset_claimable: Dict[str, Dict[str, Any]] = {}
+            my_asset_claimed: Dict[str, Dict[str, Any]] = {}
             if user_id:
                 rows = conn.execute(
                     "SELECT * FROM test_print_claims WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
                     (user_id,),
                 ).fetchall()
+                asset_rows_by_claim: Dict[str, List[Dict[str, Any]]] = {}
+                arows = conn.execute(
+                    "SELECT * FROM test_print_asset_claims WHERE user_id = ? ORDER BY created_at DESC LIMIT 200",
+                    (user_id,),
+                ).fetchall()
+                for ar in arows:
+                    ad = dict(ar)
+                    asset_rows_by_claim.setdefault(str(ad["claim_id"]), []).append(ad)
+                    ak = str(ad["asset_key"])
+                    amt = float(ad.get("reward_amount") or 0.0)
+                    if ad["status"] == "claimable" and amt > 0:
+                        bucket = my_asset_claimable.setdefault(
+                            ak,
+                            {
+                                "asset_key": ak,
+                                "ticker": ad["ticker"],
+                                "policy_id": ad["policy_id"],
+                                "asset_name_hex": ad["asset_name_hex"],
+                                "decimals": int(ad["decimals"] or 0),
+                                "amount": 0.0,
+                            },
+                        )
+                        bucket["amount"] = round(bucket["amount"] + amt, 6)
+                    elif ad["status"] == "claimed" and amt > 0:
+                        bucket = my_asset_claimed.setdefault(
+                            ak,
+                            {
+                                "asset_key": ak,
+                                "ticker": ad["ticker"],
+                                "policy_id": ad["policy_id"],
+                                "asset_name_hex": ad["asset_name_hex"],
+                                "decimals": int(ad["decimals"] or 0),
+                                "amount": 0.0,
+                            },
+                        )
+                        bucket["amount"] = round(bucket["amount"] + amt, 6)
+
                 for r in rows:
                     d = dict(r)
                     d["reward_ada"] = round(int(d["reward_lovelace"]) / LOVELACE_PER_ADA, 2)
+                    d["asset_rewards"] = asset_rows_by_claim.get(str(d["claim_id"]), [])
                     if d["status"] == "claimable":
                         my_claimable_ll += int(d["reward_lovelace"])
                     elif d["status"] == "claimed":
                         my_claimed_ll += int(d["reward_lovelace"])
                     my_claims.append(d)
+
             deposits = [
                 {
                     "entry_id": r["entry_id"],
+                    "asset_key": "ADA",
+                    "ticker": "ADA",
+                    "amount": round(int(r["amount_lovelace"]) / LOVELACE_PER_ADA, 2),
                     "amount_ada": round(int(r["amount_lovelace"]) / LOVELACE_PER_ADA, 2),
                     "tx_hash": r["tx_hash"],
                     "notes": r["notes"],
@@ -3601,17 +3795,29 @@ class SpaceFabDB:
                     "SELECT * FROM bounty_pool_ledger WHERE entry_type = 'deposit' ORDER BY created_at DESC LIMIT 20"
                 ).fetchall()
             ]
+            asset_deposits = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM bounty_asset_deposits ORDER BY created_at DESC LIMIT 25"
+                ).fetchall()
+            ]
+
         available_ll = max(0, deposited_ll - withdrawn_ll - allocated_ll)
+        ada_per_print = round(float(ada_row.get("reward_per_print") or 5.0), 4)
         return {
             "pool_deposited_ada": round(deposited_ll / LOVELACE_PER_ADA, 2),
             "pool_available_ada": round(available_ll / LOVELACE_PER_ADA, 2),
             "pool_claimed_ada": round(claimed_ll / LOVELACE_PER_ADA, 2),
-            "bounty_per_print_ada": 5.0,
+            "bounty_per_print_ada": ada_per_print,
             "total_verified_prints": total_submissions,
             "my_claimable_ada": round(my_claimable_ll / LOVELACE_PER_ADA, 2),
             "my_claimed_ada": round(my_claimed_ll / LOVELACE_PER_ADA, 2),
+            "my_claimable_assets": list(my_asset_claimable.values()),
+            "my_claimed_assets": list(my_asset_claimed.values()),
+            "asset_pools": asset_pools,
             "my_claims": my_claims,
             "recent_deposits": deposits,
+            "recent_asset_deposits": asset_deposits,
         }
 
     def deposit_bounty_pool(
@@ -3621,20 +3827,172 @@ class SpaceFabDB:
         cardano_address: str = "",
         tx_hash: str = "",
         notes: str = "",
+        reward_per_print: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Record an ADA deposit into the Test-Print Bounty Pool smart contract."""
         amt = float(amount_ada or 0.0)
         if amt <= 0:
             raise ValueError("Deposit amount must be greater than 0 ADA.")
         ll = int(round(amt * LOVELACE_PER_ADA))
+        now = int(time.time())
         with self._lock, self._connect() as conn:
+            self._ensure_ada_asset_pool_row(conn)
             conn.execute(
                 """
                 INSERT INTO bounty_pool_ledger (
                     entry_type, amount_lovelace, user_id, cardano_address, tx_hash, notes, created_at
                 ) VALUES ('deposit', ?, ?, ?, ?, ?, ?)
                 """,
-                (ll, user_id, cardano_address.strip(), tx_hash.strip(), notes.strip()[:200], int(time.time())),
+                (ll, user_id, cardano_address.strip(), tx_hash.strip(), notes.strip()[:200], now),
+            )
+            if reward_per_print is not None and float(reward_per_print) >= 0:
+                conn.execute(
+                    "UPDATE bounty_asset_pools SET reward_per_print = ?, active = 1, updated_at = ? WHERE asset_key = 'ADA'",
+                    (round(float(reward_per_print), 4), now),
+                )
+        return self.get_bounty_pool_summary(user_id)
+
+    def deposit_bounty_asset_pool(
+        self,
+        *,
+        ticker: str,
+        amount: float,
+        reward_per_print: float,
+        display_name: str = "",
+        policy_id: str = "",
+        asset_name: str = "",
+        decimals: int = 6,
+        user_id: str = "",
+        cardano_address: str = "",
+        tx_hash: str = "",
+        notes: str = "",
+        active: bool = True,
+    ) -> Dict[str, Any]:
+        """Deposit ADA or any Cardano native asset (HOSKY, USDM, NIGHT, ADO, custom) and set X per print."""
+        ak = self._normalize_asset_key(ticker, policy_id, asset_name)
+        amt = float(amount or 0.0)
+        rpp = float(reward_per_print or 0.0)
+        if amt < 0:
+            raise ValueError("Deposit amount cannot be negative.")
+        if rpp < 0:
+            raise ValueError("Reward per print cannot be negative.")
+        if ak == "ADA":
+            if amt > 0:
+                return self.deposit_bounty_pool(
+                    amount_ada=amt,
+                    user_id=user_id,
+                    cardano_address=cardano_address,
+                    tx_hash=tx_hash,
+                    notes=notes,
+                    reward_per_print=rpp if rpp > 0 else None,
+                )
+            return self.configure_bounty_asset_pool(
+                asset_key="ADA",
+                reward_per_print=rpp,
+                active=active,
+                user_id=user_id,
+            )
+
+        pid = str(policy_id or "").strip().lower()
+        if pid and (len(pid) != 56 or any(ch not in "0123456789abcdef" for ch in pid)):
+            raise ValueError("Cardano Policy ID must be 56 hexadecimal characters (or leave blank for staging simulation).")
+        an_hex = self._normalize_asset_name_hex(asset_name or ak)
+        dec = max(0, min(12, int(decimals if decimals is not None else 6)))
+        disp = str(display_name or ak).strip()[:60]
+        now = int(time.time())
+        dep_id = f"BDEP-{now}-{secrets.token_hex(3).upper()}"
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM bounty_asset_pools WHERE asset_key = ?", (ak,)
+            ).fetchone()
+            if existing:
+                new_dep = round(float(existing["deposited_amount"] or 0.0) + amt, 6)
+                new_rpp = round(rpp if rpp > 0 else float(existing["reward_per_print"] or 0.0), 6)
+                conn.execute(
+                    """
+                    UPDATE bounty_asset_pools
+                    SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+                        policy_id = CASE WHEN ? != '' THEN ? ELSE policy_id END,
+                        asset_name_hex = CASE WHEN ? != '' THEN ? ELSE asset_name_hex END,
+                        decimals = ?,
+                        reward_per_print = ?,
+                        deposited_amount = ?,
+                        active = ?,
+                        updated_at = ?
+                    WHERE asset_key = ?
+                    """,
+                    (disp, disp, pid, pid, an_hex, an_hex, dec, new_rpp, new_dep, 1 if active else 0, now, ak),
+                )
+            else:
+                if rpp <= 0:
+                    raise ValueError(f"Set a positive reward per print for {ak}.")
+                conn.execute(
+                    """
+                    INSERT INTO bounty_asset_pools (
+                        asset_key, ticker, display_name, policy_id, asset_name_hex, decimals,
+                        reward_per_print, deposited_amount, allocated_amount, claimed_amount, active, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, ?)
+                    """,
+                    (ak, ak, disp, pid, an_hex, dec, round(rpp, 6), round(amt, 6), 1 if active else 0, now),
+                )
+            if amt > 0:
+                conn.execute(
+                    """
+                    INSERT INTO bounty_asset_deposits (
+                        deposit_id, asset_key, ticker, policy_id, asset_name_hex, decimals,
+                        amount, reward_per_print, user_id, cardano_address, tx_hash, notes, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        dep_id,
+                        ak,
+                        ak,
+                        pid,
+                        an_hex,
+                        dec,
+                        round(amt, 6),
+                        round(rpp, 6),
+                        str(user_id or ""),
+                        str(cardano_address or "").strip(),
+                        str(tx_hash or "").strip(),
+                        str(notes or "").strip()[:200],
+                        now,
+                    ),
+                )
+        return self.get_bounty_pool_summary(user_id)
+
+    def configure_bounty_asset_pool(
+        self,
+        *,
+        asset_key: str,
+        reward_per_print: Optional[float] = None,
+        active: Optional[bool] = None,
+        policy_id: Optional[str] = None,
+        asset_name: Optional[str] = None,
+        user_id: str = "",
+    ) -> Dict[str, Any]:
+        ak = self._normalize_asset_key(asset_key)
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            if ak == "ADA":
+                self._ensure_ada_asset_pool_row(conn)
+            row = conn.execute("SELECT * FROM bounty_asset_pools WHERE asset_key = ?", (ak,)).fetchone()
+            if not row:
+                raise KeyError(f"Asset pool not found: {ak}")
+            rpp = round(float(reward_per_print), 6) if (reward_per_print is not None and float(reward_per_print) >= 0) else float(row["reward_per_print"])
+            act = (1 if active else 0) if active is not None else int(row["active"])
+            pid = str(policy_id).strip().lower() if policy_id is not None else str(row["policy_id"] or "")
+            if pid and ak != "ADA" and (len(pid) != 56 or any(ch not in "0123456789abcdef" for ch in pid)):
+                raise ValueError("Policy ID must be 56 hex characters.")
+            an_hex = self._normalize_asset_name_hex(asset_name) if asset_name is not None else str(row["asset_name_hex"] or "")
+            conn.execute(
+                """
+                UPDATE bounty_asset_pools
+                SET reward_per_print = ?, active = ?, policy_id = ?, asset_name_hex = ?, updated_at = ?
+                WHERE asset_key = ?
+                """,
+                (rpp, act, pid, an_hex, now, ak),
             )
         return self.get_bounty_pool_summary(user_id)
 
@@ -3648,28 +4006,32 @@ class SpaceFabDB:
         notes: str,
         evidence_url: str,
         evidence_sha256: str,
-        reward_ada: float = 5.0,
+        reward_ada: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Record a photo-evidenced test print and allocate ADA from the funded pool if available."""
-        import secrets as _sec
-
+        """Record a photo-evidenced test print and allocate stacked ADA + all active funded native-asset rewards."""
         uid = str(user_id or "").strip()
         dk = str(design_key or "").strip()
         if not uid or not dk:
             raise ValueError("user_id and design_key are required.")
         if not evidence_sha256:
-            raise ValueError("Photo evidence of your test print is required to earn ADA.")
+            raise ValueError("Photo evidence of your test print is required to earn rewards.")
         now = int(time.time())
-        claim_id = f"CLM-{_sec.token_hex(4).upper()}"
-        req_ll = int(round(max(0.0, float(reward_ada)) * LOVELACE_PER_ADA))
+        claim_id = f"CLM-{secrets.token_hex(4).upper()}"
+        granted_assets: List[Dict[str, Any]] = []
 
         with self._lock, self._connect() as conn:
+            ada_pool = self._ensure_ada_asset_pool_row(conn)
             dup = conn.execute(
                 "SELECT claim_id FROM test_print_claims WHERE user_id = ? AND design_key = ?",
                 (uid, dk),
             ).fetchone()
             if dup:
                 raise ValueError("You have already submitted test-print evidence for this design.")
+
+            eff_ada_rate = float(ada_pool["reward_per_print"]) if reward_ada is None else float(reward_ada)
+            ada_active = bool(ada_pool.get("active", 1))
+            req_ll = int(round(max(0.0, eff_ada_rate) * LOVELACE_PER_ADA)) if ada_active else 0
+
             deposited_ll = int(
                 conn.execute(
                     "SELECT COALESCE(SUM(amount_lovelace), 0) FROM bounty_pool_ledger WHERE entry_type = 'deposit'"
@@ -3689,10 +4051,10 @@ class SpaceFabDB:
                 or 0
             )
             avail_ll = max(0, deposited_ll - withdrawn_ll - allocated_ll)
-            if avail_ll >= req_ll and req_ll > 0:
+            if req_ll > 0 and avail_ll >= req_ll:
                 granted_ll = req_ll
                 st = "claimable"
-            elif avail_ll > 0:
+            elif req_ll > 0 and avail_ll > 0:
                 granted_ll = avail_ll
                 st = "claimable"
             else:
@@ -3721,11 +4083,63 @@ class SpaceFabDB:
                     now,
                 ),
             )
+
+            # Allocate stacked rewards from every active funded native-asset pool (USDM, HOSKY, NIGHT, ADO, etc.)
+            native_pools = conn.execute(
+                "SELECT * FROM bounty_asset_pools WHERE asset_key != 'ADA' AND active = 1 AND reward_per_print > 0"
+            ).fetchall()
+            for np in native_pools:
+                dep = float(np["deposited_amount"] or 0.0)
+                alloc = float(np["allocated_amount"] or 0.0)
+                avail_tok = round(max(0.0, dep - alloc), 6)
+                rpp = float(np["reward_per_print"] or 0.0)
+                if avail_tok <= 0 or rpp <= 0:
+                    continue
+                grant_amt = round(min(avail_tok, rpp), 6)
+                if grant_amt <= 0:
+                    continue
+                ac_id = f"ACLM-{secrets.token_hex(4).upper()}"
+                conn.execute(
+                    """
+                    INSERT INTO test_print_asset_claims (
+                        asset_claim_id, claim_id, user_id, design_key, asset_key, ticker,
+                        policy_id, asset_name_hex, decimals, reward_amount, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'claimable', ?)
+                    """,
+                    (
+                        ac_id,
+                        claim_id,
+                        uid,
+                        dk,
+                        str(np["asset_key"]),
+                        str(np["ticker"]),
+                        str(np["policy_id"] or ""),
+                        str(np["asset_name_hex"] or ""),
+                        int(np["decimals"] or 0),
+                        grant_amt,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE bounty_asset_pools SET allocated_amount = ROUND(allocated_amount + ?, 6), updated_at = ? WHERE asset_key = ?",
+                    (grant_amt, now, str(np["asset_key"])),
+                )
+                granted_assets.append(
+                    {
+                        "asset_claim_id": ac_id,
+                        "asset_key": str(np["asset_key"]),
+                        "ticker": str(np["ticker"]),
+                        "reward_amount": grant_amt,
+                        "decimals": int(np["decimals"] or 0),
+                    }
+                )
+
         return {
             "claim_id": claim_id,
             "design_key": dk,
             "reward_ada": round(granted_ll / LOVELACE_PER_ADA, 2),
-            "status": st,
+            "asset_rewards": granted_assets,
+            "status": "claimable" if (granted_ll > 0 or granted_assets) else st,
             "evidence_url": evidence_url,
             "evidence_sha256": evidence_sha256,
             "pool": self.get_bounty_pool_summary(uid),
@@ -3739,23 +4153,28 @@ class SpaceFabDB:
         oracle_signature_hex: str,
         claim_tx_hash: str = "",
     ) -> Dict[str, Any]:
-        """Claim all claimable test-print ADA for user_id to wallet, account bond, or royalty gas."""
+        """Claim all claimable test-print ADA and Cardano native-asset rewards for user_id."""
         uid = str(user_id or "").strip()
         dest = str(destination or "wallet").strip().lower()
         if dest not in ("wallet", "account_bond", "royalty_gas"):
             dest = "wallet"
         addr = str(claim_address or "").strip()
         if dest == "wallet" and not addr:
-            raise ValueError("Connect or enter a Cardano address to claim ADA to your wallet.")
+            raise ValueError("Connect or enter a Cardano address to claim rewards to your wallet.")
         now = int(time.time())
 
+        claimed_assets_summary: Dict[str, float] = {}
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT claim_id, reward_lovelace FROM test_print_claims WHERE user_id = ? AND status = 'claimable'",
                 (uid,),
             ).fetchall()
-            if not rows:
-                raise ValueError("No claimable ADA rewards available yet.")
+            arows = conn.execute(
+                "SELECT asset_claim_id, asset_key, ticker, reward_amount FROM test_print_asset_claims WHERE user_id = ? AND status = 'claimable'",
+                (uid,),
+            ).fetchall()
+            if not rows and not arows:
+                raise ValueError("No claimable ADA or native-token rewards available yet.")
             total_ll = sum(int(r["reward_lovelace"]) for r in rows)
             claim_ids = [str(r["claim_id"]) for r in rows]
             txh = claim_tx_hash.strip() or f"voucher_{oracle_signature_hex[:24]}"
@@ -3773,16 +4192,39 @@ class SpaceFabDB:
                     """,
                     (dest, addr, oracle_signature_hex, txh, now, cid),
                 )
+            for ar in arows:
+                amt = float(ar["reward_amount"] or 0.0)
+                ak = str(ar["asset_key"])
+                tk = str(ar["ticker"])
+                conn.execute(
+                    """
+                    UPDATE test_print_asset_claims
+                    SET status = 'claimed',
+                        claim_destination = ?,
+                        claim_address = ?,
+                        claim_tx_hash = ?,
+                        claimed_at = ?
+                    WHERE asset_claim_id = ?
+                    """,
+                    (dest, addr, txh, now, str(ar["asset_claim_id"])),
+                )
+                conn.execute(
+                    "UPDATE bounty_asset_pools SET claimed_amount = ROUND(claimed_amount + ?, 6), updated_at = ? WHERE asset_key = ?",
+                    (amt, now, ak),
+                )
+                claimed_assets_summary[tk] = round(claimed_assets_summary.get(tk, 0.0) + amt, 6)
 
         total_ada = round(total_ll / LOVELACE_PER_ADA, 2)
-        if dest == "account_bond":
-            self.upsert_operator_bond(uid, {"topup_ada": total_ada, "cardano_address": addr})
-        elif dest == "royalty_gas":
-            self.upsert_operator_bond(uid, {"royalty_topup_ada": total_ada, "royalty_wallet_address": addr})
+        if total_ada > 0:
+            if dest == "account_bond":
+                self.upsert_operator_bond(uid, {"topup_ada": total_ada, "cardano_address": addr})
+            elif dest == "royalty_gas":
+                self.upsert_operator_bond(uid, {"royalty_topup_ada": total_ada, "royalty_wallet_address": addr})
 
         return {
             "claimed_ada": total_ada,
             "claimed_lovelace": total_ll,
+            "claimed_assets": [{"ticker": k, "amount": v} for k, v in claimed_assets_summary.items()],
             "claim_ids": claim_ids,
             "destination": dest,
             "claim_address": addr,
