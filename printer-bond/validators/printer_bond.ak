@@ -300,6 +300,8 @@ validator printer_bond(params: BondParams) {
         royalty_lovelace,
         oracle_fee_pkh,
         oracle_fee_lovelace,
+        treasury_lovelace,
+        min_tx_fee_lovelace,
         expires_at,
         signature,
       } -> {
@@ -316,6 +318,8 @@ validator printer_bond(params: BondParams) {
             royalty_lovelace,
             oracle_fee_pkh,
             oracle_fee_lovelace,
+            treasury_lovelace,
+            min_tx_fee_lovelace,
             expires_at,
             batch_hash,
           )
@@ -357,6 +361,27 @@ validator printer_bond(params: BondParams) {
             designer_ok && oracle_ok
           }
 
+        // Optional Conway L1 native Treasury donation (1 lovelace min, zero minUTxO).
+        // Toggleable per voucher without redeploying the validator.
+        let treasury_ok =
+          if treasury_lovelace > 0 {
+            when self.treasury_donation is {
+              Some(amt) -> amt >= treasury_lovelace
+              None -> False
+            }
+          } else {
+            True
+          }
+
+        // Optional L1 tx fee floor (routes 80% directly to SPOs & ADA staking rewards
+        // and 20% baseline tau to Treasury if governance underperforms).
+        let min_fee_ok =
+          if min_tx_fee_lovelace > 0 {
+            self.fee >= min_tx_fee_lovelace
+          } else {
+            True
+          }
+
         and {
           (count > 0)?,
           (upper <= expires_at)?,
@@ -364,9 +389,13 @@ validator printer_bond(params: BondParams) {
           (bytearray.length(oracle_fee_pkh) == 28)?,
           (royalty_lovelace >= 0)?,
           (oracle_fee_lovelace >= 0)?,
+          (treasury_lovelace >= 0)?,
+          (min_tx_fee_lovelace >= 0)?,
           (bytearray.length(batch_hash) == 32)?,
           sig_valid?,
           payouts_ok?,
+          treasury_ok?,
+          min_fee_ok?,
           // Bond UTxO value is untouched - royalties come from Operator's Royalty/Gas wallet.
           (out_lovelace >= in_lovelace)?,
           (next.bond_lovelace == datum.bond_lovelace)?,
@@ -1289,12 +1318,18 @@ const test_royalty_batch_hash: ByteArray =
   #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
 const test_royalty_distinct_sig: ByteArray =
-  #"9c01d24b9d15ceb2563503f22a5906aef0b2d6c26ed43339f59d36b3ae79f80ebe497255f1af7bc3c541020d4ee543aeaf1ae92359eef02964c75c09b11e260e"
+  #"6aa304f55f9b3e04f912821d515862b88657d2989e1ed59069a3efc3a798a6f80274f9c5bae8004e60958d4878ce824cba0baab9a13692192e8d906bd2f11500"
 
 const test_royalty_ra_same_sig: ByteArray =
-  #"59aa9d19414d8c465a601b1ade5768b3c724637591bf3360b8e6dfddb28186458709081bb9f05f0b977d53ed19539739d53e7d49af0f99e1e9bcd74f450ead03"
+  #"fb6cbed96994f79321c0b27860cbf7a417b334c3d32eb51b6d15e5f297ceb076ab49a87fb9e852ac4f022a542951cfe88be4428470b6d23fb31fd252eb918804"
 
-test record_shipment_with_royalty_pays_designer_and_oracle() {
+const test_royalty_future_020_090_sig: ByteArray =
+  #"674b0baa02ebae8b78bc9b8d3b3901d5d05a293ce18945a91bc627db07053211f52d49878d9e79984935e4e0a9015d96568c247898d02eaa4fbb96ec10018600"
+
+const test_royalty_fee_boost_sig: ByteArray =
+  #"db33c4ae69283702aee197100658159cfc43d940aa9d75c8c54a1a5b3f11ee73ccb1260df924c75dd0b8952c94330e335fb98b9350d30b9e8db00d551a0e880b"
+
+test record_shipment_with_royalty_pays_designer_oracle_and_treasury() {
   let d0 = base_datum()
   let d1 =
     PrinterDatum {
@@ -1312,6 +1347,7 @@ test record_shipment_with_royalty_pays_designer_and_oracle() {
         make_tagged_output(test_designer_pkh, 3_000_000, test_seed_ref()),
         make_tagged_output(test_oracle_fee_pkh, 1_000_000, test_seed_ref()),
       ],
+      treasury_donation: Some(100_000),
       validity_range: interval.between(test_now - 60_000, test_now),
     }
 
@@ -1324,7 +1360,9 @@ test record_shipment_with_royalty_pays_designer_and_oracle() {
       designer_pkh: test_designer_pkh,
       royalty_lovelace: 3_000_000,
       oracle_fee_pkh: test_oracle_fee_pkh,
-      oracle_fee_lovelace: 500_000,
+      oracle_fee_lovelace: 1_000_000,
+      treasury_lovelace: 100_000,
+      min_tx_fee_lovelace: 0,
       expires_at: test_expires_at,
       signature: test_royalty_distinct_sig,
     },
@@ -1352,6 +1390,7 @@ test record_shipment_with_royalty_rejects_short_designer_payout() fail {
         make_tagged_output(test_designer_pkh, 2_000_000, test_seed_ref()),
         make_tagged_output(test_oracle_fee_pkh, 1_000_000, test_seed_ref()),
       ],
+      treasury_donation: Some(100_000),
       validity_range: interval.between(test_now - 60_000, test_now),
     }
 
@@ -1364,7 +1403,51 @@ test record_shipment_with_royalty_rejects_short_designer_payout() fail {
       designer_pkh: test_designer_pkh,
       royalty_lovelace: 3_000_000,
       oracle_fee_pkh: test_oracle_fee_pkh,
-      oracle_fee_lovelace: 500_000,
+      oracle_fee_lovelace: 1_000_000,
+      treasury_lovelace: 100_000,
+      min_tx_fee_lovelace: 0,
+      expires_at: test_expires_at,
+      signature: test_royalty_distinct_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_rejects_missing_treasury_donation() fail {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        make_tagged_output(test_designer_pkh, 3_000_000, test_seed_ref()),
+        make_tagged_output(test_oracle_fee_pkh, 1_000_000, test_seed_ref()),
+      ],
+      treasury_donation: None,
+      validity_range: interval.between(test_now - 60_000, test_now),
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_designer_pkh,
+      royalty_lovelace: 3_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 1_000_000,
+      treasury_lovelace: 100_000,
+      min_tx_fee_lovelace: 0,
       expires_at: test_expires_at,
       signature: test_royalty_distinct_sig,
     },
@@ -1390,6 +1473,7 @@ test record_shipment_with_royalty_ra_same_recipient_requires_combined_sum() {
         make_bond_output(test_script_addr(), d1, 502_000_000),
         make_tagged_output(test_oracle_fee_pkh, 4_500_000, test_seed_ref()),
       ],
+      treasury_donation: Some(100_000),
       validity_range: interval.between(test_now - 60_000, test_now),
     }
 
@@ -1403,6 +1487,8 @@ test record_shipment_with_royalty_ra_same_recipient_requires_combined_sum() {
       royalty_lovelace: 4_000_000,
       oracle_fee_pkh: test_oracle_fee_pkh,
       oracle_fee_lovelace: 500_000,
+      treasury_lovelace: 100_000,
+      min_tx_fee_lovelace: 0,
       expires_at: test_expires_at,
       signature: test_royalty_ra_same_sig,
     },
@@ -1429,6 +1515,7 @@ test record_shipment_with_royalty_rejects_double_counting_same_recipient() fail 
         // Pays 4.0 ADA instead of 4.5 ADA combined sum - must reject!
         make_tagged_output(test_oracle_fee_pkh, 4_000_000, test_seed_ref()),
       ],
+      treasury_donation: Some(100_000),
       validity_range: interval.between(test_now - 60_000, test_now),
     }
 
@@ -1442,8 +1529,140 @@ test record_shipment_with_royalty_rejects_double_counting_same_recipient() fail 
       royalty_lovelace: 4_000_000,
       oracle_fee_pkh: test_oracle_fee_pkh,
       oracle_fee_lovelace: 500_000,
+      treasury_lovelace: 100_000,
+      min_tx_fee_lovelace: 0,
       expires_at: test_expires_at,
       signature: test_royalty_ra_same_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_future_low_minutxo_split_020_090() {
+  // Future-proof check: 0.20 ADA to Adosia + 0.90 ADA native Treasury donation
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        make_tagged_output(test_designer_pkh, 2_000_000, test_seed_ref()),
+        make_tagged_output(test_oracle_fee_pkh, 200_000, test_seed_ref()),
+      ],
+      treasury_donation: Some(900_000),
+      validity_range: interval.between(test_now - 60_000, test_now),
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_designer_pkh,
+      royalty_lovelace: 2_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 200_000,
+      treasury_lovelace: 900_000,
+      min_tx_fee_lovelace: 0,
+      expires_at: test_expires_at,
+      signature: test_royalty_future_020_090_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_governance_toggle_min_tx_fee_boost() {
+  // Governance toggle: 0 ADA Treasury donation, enforce 1.20 ADA L1 tx fee floor (80% SPOs & Stakers)
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      fee: 1_200_000,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        make_tagged_output(test_designer_pkh, 2_000_000, test_seed_ref()),
+        make_tagged_output(test_oracle_fee_pkh, 1_000_000, test_seed_ref()),
+      ],
+      treasury_donation: None,
+      validity_range: interval.between(test_now - 60_000, test_now),
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_designer_pkh,
+      royalty_lovelace: 2_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 1_000_000,
+      treasury_lovelace: 0,
+      min_tx_fee_lovelace: 1_200_000,
+      expires_at: test_expires_at,
+      signature: test_royalty_fee_boost_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test record_shipment_with_royalty_rejects_short_min_tx_fee_boost() fail {
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      jobs_completed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_royalty_batch_hash,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      fee: 300_000,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [
+        make_bond_output(test_script_addr(), d1, 502_000_000),
+        make_tagged_output(test_designer_pkh, 2_000_000, test_seed_ref()),
+        make_tagged_output(test_oracle_fee_pkh, 1_000_000, test_seed_ref()),
+      ],
+      treasury_donation: None,
+      validity_range: interval.between(test_now - 60_000, test_now),
+    }
+
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    RecordShipmentWithRoyalty {
+      count: 1,
+      batch_hash: test_royalty_batch_hash,
+      designer_pkh: test_designer_pkh,
+      royalty_lovelace: 2_000_000,
+      oracle_fee_pkh: test_oracle_fee_pkh,
+      oracle_fee_lovelace: 1_000_000,
+      treasury_lovelace: 0,
+      min_tx_fee_lovelace: 1_200_000,
+      expires_at: test_expires_at,
+      signature: test_royalty_fee_boost_sig,
     },
     test_seed_ref(),
     tx,

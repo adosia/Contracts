@@ -183,19 +183,66 @@ class TestAikenCrossLanguageVectors(unittest.TestCase):
             designer_pkh_hex="55" * 28,
             royalty_lovelace=3_000_000,
             oracle_fee_pkh_hex="66" * 28,
-            oracle_fee_lovelace=500_000,
+            oracle_fee_lovelace=1_000_000,
+            treasury_lovelace=100_000,
+            min_tx_fee_lovelace=0,
             policy_id=policy_id,
             ref_name=ref_name,
             expires_at=expires_at,
         )
         self.assertEqual(
             roy["signature_hex"],
-            "9c01d24b9d15ceb2563503f22a5906aef0b2d6c26ed43339f59d36b3ae79f80ebe497255f1af7bc3c541020d4ee543aeaf1ae92359eef02964c75c09b11e260e",
+            "6aa304f55f9b3e04f912821d515862b88657d2989e1ed59069a3efc3a798a6f80274f9c5bae8004e60958d4878ce824cba0baab9a13692192e8d906bd2f11500",
         )
+        self.assertEqual(roy["treasury_ada"], 0.1)
+        self.assertEqual(roy["min_tx_fee_lovelace"], 0)
+        self.assertEqual(len(roy["aiken_redeemer"]["fields"]), 10)
         self.assertTrue(
             Ed25519ShippingOracle.verify(
                 roy["oracle_vkey"], roy["message_hex"], roy["signature_hex"]
             )
+        )
+
+        # Future-proof 0.20 ADA Adosia + 0.90 ADA Cardano Treasury vector
+        roy_future = oracle.sign_shipment_with_royalty(
+            machine_id="ADOSIA-PRINTER-01",
+            nonce=1,
+            count=1,
+            batch_hash=bytes.fromhex("dd" * 32),
+            designer_pkh_hex="55" * 28,
+            royalty_lovelace=2_000_000,
+            oracle_fee_pkh_hex="66" * 28,
+            oracle_fee_lovelace=200_000,
+            treasury_lovelace=900_000,
+            min_tx_fee_lovelace=0,
+            policy_id=policy_id,
+            ref_name=ref_name,
+            expires_at=expires_at,
+        )
+        self.assertEqual(
+            roy_future["signature_hex"],
+            "674b0baa02ebae8b78bc9b8d3b3901d5d05a293ce18945a91bc627db07053211f52d49878d9e79984935e4e0a9015d96568c247898d02eaa4fbb96ec10018600",
+        )
+
+        # Governance toggle: 0 ADA Treasury, redirect into 1.20 ADA L1 tx fee floor (80% SPOs/Stakers)
+        roy_boost = oracle.sign_shipment_with_royalty(
+            machine_id="ADOSIA-PRINTER-01",
+            nonce=1,
+            count=1,
+            batch_hash=bytes.fromhex("dd" * 32),
+            designer_pkh_hex="55" * 28,
+            royalty_lovelace=2_000_000,
+            oracle_fee_pkh_hex="66" * 28,
+            oracle_fee_lovelace=1_000_000,
+            treasury_lovelace=0,
+            min_tx_fee_lovelace=1_200_000,
+            policy_id=policy_id,
+            ref_name=ref_name,
+            expires_at=expires_at,
+        )
+        self.assertEqual(
+            roy_boost["signature_hex"],
+            "db33c4ae69283702aee197100658159cfc43d940aa9d75c8c54a1a5b3f11ee73ccb1260df924c75dd0b8952c94330e335fb98b9350d30b9e8db00d551a0e880b",
         )
 
         reprint = oracle.sign_reprint_bounty(

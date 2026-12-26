@@ -64,6 +64,8 @@ from .stripe_client import (
 )
 
 DEFAULT_ORACLE_FEE_ADA = 1.00
+DEFAULT_SHIPMENT_TREASURY_ADA = 0.10
+DEFAULT_SHIPMENT_MIN_TX_FEE_ADA = 0.00
 DEFAULT_ORACLE_FEE_PKH = DEFAULT_RA_DESIGNER_PKH
 MIN_ROYALTY_UTXO_ADA = 1.20
 MAX_ROYALTY_OUTPUTS_PER_TX = 20
@@ -1059,7 +1061,13 @@ class SpaceFabApp:
 
         # Validate operator's unlocked Wallet B ADA covers designer royalties + Adosia delivery tax + tx gas
         tax_cfg = self._delivery_tax_config()
-        req_roy_ada = round(max(0.0, float(rplan["total_royalty_ada"])) + float(tax_cfg["tax_ada"]) + 0.30, 2)
+        req_roy_ada = round(
+            max(0.0, float(rplan["total_royalty_ada"]))
+            + float(tax_cfg["tax_ada"])
+            + float(tax_cfg.get("treasury_ada") or 0.0)
+            + max(0.30, float(tax_cfg.get("min_tx_fee_ada") or 0.0)),
+            2,
+        )
         avail_roy_ada = float(printer.get("available_royalty_ada") or 0.0)
         if req_roy_ada > 0.30 and avail_roy_ada < req_roy_ada:
             raise ValueError(
@@ -1688,16 +1696,34 @@ class SpaceFabApp:
         return (policy_id if len(policy_id) == 56 else "", ref_name if len(ref_name) == 64 else "")
 
     def _delivery_tax_config(self) -> Dict[str, Any]:
-        """Pure ADA protocol revenue paid to Adosia on every shipped print confirmation.
+        """Pure ADA protocol revenue + governance-tunable Cardano L1 Treasury / Fee split
+        paid on every shipped print confirmation.
 
-        Enforced on-chain via Plutus V3 RecordShipmentWithRoyalty (oracle_fee_pkh + oracle_fee_lovelace).
+        Enforced on-chain via Plutus V3 RecordShipmentWithRoyalty v3:
+          - oracle_fee_pkh + oracle_fee_lovelace (Adosia delivery tax; unconstrained >= 0 for future low minUTxO)
+          - treasury_lovelace (Conway tx.treasury_donation >= 0, 1 lovelace min, zero minUTxO)
+          - min_tx_fee_lovelace (L1 tx.fee floor >= 0; redirect to SPOs & stakers whenever governance underperforms)
+
         Env vars:
-          - ADOSIA_DELIVERY_TAX_ADA: ADA revenue per print delivery confirmation (default 1.00 ADA)
-          - ADOSIA_DELIVERY_TAX_ADDRESS: Adosia Cardano address receiving the ADA revenue
-            (defaults to ADOSIA_ADO_DEPOSIT_ADDRESS or DEFAULT_RA_DESIGNER_ADDR)
+          - ADOSIA_DELIVERY_TAX_ADA: ADA revenue to Adosia per delivery (default 1.00 ADA)
+          - ADOSIA_DELIVERY_TAX_ADDRESS: Adosia Cardano address receiving delivery revenue
+          - ADOSIA_SHIPMENT_TREASURY_ADA: Native Cardano L1 treasury_donation per delivery (default 0.10 ADA)
+          - ADOSIA_SHIPMENT_MIN_TX_FEE_ADA: Optional L1 tx fee floor in ADA (default 0.00 = standard min fee)
         """
         raw_ada = os.environ.get("ADOSIA_DELIVERY_TAX_ADA", "").strip()
-        tax_ada = round(max(0.0, float(raw_ada) if raw_ada else DEFAULT_ORACLE_FEE_ADA), 2)
+        tax_ada = round(max(0.0, float(raw_ada) if raw_ada else DEFAULT_ORACLE_FEE_ADA), 6)
+
+        raw_treasury = os.environ.get("ADOSIA_SHIPMENT_TREASURY_ADA", "").strip()
+        treasury_ada = round(
+            max(0.0, float(raw_treasury) if raw_treasury else DEFAULT_SHIPMENT_TREASURY_ADA),
+            6,
+        )
+
+        raw_min_fee = os.environ.get("ADOSIA_SHIPMENT_MIN_TX_FEE_ADA", "").strip()
+        min_tx_fee_ada = round(
+            max(0.0, float(raw_min_fee) if raw_min_fee else DEFAULT_SHIPMENT_MIN_TX_FEE_ADA),
+            6,
+        )
 
         tax_addr = (
             os.environ.get("ADOSIA_DELIVERY_TAX_ADDRESS", "").strip()
@@ -1711,9 +1737,13 @@ class SpaceFabApp:
         return {
             "tax_ada": tax_ada,
             "tax_lovelace": int(round(tax_ada * LOVELACE_PER_ADA)),
+            "treasury_ada": treasury_ada,
+            "treasury_lovelace": int(round(treasury_ada * LOVELACE_PER_ADA)),
+            "min_tx_fee_ada": min_tx_fee_ada,
+            "min_tx_fee_lovelace": int(round(min_tx_fee_ada * LOVELACE_PER_ADA)),
             "tax_address": tax_addr,
             "tax_pkh": tax_pkh,
-            "label": f"{tax_ada:.2f} ADA",
+            "label": f"{tax_ada:.2f} ADA" + (f" + {treasury_ada:.2f} ADA Treasury" if treasury_ada > 0 else ""),
         }
 
     def ship_order_and_attest(
@@ -1738,12 +1768,14 @@ class SpaceFabApp:
         royalty_ada = float(order.get("royalty_ada") or 0.0)
         tax_cfg = self._delivery_tax_config()
         oracle_fee_ada = max(float(order.get("oracle_fee_ada") or 0.0), float(tax_cfg["tax_ada"]))
+        treasury_ada = float(tax_cfg["treasury_ada"])
+        min_tx_fee_ada = float(tax_cfg["min_tx_fee_ada"])
         oracle_fee_pkh = tax_cfg["tax_pkh"]
         designer_pkh = str(order.get("designer_pkh") or DEFAULT_RA_DESIGNER_PKH)
         if len(designer_pkh) != 56:
             designer_pkh = DEFAULT_RA_DESIGNER_PKH
         tx_meta_6810 = {
-            "v": 1,
+            "v": 2,
             "app": "adosia-space-fab",
             "order": order_id,
             "model": str(order.get("model_id", ""))[:48],
@@ -1751,11 +1783,13 @@ class SpaceFabApp:
             "proof": batch_hash.hex(),
             "rail": str(order.get("payment_rail") or "riverark"),
             "designer": str(order.get("designer_handle") or DEFAULT_RA_DESIGNER_HANDLE)[:48],
-            "royalty_ada": str(round(royalty_ada, 2)),
-            "adosia_fee_ada": str(round(oracle_fee_ada, 2)),
+            "royalty_ada": str(round(royalty_ada, 6)),
+            "adosia_fee_ada": str(round(oracle_fee_ada, 6)),
+            "cardano_treasury_ada": str(round(treasury_ada, 6)),
+            "min_tx_fee_ada": str(round(min_tx_fee_ada, 6)),
         }
         policy_id_hex, ref_name_hex = self._printer_v2_binding(printer)
-        if royalty_ada > 0 or oracle_fee_ada > 0:
+        if royalty_ada > 0 or oracle_fee_ada > 0 or treasury_ada > 0 or min_tx_fee_ada > 0:
             attestation = self.oracle.sign_shipment_with_royalty(
                 machine_id=order["machine_id"],
                 nonce=next_nonce,
@@ -1768,8 +1802,12 @@ class SpaceFabApp:
                 tx_metadata_6810=tx_meta_6810,
                 policy_id=policy_id_hex,
                 ref_name=ref_name_hex,
+                treasury_lovelace=int(tax_cfg["treasury_lovelace"]),
+                min_tx_fee_lovelace=int(tax_cfg["min_tx_fee_lovelace"]),
             )
-            attestation["adosia_fee_ada"] = round(oracle_fee_ada, 2)
+            attestation["adosia_fee_ada"] = round(oracle_fee_ada, 6)
+            attestation["cardano_treasury_ada"] = round(treasury_ada, 6)
+            attestation["min_tx_fee_ada"] = round(min_tx_fee_ada, 6)
             attestation["adosia_tax_address"] = tax_cfg["tax_address"]
         else:
             attestation = self.oracle.sign_shipment(

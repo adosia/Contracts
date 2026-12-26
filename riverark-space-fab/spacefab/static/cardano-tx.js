@@ -660,6 +660,147 @@ async function sendAdoTokensOnChain({ walletKey, depositAddress, adoUnit, adoRaw
   };
 }
 
+async function recordShipmentWithRoyaltyOnChain({
+  walletKey,
+  attestation,
+  designerAddress,
+  adosiaTaxAddress,
+  onProgress,
+}) {
+  const report = typeof onProgress === 'function' ? onProgress : () => {};
+  if (!attestation || !attestation.signature_hex) {
+    throw new Error('Missing oracle shipment attestation voucher.');
+  }
+  const ctx = await initConnectedLucid(walletKey, report);
+  const { bp, lucid, Constr, Data, validator, policyId, details, operatorBondAddr } = ctx;
+  const pkh = details.paymentCredential.hash;
+
+  report('Locating your active bond UTxO...');
+  const allOwn = await findAllOwnBondUtxos(lucid, Data, operatorBondAddr, pkh, policyId);
+  const entry = allOwn.find((e) => e.statusIdx === 0) || allOwn[0];
+  if (!entry) {
+    throw new Error('No active bond UTxO found for your wallet at ' + operatorBondAddr);
+  }
+
+  const fields = entry.fields;
+  const count = BigInt(attestation.count || 1);
+  const royaltyLov = BigInt(attestation.royalty_lovelace || 0);
+  const oracleFeeLov = BigInt(attestation.oracle_fee_lovelace || 0);
+  const treasuryLov = BigInt(attestation.treasury_lovelace || 0);
+  const minTxFeeLov = BigInt(attestation.min_tx_fee_lovelace || 0);
+  const expiresAt = BigInt(attestation.expires_at || (Date.now() + 600_000));
+  const batchHash = String(attestation.batch_hash || '');
+  const designerPkh = String(attestation.designer_pkh || '');
+  const oracleFeePkh = String(attestation.oracle_fee_pkh || '');
+  const sigHex = String(attestation.signature_hex || '');
+
+  const nextDatum = Data.to(
+    new Constr(0, [
+      fields[0],
+      fields[1],
+      fields[2],
+      fields[3],
+      BigInt(fields[4]) + count,
+      fields[5],
+      BigInt(fields[6]) + 1n,
+      batchHash,
+      fields[8],
+    ])
+  );
+
+  // RecordShipmentWithRoyalty v3 (constructor 2, 10 fields)
+  const redeemer = Data.to(
+    new Constr(2, [
+      count,
+      batchHash,
+      designerPkh,
+      royaltyLov,
+      oracleFeePkh,
+      oracleFeeLov,
+      treasuryLov,
+      minTxFeeLov,
+      expiresAt,
+      sigHex,
+    ])
+  );
+
+  // Anti-double-satisfaction tag: OutputReference { transaction_id, output_index }
+  const ownRefTag = Data.to(
+    new Constr(0, [
+      String(entry.utxo.txHash || ''),
+      BigInt(entry.utxo.outputIndex || 0),
+    ])
+  );
+
+  const nowMs = Date.now();
+  const validToMs = Math.min(Number(expiresAt) - 5000, nowMs + 10 * 60 * 1000);
+
+  report('Building Plutus V3 RecordShipmentWithRoyalty v3 tx...');
+  let txBuilder = lucid
+    .newTx()
+    .collectFrom([entry.utxo], redeemer)
+    .attach.SpendingValidator(validator)
+    .pay.ToContract(operatorBondAddr, { kind: 'inline', value: nextDatum }, entry.utxo.assets)
+    .validTo(validToMs);
+
+  const sameRecipient = designerPkh && oracleFeePkh && designerPkh.toLowerCase() === oracleFeePkh.toLowerCase();
+  if (sameRecipient) {
+    const combined = royaltyLov + oracleFeeLov;
+    const destAddr = designerAddress || adosiaTaxAddress;
+    if (combined > 0n && destAddr) {
+      txBuilder = txBuilder.pay.ToAddressWithData(
+        destAddr,
+        { kind: 'inline', value: ownRefTag },
+        { lovelace: combined }
+      );
+    }
+  } else {
+    if (royaltyLov > 0n && designerAddress) {
+      txBuilder = txBuilder.pay.ToAddressWithData(
+        designerAddress,
+        { kind: 'inline', value: ownRefTag },
+        { lovelace: royaltyLov }
+      );
+    }
+    if (oracleFeeLov > 0n && adosiaTaxAddress) {
+      txBuilder = txBuilder.pay.ToAddressWithData(
+        adosiaTaxAddress,
+        { kind: 'inline', value: ownRefTag },
+        { lovelace: oracleFeeLov }
+      );
+    }
+  }
+
+  // Native Conway L1 Treasury donation (1 lovelace minimum, zero minUTxO)
+  if (treasuryLov > 0n && typeof txBuilder.donateToTreasury === 'function') {
+    txBuilder = txBuilder.donateToTreasury(treasuryLov);
+  }
+
+  if (attestation.tx_metadata_6810 && Object.keys(attestation.tx_metadata_6810).length) {
+    txBuilder = txBuilder.attachMetadata(6810, attestation.tx_metadata_6810);
+  }
+
+  // Governance toggle: optional L1 tx fee floor (routes 80% directly to SPOs & ADA stakers)
+  const completeOpts = minTxFeeLov > 0n ? { setFee: minTxFeeLov } : undefined;
+  const tx = completeOpts ? await txBuilder.complete(completeOpts) : await txBuilder.complete();
+
+  report('Confirm shipment settlement in ' + ctx.walletKey.toUpperCase() + '...');
+  const signed = await tx.sign.withWallet().complete();
+  report('Submitting shipment attestation to Cardano ' + bp.network + '...');
+  const txHash = await signed.submit();
+
+  return {
+    action: 'RecordShipmentWithRoyalty',
+    txHash,
+    royaltyAda: Number(royaltyLov) / 1_000_000,
+    adosiaFeeAda: Number(oracleFeeLov) / 1_000_000,
+    treasuryAda: Number(treasuryLov) / 1_000_000,
+    minTxFeeAda: Number(minTxFeeLov) / 1_000_000,
+    network: bp.network,
+    explorerUrl: bp.explorer_tx_prefix + txHash,
+  };
+}
+
 window.AdosiaCardanoTx = {
   fetchCardanoBlueprint,
   preloadCryptoLibs,
@@ -669,4 +810,5 @@ window.AdosiaCardanoTx = {
   withdrawBondOnChain,
   depositBountyPoolOnChain,
   sendAdoTokensOnChain,
+  recordShipmentWithRoyaltyOnChain,
 };

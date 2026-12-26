@@ -79,8 +79,10 @@ pub type BondRedeemer {
     signature: ByteArray,
   }
   /// Records carrier-verified shipment(s) AND atomically enforces direct P2P ADA
-  /// royalty payout to the 3D design creator (+ optional protocol oracle fee) funded
-  /// from the operator's separate Royalty/Gas wallet without draining their ADA bond.
+  /// royalty payout to the 3D design creator, protocol oracle fee (Adosia), optional
+  /// native Conway Cardano L1 Treasury donation (`treasury_lovelace >= 0`, 1 lovelace min,
+  /// zero minUTxO), and optional L1 tx fee floor (`min_tx_fee_lovelace >= 0` to route extra
+  /// protocol revenue directly to SPOs & ADA stakers whenever desired).
   RecordShipmentWithRoyalty {
     count: Int,
     batch_hash: ByteArray,
@@ -88,6 +90,8 @@ pub type BondRedeemer {
     royalty_lovelace: Int,
     oracle_fee_pkh: VerificationKeyHash,
     oracle_fee_lovelace: Int,
+    treasury_lovelace: Int,
+    min_tx_fee_lovelace: Int,
     expires_at: Int,
     signature: ByteArray,
   }
@@ -195,10 +199,10 @@ pub fn slash_message(
     |> bytearray.concat(order_hash)
 }
 
-/// Deterministic Ed25519 payload verified for `RecordShipmentWithRoyalty` (v2).
+/// Deterministic Ed25519 payload verified for `RecordShipmentWithRoyalty` (v3).
 ///
 /// Format:
-///   `"ADOSIA:SHIPROYALTY:v2|" || policy_id || "|" || ref_name || "|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || designer_pkh || "|" || be64(royalty_lovelace) || "|" || oracle_fee_pkh || "|" || be64(oracle_fee_lovelace) || "|" || be64(expires_at) || "|" || batch_hash`
+///   `"ADOSIA:SHIPROYALTY:v3|" || policy_id || "|" || ref_name || "|" || machine_id || "|" || be64(nonce) || "|" || be64(count) || "|" || designer_pkh || "|" || be64(royalty_lovelace) || "|" || oracle_fee_pkh || "|" || be64(oracle_fee_lovelace) || "|" || be64(treasury_lovelace) || "|" || be64(min_tx_fee_lovelace) || "|" || be64(expires_at) || "|" || batch_hash`
 pub fn shipment_royalty_message(
   policy_id: ByteArray,
   ref_name: ByteArray,
@@ -209,11 +213,13 @@ pub fn shipment_royalty_message(
   royalty_lovelace: Int,
   oracle_fee_pkh: VerificationKeyHash,
   oracle_fee_lovelace: Int,
+  treasury_lovelace: Int,
+  min_tx_fee_lovelace: Int,
   expires_at: Int,
   batch_hash: ByteArray,
 ) -> ByteArray {
   let sep = #"7c"
-  #"41444f5349413a53484950524f59414c54593a76327c"
+  #"41444f5349413a53484950524f59414c54593a76337c"
     |> bytearray.concat(policy_id)
     |> bytearray.concat(sep)
     |> bytearray.concat(ref_name)
@@ -231,6 +237,10 @@ pub fn shipment_royalty_message(
     |> bytearray.concat(oracle_fee_pkh)
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(oracle_fee_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(treasury_lovelace, 8))
+    |> bytearray.concat(sep)
+    |> bytearray.concat(bytearray.from_int_big_endian(min_tx_fee_lovelace, 8))
     |> bytearray.concat(sep)
     |> bytearray.concat(bytearray.from_int_big_endian(expires_at, 8))
     |> bytearray.concat(sep)

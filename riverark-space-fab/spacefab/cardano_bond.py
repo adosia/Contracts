@@ -131,6 +131,8 @@ def shipment_royalty_message(
     policy_id: bytes = ZERO_POLICY_ID,
     ref_name: bytes = ZERO_REF_NAME,
     expires_at: int = 0,
+    treasury_lovelace: int = 0,
+    min_tx_fee_lovelace: int = 0,
 ) -> bytes:
     if len(designer_pkh) != 28:
         raise ValueError("designer_pkh must be 28 bytes")
@@ -138,10 +140,14 @@ def shipment_royalty_message(
         raise ValueError("oracle_fee_pkh must be 28 bytes")
     if len(batch_hash) != 32:
         raise ValueError("batch_hash must be 32 bytes")
+    if int(treasury_lovelace) < 0:
+        raise ValueError("treasury_lovelace must be >= 0")
+    if int(min_tx_fee_lovelace) < 0:
+        raise ValueError("min_tx_fee_lovelace must be >= 0")
     pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
     ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
     return (
-        b"ADOSIA:SHIPROYALTY:v2|"
+        b"ADOSIA:SHIPROYALTY:v3|"
         + pol
         + b"|"
         + ref
@@ -159,6 +165,10 @@ def shipment_royalty_message(
         + oracle_fee_pkh
         + b"|"
         + struct.pack(">Q", oracle_fee_lovelace)
+        + b"|"
+        + struct.pack(">Q", int(treasury_lovelace))
+        + b"|"
+        + struct.pack(">Q", int(min_tx_fee_lovelace))
         + b"|"
         + struct.pack(">Q", int(expires_at))
         + b"|"
@@ -353,12 +363,16 @@ class Ed25519ShippingOracle:
         policy_id: Any = ZERO_POLICY_ID,
         ref_name: Any = ZERO_REF_NAME,
         expires_at: Optional[int] = None,
+        treasury_lovelace: int = 0,
+        min_tx_fee_lovelace: int = 0,
     ) -> Dict[str, Any]:
         exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
         pol = _norm_fixed_bytes(policy_id, 28, ZERO_POLICY_ID)
         ref = _norm_fixed_bytes(ref_name, 32, ZERO_REF_NAME)
         designer_bytes = bytes.fromhex(designer_pkh_hex)
         oracle_bytes = bytes.fromhex(oracle_fee_pkh_hex)
+        tr_ll = max(0, int(treasury_lovelace))
+        min_fee_ll = max(0, int(min_tx_fee_lovelace))
         msg = shipment_royalty_message(
             machine_id=machine_id,
             nonce=nonce,
@@ -371,6 +385,8 @@ class Ed25519ShippingOracle:
             policy_id=pol,
             ref_name=ref,
             expires_at=exp_ms,
+            treasury_lovelace=tr_ll,
+            min_tx_fee_lovelace=min_fee_ll,
         )
         sig = self._sk.sign(msg)
         return {
@@ -385,10 +401,14 @@ class Ed25519ShippingOracle:
             "batch_hash": batch_hash.hex(),
             "designer_pkh": designer_pkh_hex,
             "royalty_lovelace": royalty_lovelace,
-            "royalty_ada": round(royalty_lovelace / LOVELACE_PER_ADA, 2),
+            "royalty_ada": round(royalty_lovelace / LOVELACE_PER_ADA, 6),
             "oracle_fee_pkh": oracle_fee_pkh_hex,
             "oracle_fee_lovelace": oracle_fee_lovelace,
-            "oracle_fee_ada": round(oracle_fee_lovelace / LOVELACE_PER_ADA, 2),
+            "oracle_fee_ada": round(oracle_fee_lovelace / LOVELACE_PER_ADA, 6),
+            "treasury_lovelace": tr_ll,
+            "treasury_ada": round(tr_ll / LOVELACE_PER_ADA, 6),
+            "min_tx_fee_lovelace": min_fee_ll,
+            "min_tx_fee_ada": round(min_fee_ll / LOVELACE_PER_ADA, 6),
             "tx_metadata_6810": tx_metadata_6810 or {},
             "message_hex": msg.hex(),
             "signature_hex": sig.hex(),
@@ -401,6 +421,8 @@ class Ed25519ShippingOracle:
                     {"int": royalty_lovelace},
                     {"bytes": oracle_fee_pkh_hex},
                     {"int": oracle_fee_lovelace},
+                    {"int": tr_ll},
+                    {"int": min_fee_ll},
                     {"int": exp_ms},
                     {"bytes": sig.hex()},
                 ],
