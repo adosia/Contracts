@@ -2,13 +2,9 @@ name: Aiken Plutus V3 Check & Blueprint Parity
 
 on:
   push:
-    paths:
-      - "printer-bond/**"
-      - ".github/workflows/aiken-check.yml"
+    branches: [main, "feat/**"]
   pull_request:
-    paths:
-      - "printer-bond/**"
-      - ".github/workflows/aiken-check.yml"
+    branches: [main]
 
 jobs:
   aiken-verify:
