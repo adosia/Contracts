@@ -38,6 +38,12 @@ from .cardano_bond import (
 )
 from .cardano_cbor import derive_base_script_address, extract_stake_key_hash
 from .db import SpaceFabDB, compute_slash_multiplier, estimate_transit_hours
+from .evidence_guard import (
+    DEFAULT_PHASH_MAX_HAMMING,
+    analyze_evidence_photo,
+    compute_claim_receipt_hash,
+    generate_challenge_nonce,
+)
 from .printer_bridge import dispatch_print_job, test_printer_connection
 from .riverark_client import RiverArkAPIError, RiverArkClient, SandboxRiverArkClient
 from .shipping import carrier_tracking_url, get_shipping_price, quote_combined_cart_shipping
@@ -1541,8 +1547,90 @@ class SpaceFabApp:
             zf.writestr("BED_PLATE_SORTING_SHEET.txt", sheet.encode("utf-8"))
         return buf.getvalue()
 
-    def build_test_plate_stl_zip(self, design_keys: List[str]) -> bytes:
-        """Package multiple catalog single designs/kits into ONE combined test-print bed plate ZIP."""
+    def test_print_policy(self) -> Dict[str, Any]:
+        """Return configurable 6-layer Test-Print & Earn anti-abuse policy."""
+        def _env_bool(name: str, default: bool) -> bool:
+            raw = os.environ.get(name)
+            if raw is None or str(raw).strip() == "":
+                return default
+            return str(raw).strip().lower() not in ("0", "false", "no", "off")
+
+        def _env_float(name: str, default: float) -> float:
+            raw = os.environ.get(name)
+            if raw is None or str(raw).strip() == "":
+                return default
+            try:
+                return float(raw)
+            except Exception:
+                return default
+
+        def _env_int(name: str, default: int) -> int:
+            raw = os.environ.get(name)
+            if raw is None or str(raw).strip() == "":
+                return default
+            try:
+                return int(float(raw))
+            except Exception:
+                return default
+
+        return {
+            "require_bond": _env_bool("ADOSIA_TEST_PRINT_REQUIRE_BOND", True),
+            "max_per_design": max(1, _env_int("ADOSIA_TEST_PRINT_MAX_PER_DESIGN", 2)),
+            "min_time_ratio": max(0.0, min(1.0, _env_float("ADOSIA_TEST_PRINT_MIN_TIME_RATIO", 0.35))),
+            "min_floor_minutes": max(0.0, _env_float("ADOSIA_TEST_PRINT_MIN_FLOOR_MINUTES", 10.0)),
+            "challenge_hours": max(0.0, _env_float("ADOSIA_TEST_PRINT_CHALLENGE_HOURS", 48.0)),
+            "trusted_shipments_min": max(1, _env_int("ADOSIA_TEST_PRINT_TRUSTED_SHIPMENTS", 5)),
+            "daily_max_designs": max(1, _env_int("ADOSIA_TEST_PRINT_DAILY_MAX_DESIGNS", 10)),
+            "daily_max_ada": max(1.0, _env_float("ADOSIA_TEST_PRINT_DAILY_MAX_ADA", 50.0)),
+            "slash_ada": max(5.0, _env_float("ADOSIA_TEST_PRINT_SLASH_ADA", 50.0)),
+            "phash_max_hamming": max(0, _env_int("ADOSIA_TEST_PRINT_PHASH_HAMMING", DEFAULT_PHASH_MAX_HAMMING)),
+        }
+
+    def resolve_catalog_design_meta(self, design_key: str) -> Dict[str, Any]:
+        """Layer 2: Strictly validate that a design_key exists in the live ModelCatalog and return its metadata."""
+        dk = str(design_key or "").strip()
+        if not dk:
+            raise ValueError("Empty design key.")
+        if dk.startswith("kit:"):
+            kid = dk.split(":", 1)[1]
+            try:
+                kit = self.catalog.get_kit(kid)
+            except Exception:
+                raise ValueError(f"Unknown catalog kit: {dk}")
+            q = kit.get("quote") or {}
+            hrs = float(q.get("print_hours") or max(0.5, len(kit.get("parts") or []) * 0.45))
+            return {
+                "design_key": f"kit:{kit['kit_id']}",
+                "item_type": "kit",
+                "name": str(kit.get("name") or kid),
+                "print_hours": round(max(0.25, hrs), 2),
+                "kit": kit,
+            }
+        mid = dk.split(":", 1)[1] if ":" in dk else dk
+        try:
+            p = self.catalog.get_model_path(mid)
+            m = self.catalog.get_model(mid)
+        except Exception:
+            raise ValueError(f"Unknown catalog design: {dk}")
+        q = (m or {}).get("quote") or {}
+        hrs = float(q.get("print_hours") or 0.6)
+        return {
+            "design_key": f"single:{mid}",
+            "item_type": "single",
+            "name": str((m or {}).get("name") or p.stem),
+            "print_hours": round(max(0.2, hrs), 2),
+            "path": p,
+        }
+
+    def build_test_plate_stl_zip(
+        self,
+        design_keys: List[str],
+        *,
+        challenge_nonce: str = "",
+        session_id: str = "",
+        min_wait_minutes: float = 0.0,
+    ) -> Tuple[bytes, float, List[str], List[str]]:
+        """Package verified catalog single designs/kits into ONE combined test-print bed plate ZIP with challenge code."""
         clean_keys: List[str] = []
         for dk in design_keys:
             s = str(dk or "").strip()
@@ -1553,21 +1641,41 @@ class SpaceFabApp:
         if len(clean_keys) > 25:
             raise ValueError("Maximum 25 catalog items per combined test bed plate.")
 
+        resolved = [self.resolve_catalog_design_meta(dk) for dk in clean_keys]
+        est_print_minutes = round(sum(float(r["print_hours"]) * 60.0 for r in resolved), 1)
+        validated_keys = [r["design_key"] for r in resolved]
+        design_names = [r["name"] for r in resolved]
+
         buf = io.BytesIO()
         lines: List[str] = [
-            "ADOSIA SPACE FAB - TEST-PRINT BED PLATE BUNDLE",
-            "==============================================",
-            f"Catalog Items on Plate: {len(clean_keys)}",
-            "Drop all .STL files from test_plate/ into your slicer, click Auto-Arrange, print together,",
-            "and upload ONE clear photo of the finished bed in Fulfillment -> Test-Print & Earn ADA!",
-            "",
+            "ADOSIA SPACE FAB - VERIFIED TEST-PRINT BED PLATE BUNDLE",
+            "=======================================================",
+            f"Catalog Items on Plate: {len(resolved)}",
+            f"Estimated Print Time: ~{est_print_minutes:.0f} min",
         ]
+        if challenge_nonce:
+            lines.extend([
+                "",
+                "*** REQUIRED ANTI-FRAUD PHOTO VERIFICATION CODE ***",
+                f"CHALLENGE CODE: {challenge_nonce}",
+                f"PLATE SESSION:  {session_id}",
+                f"MIN PRINT WAIT: {min_wait_minutes:.0f} minutes after download",
+                f"Write '{challenge_nonce}' clearly on a piece of paper or sticky note placed NEXT TO",
+                "your finished printed parts on the build plate before taking your photo.",
+                "Submissions without a valid plate session, or reused/edited photos, are rejected and slashable.",
+            ])
+        lines.extend([
+            "",
+            "Drop all .STL files from test_plate/ into your slicer, click Auto-Arrange, print together,",
+            "and upload ONE clear overhead/3-4 photo showing the finished parts + your code in Test-Print & Earn.",
+            "",
+        ])
         idx_file = 0
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for dk in clean_keys:
-                if dk.startswith("kit:"):
-                    kid = dk.split(":", 1)[1]
-                    kit = self.catalog.get_kit(kid)
+            for meta in resolved:
+                dk = meta["design_key"]
+                if meta["item_type"] == "kit":
+                    kit = meta["kit"]
                     lines.append(f"KIT: {kit['name']} ({dk}) | Rec Material: {kit.get('recommended_material', 'PETG')}")
                     if kit.get("print_notes"):
                         lines.append(f"  Print Notes: {kit['print_notes']}")
@@ -1578,15 +1686,24 @@ class SpaceFabApp:
                         zf.writestr(arc, p.read_bytes())
                         lines.append(f"  - {arc} ({kp['name']}, qty {kp['quantity']})")
                 else:
-                    mid = dk.split(":", 1)[1] if ":" in dk else dk
-                    p = self.catalog.get_model_path(mid)
+                    p = meta["path"]
                     idx_file += 1
                     arc = f"test_plate/{idx_file:02d}_x1_{p.name}"
                     zf.writestr(arc, p.read_bytes())
-                    lines.append(f"SINGLE: {p.stem} ({dk}) -> {arc}")
+                    lines.append(f"SINGLE: {meta['name']} ({dk}) -> {arc}")
                 lines.append("")
             zf.writestr("TEST_PLATE_SHEET.txt", "\n".join(lines).encode("utf-8"))
-        return buf.getvalue()
+            if challenge_nonce:
+                zf.writestr(
+                    f"VERIFICATION-CODE-{challenge_nonce}.txt",
+                    (
+                        f"CHALLENGE CODE: {challenge_nonce}\n"
+                        f"SESSION ID:     {session_id}\n"
+                        f"ITEMS:          {', '.join(validated_keys)}\n\n"
+                        f"Write {challenge_nonce} clearly on paper next to your printed parts on the bed before photographing.\n"
+                    ).encode("utf-8"),
+                )
+        return buf.getvalue(), est_print_minutes, validated_keys, design_names
 
     def dispatch_order(self, order_id: str, external_job_id: str = "") -> Dict[str, Any]:
         order = self.db.get_order(order_id)
@@ -3787,10 +3904,19 @@ def make_handler(app: SpaceFabApp):
                 if path == "/api/bounty-pool":
                     user = self._current_user()
                     uid = user["user_id"] if user else ""
-                    summary = app.db.get_bounty_pool_summary(uid)
+                    pol = app.test_print_policy()
+                    is_adm = self._is_admin()
+                    summary = app.db.get_bounty_pool_summary(
+                        uid,
+                        include_admin=is_adm,
+                        daily_max_designs=pol["daily_max_designs"],
+                        daily_max_ada=pol["daily_max_ada"],
+                        trusted_shipments_min=pol["trusted_shipments_min"],
+                    )
                     summary["pool_script_address"] = (os.environ.get("ADOSIA_BOUNTY_POOL_ADDRESS") or "").strip()
                     summary["oracle_vkey"] = app.oracle.vkey_hex
-                    summary["is_admin"] = self._is_admin()
+                    summary["is_admin"] = is_adm
+                    summary["anti_abuse_policy"] = pol
                     self._send_json(200, summary)
                     return
 
@@ -5248,18 +5374,71 @@ def make_handler(app: SpaceFabApp):
                 if path == "/api/bounty-pool/batch-stl-bundle":
                     if not self._require_operator():
                         return
+                    user = self._current_user()
+                    if not user:
+                        self._send_json(401, {"error": "Sign in as a bonded operator to create a verified test plate."})
+                        return
+                    pol = app.test_print_policy()
+                    elig = app.db.get_operator_test_print_eligibility(
+                        user["user_id"],
+                        daily_max_designs=pol["daily_max_designs"],
+                        daily_max_ada=pol["daily_max_ada"],
+                        trusted_shipments_min=pol["trusted_shipments_min"],
+                    )
+                    if elig["is_banned"]:
+                        self._send_json(403, {"error": f"Operator suspended from Test-Print & Earn: {elig['ban_reason']}"})
+                        return
+                    if pol["require_bond"] and not elig["is_bonded"]:
+                        self._send_json(
+                            403,
+                            {"error": "An active on-chain Maker ADA Bond is required to download verified bounty test plates. Lock your Maker Bond first."},
+                        )
+                        return
                     body = self._read_json()
                     design_keys = body.get("design_keys") or []
                     if not isinstance(design_keys, list) or not design_keys:
                         raise ValueError("Add at least one catalog design to your test bed plate.")
-                    zip_bytes = app.build_test_plate_stl_zip([str(x) for x in design_keys])
+
+                    # Layer 2: Validate every design exists & check global cap before issuing a challenge session
+                    nonce = generate_challenge_nonce("SF")
+                    preview_meta = [app.resolve_catalog_design_meta(str(x)) for x in design_keys[:25]]
+                    capped_keys = [
+                        m["design_key"]
+                        for m in preview_meta
+                        if app.db.get_design_verification_count(m["design_key"]) >= pol["max_per_design"]
+                    ]
+                    if capped_keys and len(capped_keys) == len(preview_meta):
+                        raise ValueError(
+                            f"All selected designs have already reached the global verification cap ({pol['max_per_design']}/{pol['max_per_design']}). Pick unverified designs instead."
+                        )
+                    eligible_keys = [m["design_key"] for m in preview_meta if m["design_key"] not in capped_keys]
+                    est_min = round(sum(float(m["print_hours"]) * 60.0 for m in preview_meta if m["design_key"] in eligible_keys), 1)
+                    min_wait = round(max(pol["min_floor_minutes"], est_min * pol["min_time_ratio"]), 1)
+                    sess = app.db.create_test_plate_session(
+                        user_id=user["user_id"],
+                        challenge_nonce=nonce,
+                        design_keys=eligible_keys,
+                        est_print_minutes=est_min,
+                        min_wait_minutes=min_wait,
+                    )
+                    zip_bytes, _est_m, _vkeys, _names = app.build_test_plate_stl_zip(
+                        eligible_keys,
+                        challenge_nonce=sess["challenge_nonce"],
+                        session_id=sess["session_id"],
+                        min_wait_minutes=sess["min_wait_minutes"],
+                    )
                     self.send_response(200)
                     self._send_security_headers()
                     self.send_header("Content-Type", "application/zip")
                     self.send_header(
                         "Content-Disposition",
-                        f'attachment; filename="adosia-test-plate-{len(design_keys)}-items.zip"',
+                        f'attachment; filename="adosia-test-plate-{sess["challenge_nonce"]}-{len(eligible_keys)}-items.zip"',
                     )
+                    self.send_header("X-Test-Plate-Session-Id", sess["session_id"])
+                    self.send_header("X-Test-Plate-Nonce", sess["challenge_nonce"])
+                    self.send_header("X-Test-Plate-Min-Wait-Min", str(sess["min_wait_minutes"]))
+                    self.send_header("X-Test-Plate-Est-Min", str(sess["est_print_minutes"]))
+                    self.send_header("Access-Control-Expose-Headers", "X-Test-Plate-Session-Id, X-Test-Plate-Nonce, X-Test-Plate-Min-Wait-Min, X-Test-Plate-Est-Min")
                     self.send_header("Content-Length", str(len(zip_bytes)))
                     self.end_headers()
                     self.wfile.write(zip_bytes)
@@ -5270,9 +5449,52 @@ def make_handler(app: SpaceFabApp):
                         return
                     user = self._current_user()
                     if not user:
-                        self._send_json(401, {"error": "Sign in as an operator to submit test-print evidence."})
+                        self._send_json(401, {"error": "Sign in as a bonded operator to submit test-print evidence."})
                         return
+                    pol = app.test_print_policy()
+                    elig = app.db.get_operator_test_print_eligibility(
+                        user["user_id"],
+                        daily_max_designs=pol["daily_max_designs"],
+                        daily_max_ada=pol["daily_max_ada"],
+                        trusted_shipments_min=pol["trusted_shipments_min"],
+                    )
+                    # Layer 1: Banned & Active Maker Bond enforcement
+                    if elig["is_banned"]:
+                        self._send_json(403, {"error": f"Operator suspended from Test-Print & Earn: {elig['ban_reason']}"})
+                        return
+                    if pol["require_bond"] and not elig["is_bonded"]:
+                        self._send_json(
+                            403,
+                            {"error": "Active on-chain Maker ADA Bond required to earn test-print bounties. Lock your Maker Bond first."},
+                        )
+                        return
+
                     body = self._read_json(max_bytes=10 * 1024 * 1024)
+                    # Layer 3: Require server-issued single-use Plate Session & Challenge Nonce
+                    plate_session_id = str(body.get("plate_session_id") or "").strip()
+                    if not plate_session_id:
+                        raise ValueError(
+                            "Download your Test Plate .ZIP first to receive your unique verification code (e.g. SF-XXXX) before submitting photo proof."
+                        )
+                    sess = app.db.get_test_plate_session(plate_session_id)
+                    if not sess or str(sess.get("user_id")) != user["user_id"]:
+                        raise ValueError("Invalid or unknown test plate session. Download a fresh Test Plate .ZIP first.")
+                    if str(sess.get("status")) != "open":
+                        raise ValueError("This test plate session has already been used. Download a new Test Plate .ZIP for your next print.")
+
+                    # Layer 4A: Minimum Print-Time Physics Gate
+                    now_ts = int(time.time())
+                    elapsed_min = max(0.0, (now_ts - int(sess.get("created_at") or now_ts)) / 60.0)
+                    min_wait_min = float(sess.get("min_wait_minutes") or 0.0)
+                    if elapsed_min < min_wait_min:
+                        rem_min = max(1, int(math.ceil(min_wait_min - elapsed_min)))
+                        raise ValueError(
+                            f"Minimum print-time gate active for session {sess['challenge_nonce']}: "
+                            f"wait ~{rem_min} more minute(s) (minimum {min_wait_min:.0f} min required for this plate)."
+                        )
+
+                    # Layer 2: Strict Catalog Validation + Session Subset Enforcement
+                    sess_keys = list(sess.get("design_keys") or [])
                     raw_keys = body.get("design_keys")
                     design_keys: List[str] = []
                     if isinstance(raw_keys, list):
@@ -5284,26 +5506,50 @@ def make_handler(app: SpaceFabApp):
                     if not design_keys and single_key:
                         design_keys = [single_key]
                     if not design_keys:
+                        design_keys = list(sess_keys)
+                    if not design_keys:
                         raise ValueError("Select at least one catalog design or kit tested on your bed.")
                     if len(design_keys) > 25:
                         raise ValueError("Maximum 25 designs per bed photo submission.")
+
+                    resolved_metas = [app.resolve_catalog_design_meta(dk) for dk in design_keys]
+                    canonical_keys = [m["design_key"] for m in resolved_metas]
+                    design_names = [m["name"] for m in resolved_metas]
+                    unauthorized = [k for k in canonical_keys if k not in sess_keys]
+                    if unauthorized:
+                        raise ValueError(
+                            f"Submitted design(s) were not part of your downloaded Test Plate session ({sess['challenge_nonce']}): {', '.join(unauthorized[:3])}"
+                        )
+
+                    # Layer 4B & Layer 5A: Image Dimension, Entropy, Perceptual dHash & Optional Vision Screening
                     raw_b64 = str(body.get("evidence_base64") or "").strip()
                     if "," in raw_b64:
                         raw_b64 = raw_b64.split(",", 1)[1]
                     if not raw_b64:
-                        raise ValueError("Upload a photo of your completed test print (PNG, JPG, or WebP).")
+                        raise ValueError("Upload a photo of your completed test print with your handwritten challenge code visible.")
                     img_bytes = base64.b64decode(raw_b64)
                     if len(img_bytes) > 6 * 1024 * 1024:
                         raise ValueError("Evidence photo must be under 6 MB.")
-                    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-                        ext = ".png"
-                    elif img_bytes.startswith(b"\xff\xd8\xff"):
-                        ext = ".jpg"
-                    elif img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
-                        ext = ".webp"
-                    else:
-                        raise ValueError("Evidence photo must be a valid PNG, JPG, or WebP image.")
-                    ev_hash = hashlib.sha256(img_bytes).hexdigest()
+
+                    report = analyze_evidence_photo(
+                        img_bytes,
+                        challenge_nonce=str(sess["challenge_nonce"]),
+                        design_names=design_names,
+                    )
+                    dup_img = app.db.find_duplicate_evidence_photo(
+                        evidence_sha256=report["sha256"],
+                        evidence_phash=report["phash"],
+                        max_hamming=pol["phash_max_hamming"],
+                        exclude_session_id=plate_session_id,
+                    )
+                    if dup_img:
+                        raise ValueError(
+                            f"Duplicate or near-identical photo detected ({dup_img['match_type']}, distance={dup_img['distance']} bits). "
+                            "Take a fresh photo of your physical print bed with your challenge code visible."
+                        )
+
+                    ev_hash = report["sha256"]
+                    ext = report["ext"]
                     ev_dir = app.data_dir / "evidence"
                     ev_dir.mkdir(parents=True, exist_ok=True)
                     ev_name = f"ev-{ev_hash[:16]}{ext}"
@@ -5314,9 +5560,18 @@ def make_handler(app: SpaceFabApp):
                     fit_score = int(body.get("fit_score") or 5)
                     notes = str(body.get("notes") or "").strip()
 
+                    receipt_hash = compute_claim_receipt_hash(
+                        evidence_sha256=ev_hash,
+                        plate_session_id=plate_session_id,
+                        challenge_nonce=str(sess["challenge_nonce"]),
+                        design_keys=canonical_keys,
+                    )
+                    trusted_fast = bool(elig["trusted_fast_track"]) and not bool(report["vision_flagged"])
+                    challenge_secs = int(round(pol["challenge_hours"] * 3600))
+
                     created_claims: List[Dict[str, Any]] = []
-                    skipped: List[str] = []
-                    for dk in design_keys:
+                    skipped: List[Dict[str, str]] = []
+                    for dk in canonical_keys:
                         try:
                             clm = app.db.record_test_print_claim(
                                 user_id=user["user_id"],
@@ -5327,6 +5582,19 @@ def make_handler(app: SpaceFabApp):
                                 notes=notes,
                                 evidence_url=ev_url,
                                 evidence_sha256=ev_hash,
+                                evidence_phash=report["phash"],
+                                image_width=report["width"],
+                                image_height=report["height"],
+                                plate_session_id=plate_session_id,
+                                challenge_nonce=str(sess["challenge_nonce"]),
+                                screen_score=report["screen_score"],
+                                screen_notes=report["screen_notes"],
+                                claim_receipt_hash=receipt_hash,
+                                max_per_design=pol["max_per_design"],
+                                challenge_window_seconds=challenge_secs,
+                                trusted_fast_track=trusted_fast,
+                                daily_max_designs=pol["daily_max_designs"],
+                                daily_max_ada=pol["daily_max_ada"],
                             )
                             created_claims.append(clm)
                             try:
@@ -5339,17 +5607,22 @@ def make_handler(app: SpaceFabApp):
                                     worked=True,
                                     material_used=material_used,
                                     layer_height="0.20",
-                                    notes=f"{notes} [Bed photo proof SHA-256: {ev_hash[:12]}]".strip(),
+                                    notes=f"{notes} [Code {sess['challenge_nonce']} · SHA-256: {ev_hash[:12]}]".strip(),
                                     is_first_print_test=True,
                                     bounty_ada=float(clm.get("reward_ada") or 0.0),
                                 )
                             except Exception:
                                 pass
-                        except ValueError:
-                            skipped.append(dk)
+                        except ValueError as ve:
+                            skipped.append({"design_key": dk, "reason": str(ve)})
                     if not created_claims:
-                        raise ValueError("You have already submitted test-print evidence for all selected designs.")
+                        first_reason = skipped[0]["reason"] if skipped else "All selected designs were ineligible."
+                        raise ValueError(first_reason)
+
+                    # Mark plate session single-use submitted
+                    app.db.mark_test_plate_session_submitted(plate_session_id)
                     total_reward = round(sum(float(c.get("reward_ada") or 0.0) for c in created_claims), 2)
+                    all_pending = all(c.get("status") == "pending_review" for c in created_claims)
                     self._send_json(
                         201,
                         {
@@ -5359,9 +5632,85 @@ def make_handler(app: SpaceFabApp):
                             "verified_count": len(created_claims),
                             "skipped_duplicates": skipped,
                             "total_reward_ada": total_reward,
-                            "pool": app.db.get_bounty_pool_summary(user["user_id"]),
+                            "pending_review": all_pending,
+                            "challenge_nonce": sess["challenge_nonce"],
+                            "claim_receipt_hash": receipt_hash,
+                            "screen_report": {
+                                "width": report["width"],
+                                "height": report["height"],
+                                "phash": report["phash"],
+                                "screen_score": report["screen_score"],
+                                "screen_notes": report["screen_notes"],
+                            },
+                            "pool": app.db.get_bounty_pool_summary(
+                                user["user_id"],
+                                include_admin=self._is_admin(),
+                                daily_max_designs=pol["daily_max_designs"],
+                                daily_max_ada=pol["daily_max_ada"],
+                                trusted_shipments_min=pol["trusted_shipments_min"],
+                            ),
                         },
                     )
+                    return
+
+                if path == "/api/bounty-pool/admin/review-claim":
+                    if not self._is_admin():
+                        self._send_json(403, {"error": "Only authorized Adosia admins can review or slash test-print claims."})
+                        return
+                    admin_user = self._current_user() or {}
+                    admin_email = str(admin_user.get("email") or "admin")
+                    body = self._read_json()
+                    claim_id = str(body.get("claim_id") or "").strip()
+                    action = str(body.get("action") or "").strip().lower()
+                    reason = str(body.get("reason") or "").strip()
+                    if not claim_id:
+                        raise ValueError("claim_id is required.")
+
+                    slash_voucher = None
+                    if action == "reject_and_slash":
+                        pol = app.test_print_policy()
+                        slash_ada = float(body.get("slash_ada") or pol["slash_ada"])
+                        slash_ll = int(round(max(1.0, slash_ada) * LOVELACE_PER_ADA))
+                        # Lookup target claim & operator bond for signing a real SlashOperator voucher
+                        with app.db._connect() as conn:
+                            crow = conn.execute("SELECT user_id, design_key, plate_session_id FROM test_print_claims WHERE claim_id = ?", (claim_id,)).fetchone()
+                            if not crow:
+                                raise KeyError(f"Test-print claim not found: {claim_id}")
+                            target_uid = str(crow["user_id"] or "")
+                            prow = conn.execute(
+                                "SELECT machine_id, cip68_asset_id, bond_lovelace FROM printers WHERE owner_user_id = ? AND bond_lovelace > 0 ORDER BY bond_lovelace DESC LIMIT 1",
+                                (target_uid,),
+                            ).fetchone()
+                        machine_id = str(prow["machine_id"]) if prow else f"acct:{target_uid}"
+                        ref_hex = str(prow["cip68_asset_id"]) if (prow and prow["cip68_asset_id"]) else ""
+                        policy_id = str(app._active_cardano_manifest().get("cip68_policy_id") or "")
+                        slash_voucher = app.oracle.sign_slash(
+                            machine_id=machine_id,
+                            nonce=int(time.time()),
+                            slash_lovelace=slash_ll,
+                            order_hash=hash32(f"FRAUD-{claim_id}"),
+                            policy_id=policy_id,
+                            ref_name=ref_hex,
+                        )
+                        slash_voucher["slash_ada"] = round(slash_ll / LOVELACE_PER_ADA, 2)
+                        slash_voucher["reason"] = reason or f"Fraudulent test-print evidence ({claim_id})"
+
+                    res = app.db.review_test_print_claim(
+                        claim_id=claim_id,
+                        action=action,
+                        admin_email=admin_email,
+                        reason=reason,
+                        slash_voucher=slash_voucher,
+                    )
+                    pol = app.test_print_policy()
+                    res["pool"] = app.db.get_bounty_pool_summary(
+                        str(admin_user.get("user_id") or ""),
+                        include_admin=True,
+                        daily_max_designs=pol["daily_max_designs"],
+                        daily_max_ada=pol["daily_max_ada"],
+                        trusted_shipments_min=pol["trusted_shipments_min"],
+                    )
+                    self._send_json(200, {"ok": True, **res})
                     return
 
                 if path == "/api/bounty-pool/claim":
@@ -5369,15 +5718,38 @@ def make_handler(app: SpaceFabApp):
                         return
                     user = self._current_user()
                     if not user:
-                        self._send_json(401, {"error": "Sign in to claim your earned ADA."})
+                        self._send_json(401, {"error": "Sign in to claim your earned rewards."})
+                        return
+                    pol = app.test_print_policy()
+                    elig = app.db.get_operator_test_print_eligibility(
+                        user["user_id"],
+                        daily_max_designs=pol["daily_max_designs"],
+                        daily_max_ada=pol["daily_max_ada"],
+                        trusted_shipments_min=pol["trusted_shipments_min"],
+                    )
+                    if elig["is_banned"]:
+                        self._send_json(403, {"error": f"Operator suspended from Test-Print & Earn: {elig['ban_reason']}"})
+                        return
+                    if pol["require_bond"] and not elig["is_bonded"]:
+                        self._send_json(403, {"error": "An active on-chain Maker ADA Bond is required to claim test-print rewards."})
                         return
                     body = self._read_json()
                     acct = app.db.get_operator_account(user["user_id"])
-                    pool = app.db.get_bounty_pool_summary(user["user_id"])
+                    pool = app.db.get_bounty_pool_summary(
+                        user["user_id"],
+                        daily_max_designs=pol["daily_max_designs"],
+                        daily_max_ada=pol["daily_max_ada"],
+                        trusted_shipments_min=pol["trusted_shipments_min"],
+                    )
                     claimable_ada = float(pool.get("my_claimable_ada") or 0.0)
                     claimable_assets = pool.get("my_claimable_assets") or []
                     if claimable_ada <= 0 and not claimable_assets:
-                        raise ValueError("You have 0 claimable ADA or native-token rewards right now. Submit a photo-verified test print first.")
+                        pending_ada = float(pool.get("my_pending_ada") or 0.0)
+                        if pending_ada > 0:
+                            raise ValueError(
+                                f"You have {pending_ada} ADA currently in the 48-hour escrow review window. Rewards unlock automatically once verified."
+                            )
+                        raise ValueError("You have 0 claimable ADA or native-token rewards right now. Submit a verified test print first.")
                     dest = str(body.get("destination") or "wallet").strip().lower()
                     claim_addr = str(body.get("claim_address") or acct.get("cardano_address") or user.get("cardano_address") or "").strip()
                     pkh = str(acct.get("operator_pkh") or user.get("operator_pkh") or "").strip()
@@ -5386,7 +5758,16 @@ def make_handler(app: SpaceFabApp):
                             pkh = derive_pkh_from_address(claim_addr)
                         except Exception:
                             pkh = ""
-                    latest_ev = (pool.get("my_claims") or [{}])[0].get("evidence_sha256", "")
+
+                    # Layer 6: Bind on-chain voucher to canonical composite claim receipt digest across all claimable rows
+                    claimable_rows = [c for c in (pool.get("my_claims") or []) if c.get("status") == "claimable"]
+                    receipt_parts = sorted(
+                        str(c.get("claim_receipt_hash") or c.get("evidence_sha256") or c.get("claim_id") or "")
+                        for c in claimable_rows
+                    )
+                    batch_receipt_hash = hashlib.sha256(
+                        ("ADOSIA:TP_CLAIM_BATCH:v1|" + user["user_id"] + "|" + "|".join(receipt_parts)).encode("utf-8")
+                    ).hexdigest()
                     manifest = app._active_cardano_manifest()
                     pool_script_hash = str(manifest.get("bounty_pool_script_hash") or "").strip().lower()
                     voucher = app.oracle.sign_test_print_claim(
@@ -5394,9 +5775,27 @@ def make_handler(app: SpaceFabApp):
                         utxo_tx_hash_hex=str(body.get("utxo_tx_hash") or ""),
                         utxo_output_index=int(body.get("utxo_output_index") or 0),
                         reward_lovelace=int(round(claimable_ada * 1_000_000)),
-                        evidence_sha256_hex=latest_ev,
+                        evidence_sha256_hex=batch_receipt_hash,
                         script_hash_hex=pool_script_hash if len(pool_script_hash) == 56 else "",
                     )
+                    asset_vouchers: List[Dict[str, Any]] = []
+                    for ca in claimable_assets:
+                        if ca.get("policy_id"):
+                            dec = int(ca.get("decimals") or 0)
+                            raw_units = int(round(float(ca.get("amount") or 0.0) * (10 ** dec)))
+                            if raw_units > 0:
+                                asset_vouchers.append(
+                                    app.oracle.sign_test_print_claim(
+                                        operator_pkh_hex=pkh,
+                                        utxo_tx_hash_hex=str(body.get("utxo_tx_hash") or ""),
+                                        utxo_output_index=int(body.get("utxo_output_index") or 0),
+                                        reward_lovelace=raw_units,
+                                        evidence_sha256_hex=batch_receipt_hash,
+                                        script_hash_hex=pool_script_hash if len(pool_script_hash) == 56 else "",
+                                        asset_policy_id_hex=str(ca.get("policy_id") or ""),
+                                        asset_name_hex=str(ca.get("asset_name_hex") or ""),
+                                    )
+                                )
                     res = app.db.claim_earned_bounty_ada(
                         user_id=user["user_id"],
                         destination=dest,
@@ -5405,6 +5804,8 @@ def make_handler(app: SpaceFabApp):
                         claim_tx_hash=str(body.get("claim_tx_hash") or ""),
                     )
                     res["voucher"] = voucher
+                    res["asset_vouchers"] = asset_vouchers
+                    res["batch_receipt_hash"] = batch_receipt_hash
                     self._send_json(200, {"ok": True, **res})
                     return
 

@@ -531,8 +531,10 @@ class Ed25519ShippingOracle:
         evidence_sha256_hex: str,
         script_hash_hex: str = "",
         expires_at: Optional[int] = None,
+        asset_policy_id_hex: str = "",
+        asset_name_hex: str = "",
     ) -> Dict[str, Any]:
-        """Sign an Ed25519 Test-Print Bounty Claim voucher (v2: bound to script_hash, own_ref, expires_at)."""
+        """Sign an Ed25519 Test-Print Bounty Claim voucher (v2 ADA / v3 Native Asset, matching test_print_pool.ak)."""
         exp_ms = int(expires_at) if expires_at is not None else int(time.time() * 1000) + DEFAULT_VOUCHER_TTL_MS
         sh_clean = (script_hash_hex or ("0" * 56)).strip().lower()
         if len(sh_clean) != 56:
@@ -546,30 +548,58 @@ class Ed25519ShippingOracle:
         ev_clean = (evidence_sha256_hex or ("0" * 64)).strip().lower()
         if len(ev_clean) != 64:
             ev_clean = hashlib.sha256(ev_clean.encode("utf-8")).hexdigest()
-        msg = (
-            b"TEST_PRINT_CLAIM:v2|"
-            + bytes.fromhex(sh_clean)
-            + b"|"
-            + bytes.fromhex(txh_clean)
-            + b"|"
-            + int(utxo_output_index).to_bytes(4, "big")
-            + b"|"
-            + bytes.fromhex(pkh_clean)
-            + b"|"
-            + int(reward_lovelace).to_bytes(8, "big")
-            + b"|"
-            + int(exp_ms).to_bytes(8, "big")
-            + b"|"
-            + bytes.fromhex(ev_clean)
-        )
+        pol_clean = str(asset_policy_id_hex or "").strip().lower()
+        an_clean = str(asset_name_hex or "").strip().lower()
+        is_native = bool(pol_clean or an_clean)
+        if is_native:
+            msg = (
+                b"TEST_PRINT_CLAIM:v3|"
+                + bytes.fromhex(sh_clean)
+                + b"|"
+                + bytes.fromhex(txh_clean)
+                + b"|"
+                + int(utxo_output_index).to_bytes(4, "big")
+                + b"|"
+                + bytes.fromhex(pkh_clean)
+                + b"|"
+                + bytes.fromhex(pol_clean)
+                + b"|"
+                + bytes.fromhex(an_clean)
+                + b"|"
+                + int(reward_lovelace).to_bytes(8, "big")
+                + b"|"
+                + int(exp_ms).to_bytes(8, "big")
+                + b"|"
+                + bytes.fromhex(ev_clean)
+            )
+        else:
+            msg = (
+                b"TEST_PRINT_CLAIM:v2|"
+                + bytes.fromhex(sh_clean)
+                + b"|"
+                + bytes.fromhex(txh_clean)
+                + b"|"
+                + int(utxo_output_index).to_bytes(4, "big")
+                + b"|"
+                + bytes.fromhex(pkh_clean)
+                + b"|"
+                + int(reward_lovelace).to_bytes(8, "big")
+                + b"|"
+                + int(exp_ms).to_bytes(8, "big")
+                + b"|"
+                + bytes.fromhex(ev_clean)
+            )
         sig = self._sk.sign(msg)
         return {
             "kind": "ClaimTestPrintBounty",
+            "version": "v3" if is_native else "v2",
             "oracle_vkey": self.vkey_hex,
             "script_hash": sh_clean,
             "utxo_tx_hash": txh_clean,
             "utxo_output_index": int(utxo_output_index),
             "operator_pkh": pkh_clean,
+            "asset_policy_id": pol_clean,
+            "asset_name_hex": an_clean,
             "reward_lovelace": reward_lovelace,
             "expires_at": exp_ms,
             "evidence_hash": ev_clean,

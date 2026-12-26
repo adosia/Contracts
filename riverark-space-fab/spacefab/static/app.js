@@ -602,7 +602,7 @@
 
     var wrap = document.getElementById('marketCategoryChips');
     wrap.innerHTML = '';
-    var chips = [{ label: 'All Categories', cat: 'all' }];
+    var chips = [];
     // Single scrollable horizontal rail: pin flagship categories (including Landscaping & Irrigation) + top categories
     var pinnedMain = ['Landscaping & Irrigation', 'Doomsday & Off-Grid', 'Homelab & Network Racks'];
     var railCats = [];
@@ -624,6 +624,13 @@
       chips.push({ label: cat + (cnt ? ' (' + cnt + ')' : ''), cat: cat });
     });
 
+    // Update Amazon-style "All Categories" sleek dropdown button & menu
+    var ddBtn = document.getElementById('btnAllCatDropdown');
+    var ddLbl = document.getElementById('allCatDropdownLbl');
+    if (ddBtn) ddBtn.classList.toggle('active', state.categoryFilter === 'all');
+    if (ddLbl) ddLbl.textContent = 'All Categories';
+    renderAllCategoriesDropdownList();
+
     chips.forEach(function (c) {
       var isActive = (state.categoryFilter === c.cat);
       var btn = document.createElement('button');
@@ -634,6 +641,7 @@
         state.categoryFilter = c.cat;
         if (sel) sel.value = c.cat;
         state.page = 1;
+        closeAllCategoriesDropdown();
         syncSearchChrome();
         loadCatalog();
       });
@@ -641,6 +649,93 @@
     });
     syncSearchChrome();
   }
+
+  function closeAllCategoriesDropdown() {
+    var wrap = document.getElementById('allCatDropdownWrap');
+    var menu = document.getElementById('allCatDropdownMenu');
+    var btn = document.getElementById('btnAllCatDropdown');
+    if (wrap) wrap.classList.remove('open');
+    if (menu) menu.style.display = 'none';
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderAllCategoriesDropdownList() {
+    var listEl = document.getElementById('allCatDropdownList');
+    var totalEl = document.getElementById('allCatTotalBadge');
+    var qInp = document.getElementById('allCatQuickSearch');
+    if (!listEl) return;
+    var q = (qInp && qInp.value || '').trim().toLowerCase();
+    var allCats = (state.categories || []).slice();
+    var filtered = q ? allCats.filter(function (c) { return c.toLowerCase().indexOf(q) !== -1; }) : allCats;
+    if (totalEl) totalEl.textContent = allCats.length + ' departments';
+
+    var totalDesigns = Number(state.catalogTotalCount || 0);
+    var html = '';
+    if (!q || 'all categories'.indexOf(q) !== -1) {
+      html += '<button type="button" class="all-cat-dd-item is-all-row' + (state.categoryFilter === 'all' ? ' active' : '') + '" data-dd-cat="all" role="menuitem">' +
+        '<span>All Categories</span>' +
+        '<span class="dd-cnt num">' + (totalDesigns ? totalDesigns.toLocaleString() : '') + '</span>' +
+      '</button>';
+    }
+    if (!filtered.length && q) {
+      html += '<div style="grid-column:1/-1;padding:12px;font-size:0.78rem;color:#94a3b8;text-align:center">No categories matching "' + escapeHtml(q) + '"</div>';
+    } else {
+      html += filtered.map(function (cat) {
+        var cnt = state.categoryCounts[cat] || 0;
+        var isAct = state.categoryFilter === cat;
+        return '<button type="button" class="all-cat-dd-item' + (isAct ? ' active' : '') + '" data-dd-cat="' + escapeHtml(cat) + '" role="menuitem">' +
+          '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(cat) + '</span>' +
+          '<span class="dd-cnt num">' + (cnt ? cnt.toLocaleString() : '') + '</span>' +
+        '</button>';
+      }).join('');
+    }
+    listEl.innerHTML = html;
+    listEl.querySelectorAll('[data-dd-cat]').forEach(function (itemBtn) {
+      itemBtn.addEventListener('click', function () {
+        var nextCat = itemBtn.dataset.ddCat || 'all';
+        state.categoryFilter = nextCat;
+        var sel = document.getElementById('marketCategorySelect');
+        if (sel) sel.value = nextCat;
+        state.page = 1;
+        closeAllCategoriesDropdown();
+        syncSearchChrome();
+        loadCatalog();
+      });
+    });
+  }
+
+  (function wireAllCategoriesDropdown() {
+    var wrap = document.getElementById('allCatDropdownWrap');
+    var btn = document.getElementById('btnAllCatDropdown');
+    var menu = document.getElementById('allCatDropdownMenu');
+    var qInp = document.getElementById('allCatQuickSearch');
+    if (!wrap || !btn || !menu) return;
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var isOpen = wrap.classList.contains('open');
+      if (isOpen) {
+        closeAllCategoriesDropdown();
+      } else {
+        wrap.classList.add('open');
+        menu.style.display = 'flex';
+        btn.setAttribute('aria-expanded', 'true');
+        if (qInp) qInp.value = '';
+        renderAllCategoriesDropdownList();
+        if (qInp) setTimeout(function () { qInp.focus(); }, 20);
+      }
+    });
+    if (qInp) {
+      qInp.addEventListener('input', renderAllCategoriesDropdownList);
+      qInp.addEventListener('click', function (e) { e.stopPropagation(); });
+    }
+    menu.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function (e) {
+      if (!wrap.contains(e.target)) closeAllCategoriesDropdown();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeAllCategoriesDropdown();
+    });
+  })();
 
   async function processWebGLThumbQueue() {
     if (WEBGL_THUMB_BUSY) return;
@@ -3222,6 +3317,8 @@
       }
       window._bountyPerPrintAda = Number(pool.bounty_per_print_ada || 5);
       renderMultiAssetPoolUI(pool);
+      renderQcSecurityAndSessions(pool);
+      renderAdminReviewQueue(pool);
       renderBountyClaims(claimsArr);
       requestAnimationFrame(function () {
         var v = ensureQcBedViewer();
@@ -3263,16 +3360,179 @@
     });
   });
 
+  var activePlateSessionId = '';
+  var activePlateSessions = [];
+
+  function renderQcSecurityAndSessions(pool) {
+    var secStrip = document.getElementById('qcSecurityStrip');
+    var elig = (pool && pool.operator_eligibility) || null;
+    var pendingAda = Number((pool && pool.my_pending_ada) || 0);
+    if (secStrip) {
+      if (!elig) {
+        secStrip.style.display = 'none';
+      } else {
+        var pills = [];
+        if (elig.is_banned) {
+          pills.push('<span class="qc-sec-pill err">Suspended: ' + escapeHtml(elig.ban_reason || 'Fraud violation') + '</span>');
+        } else if (elig.is_bonded) {
+          pills.push('<span class="qc-sec-pill ok">Maker Bond Active (' + escapeHtml(String(elig.bond_ada)) + ' ADA)</span>');
+        } else {
+          pills.push('<span class="qc-sec-pill err">Maker Bond Required to Earn Bounties</span>');
+        }
+        pills.push('<span class="qc-sec-pill">Daily Cap: ' + elig.daily_designs_used + '/' + elig.daily_designs_limit + ' designs &middot; ' + elig.daily_ada_used + '/' + elig.daily_ada_limit + ' ADA</span>');
+        if (elig.trusted_fast_track) {
+          pills.push('<span class="qc-sec-pill ok">Trusted Fast-Track (' + elig.completed_shipments + ' paid shipments)</span>');
+        } else {
+          pills.push('<span class="qc-sec-pill warn">48h Challenge Escrow Window</span>');
+        }
+        if (pendingAda > 0) {
+          pills.push('<span class="qc-sec-pill warn">Pending Review: +' + escapeHtml(String(pendingAda)) + ' ADA</span>');
+        }
+        secStrip.innerHTML = pills.join('');
+        secStrip.style.display = 'flex';
+      }
+    }
+
+    activePlateSessions = (pool && Array.isArray(pool.active_plate_sessions)) ? pool.active_plate_sessions : [];
+    if (activePlateSessions.length) {
+      var exists = activePlateSessions.some(function (s) { return s.session_id === activePlateSessionId; });
+      if (!exists) activePlateSessionId = activePlateSessions[0].session_id;
+    } else {
+      activePlateSessionId = '';
+    }
+    renderActiveNonceBanner();
+  }
+
+  function renderActiveNonceBanner() {
+    var box = document.getElementById('qcActiveNonceBanner');
+    if (!box) return;
+    if (!activePlateSessions.length) {
+      box.innerHTML = '<div class="qc-nonce-empty"><strong>Step 1 Required:</strong> Download your Test Plate <code>.ZIP</code> above to receive a unique challenge code (e.g. <code>SF-7K4M</code>) bound to your bonded operator session.</div>';
+      return;
+    }
+    var cur = activePlateSessions.find(function (s) { return s.session_id === activePlateSessionId; }) || activePlateSessions[0];
+    activePlateSessionId = cur.session_id;
+    var elapsedMin = Math.max(0, (Date.now() / 1000 - Number(cur.created_at || 0)) / 60);
+    var minWait = Number(cur.min_wait_minutes || 0);
+    var remMin = Math.max(0, Math.ceil(minWait - elapsedMin));
+    var waitPill = remMin > 0
+      ? '<span class="qc-sec-pill warn">Print-time gate: ~' + remMin + ' min remaining (min ' + Math.round(minWait) + 'm)</span>'
+      : '<span class="qc-sec-pill ok">Print-time gate cleared - ready for photo upload</span>';
+    var selHtml = activePlateSessions.length > 1
+      ? ('<select id="qcPlateSessionSelect" style="width:auto;font-size:0.75rem;padding:4px 8px">' +
+          activePlateSessions.map(function (s) {
+            var dkCnt = (s.design_keys || []).length;
+            return '<option value="' + escapeHtml(s.session_id) + '"' + (s.session_id === cur.session_id ? ' selected' : '') + '>' +
+              escapeHtml(s.challenge_nonce) + ' (' + dkCnt + ' item' + (dkCnt === 1 ? '' : 's') + ')' +
+            '</option>';
+          }).join('') +
+        '</select>')
+      : '';
+    box.innerHTML =
+      '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
+        '<span class="qc-nonce-code-chip">' + escapeHtml(cur.challenge_nonce) + '</span>' +
+        '<div style="font-size:0.77rem;color:#e2e8f0;line-height:1.4">' +
+          '<div><strong>Write code <span class="mono">' + escapeHtml(cur.challenge_nonce) + '</span> on paper next to your printed parts on the bed</strong></div>' +
+          '<div style="color:#94a3b8;font-size:0.72rem;margin-top:2px">Session bound to ' + (cur.design_keys || []).length + ' downloaded design(s) &middot; ' + escapeHtml((cur.design_keys || []).slice(0, 3).join(', ')) + ((cur.design_keys || []).length > 3 ? '...' : '') + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' + waitPill + selHtml + '</div>';
+
+    var selEl = document.getElementById('qcPlateSessionSelect');
+    if (selEl) {
+      selEl.addEventListener('change', function () {
+        activePlateSessionId = selEl.value;
+        renderActiveNonceBanner();
+      });
+    }
+  }
+
+  function renderAdminReviewQueue(pool) {
+    var wrap = document.getElementById('bpAdminReviewQueue');
+    if (!wrap || !pool || !pool.is_admin) return;
+    var items = pool.admin_pending_claims || [];
+    if (!items.length) {
+      wrap.innerHTML = '<div style="font-size:0.8rem;color:var(--text-3)">No pending test-print submissions awaiting review.</div>';
+      return;
+    }
+    wrap.innerHTML = items.map(function (c) {
+      return '<div class="bp-admin-review-row">' +
+        (c.evidence_url ? '<a href="' + escapeHtml(c.evidence_url) + '" target="_blank" rel="noopener"><img src="' + escapeHtml(c.evidence_url) + '" alt="Evidence photo" /></a>' : '') +
+        '<div style="flex:1;min-width:0">' +
+          '<div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">' +
+            '<strong style="font-size:0.84rem">' + escapeHtml(c.design_key) + '</strong>' +
+            '<span class="badge orange">CODE ' + escapeHtml(c.challenge_nonce || 'NONE') + '</span>' +
+            '<span class="badge blue num">+' + escapeHtml(String(c.reward_ada || 0)) + ' ADA</span>' +
+            '<span class="badge">Bond: ' + escapeHtml(String(c.operator_bond_ada || 0)) + ' ADA</span>' +
+          '</div>' +
+          '<div style="font-size:0.74rem;color:var(--text-2);margin-top:4px">' +
+            'Operator: <strong>' + escapeHtml(c.operator_email || c.operator_name || c.user_id) + '</strong> &middot; ' +
+            escapeHtml(c.material_used || 'PETG') + ' &middot; Score ' + Math.round(Number(c.screen_score || 0) * 100) + '%' +
+          '</div>' +
+          '<div class="mono" style="font-size:0.68rem;color:var(--text-3);margin-top:3px">' + escapeHtml(c.screen_notes || '') + '</div>' +
+        '</div>' +
+        '<div class="bp-admin-review-actions">' +
+          '<button type="button" class="btn btn-green btn-xs" data-admin-review="approve" data-claim-id="' + escapeHtml(c.claim_id) + '">Approve Now</button>' +
+          '<button type="button" class="btn btn-secondary btn-xs" data-admin-review="reject" data-claim-id="' + escapeHtml(c.claim_id) + '">Reject</button>' +
+          '<button type="button" class="btn btn-danger btn-xs" data-admin-review="reject_and_slash" data-claim-id="' + escapeHtml(c.claim_id) + '">Reject &amp; Slash</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    wrap.querySelectorAll('[data-admin-review]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        var cid = btn.dataset.claimId;
+        var act = btn.dataset.adminReview;
+        var reason = '';
+        if (act !== 'approve') {
+          reason = window.prompt(
+            act === 'reject_and_slash'
+              ? 'Enter fraud reason (will suspend operator & sign SlashOperator voucher):'
+              : 'Enter rejection reason:',
+            act === 'reject_and_slash' ? 'Missing verification code / fraudulent bed photo' : 'Unclear photo or parts not visible'
+          );
+          if (reason === null) return;
+        }
+        try {
+          var res = await api('/api/bounty-pool/admin/review-claim', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ claim_id: cid, action: act, reason: reason }),
+          });
+          if (act === 'approve') {
+            toast('Approved claim ' + cid + ' - rewards unlocked for operator.', 'ok');
+          } else if (act === 'reject_and_slash') {
+            var sv = res.slash_voucher || {};
+            toast('Rejected ' + cid + ', suspended operator & signed ' + (sv.slash_ada || 50) + ' ADA Slash voucher!', 'ok');
+          } else {
+            toast('Rejected claim ' + cid + ' and returned reserved funds to pool.', 'ok');
+          }
+          await loadBountyPool();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+  }
+
   function renderBountyClaims(claims) {
     var wrap = document.getElementById('bpClaimsList');
     if (!wrap) return;
     if (!claims.length) {
-      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.82rem;padding:6px 0">No test-print photo submissions yet. Print any catalog design, upload a photo on the left, and earn stacked ADA + native token rewards from the active pools.</div>';
+      wrap.innerHTML = '<div style="color:var(--text-3);font-size:0.82rem;padding:6px 0">No test-print photo submissions yet. Download a test plate, print it with your challenge code, and upload your photo to earn rewards.</div>';
       return;
     }
     wrap.innerHTML = claims.map(function (c) {
-      var stCls = c.status === 'claimed' ? 'green' : (c.status === 'claimable' ? 'blue' : 'orange');
-      var stTxt = c.status === 'claimed' ? 'CLAIMED' : (c.status === 'claimable' ? 'CLAIMABLE' : 'VERIFIED (AWAITING POOL)');
+      var stCls = c.status === 'claimed'
+        ? 'green'
+        : (c.status === 'claimable'
+            ? 'blue'
+            : (c.status === 'rejected' ? 'err' : 'orange'));
+      var stTxt = c.status === 'claimed'
+        ? 'CLAIMED'
+        : (c.status === 'claimable'
+            ? 'CLAIMABLE'
+            : (c.status === 'pending_review'
+                ? 'PENDING REVIEW (48h)'
+                : (c.status === 'rejected' ? 'REJECTED' : 'VERIFIED (AWAITING POOL)')));
       var rewardChips = [];
       if (Number(c.reward_ada || 0) > 0) {
         rewardChips.push('<strong class="num" style="color:#6ee7b7">+' + fmtBountyAmt(c.reward_ada, 'ADA') + ' ADA</strong>');
@@ -3295,10 +3555,12 @@
               '<span class="badge ' + stCls + '">' + stTxt + '</span>' +
             '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-3);margin-top:2px">' +
+              (c.challenge_nonce ? ('Code <strong class="mono">' + escapeHtml(c.challenge_nonce) + '</strong> &middot; ') : '') +
               escapeHtml(c.material_used || 'PETG') + ' &middot; Print ' + c.print_score + '/5 &middot; Fit ' + c.fit_score + '/5 &middot; ' +
               rewardChips.join(' <span style="opacity:0.55">+</span> ') +
             '</div>' +
             '<div class="mono" style="font-size:0.68rem;color:var(--text-3);margin-top:2px">SHA-256: ' + escapeHtml((c.evidence_sha256 || '').slice(0, 18)) + '...' +
+              (c.review_reason ? (' &middot; ' + escapeHtml(c.review_reason)) : '') +
               (c.claim_tx_hash ? ' &middot; Claim: ' + escapeHtml(c.claim_tx_hash.slice(0, 16)) + '...' : '') +
             '</div>' +
           '</div>' +
@@ -3959,6 +4221,12 @@
       var errJ = await resp.json().catch(function () { return {}; });
       throw new Error(errJ.error || ('HTTP ' + resp.status));
     }
+    var meta = {
+      session_id: resp.headers.get('X-Test-Plate-Session-Id') || '',
+      challenge_nonce: resp.headers.get('X-Test-Plate-Nonce') || '',
+      min_wait_minutes: parseFloat(resp.headers.get('X-Test-Plate-Min-Wait-Min') || '0'),
+      est_print_minutes: parseFloat(resp.headers.get('X-Test-Plate-Est-Min') || '0'),
+    };
     var blob = await resp.blob();
     var dlUrl = URL.createObjectURL(blob);
     var a = document.createElement('a');
@@ -3968,6 +4236,7 @@
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(dlUrl); }, 2000);
+    return meta;
   }
 
   var btnDlTestPlate = document.getElementById('btnDownloadTestPlateZip');
@@ -3982,8 +4251,14 @@
       }
       btnDlTestPlate.disabled = true;
       try {
-        await downloadZipFromPost('/api/bounty-pool/batch-stl-bundle', { design_keys: keys }, 'adosia-test-plate-' + keys.length + '-items.zip');
-        toast('Downloaded combined test plate ZIP (' + keys.length + ' item' + (keys.length > 1 ? 's' : '') + '). Drag STLs into your slicer and hit Auto-Arrange!', 'ok');
+        var meta = await downloadZipFromPost('/api/bounty-pool/batch-stl-bundle', { design_keys: keys }, 'adosia-test-plate-' + keys.length + '-items.zip');
+        if (meta && meta.session_id) {
+          activePlateSessionId = meta.session_id;
+          toast('Downloaded plate ZIP! Write code ' + meta.challenge_nonce + ' on paper next to your finished print on the bed.', 'ok');
+        } else {
+          toast('Downloaded combined test plate ZIP (' + keys.length + ' item' + (keys.length > 1 ? 's' : '') + ').', 'ok');
+        }
+        await loadBountyPool();
       } catch (e) { toast(e.message, 'err'); }
       finally { btnDlTestPlate.disabled = false; }
     });
@@ -3993,15 +4268,20 @@
   if (evSubmitForm) {
     evSubmitForm.addEventListener('submit', async function (ev) {
       ev.preventDefault();
-      var keys = testBedItems.length
-        ? testBedItems.map(function (x) { return x.key; })
-        : (getOperatorQcTargetKey() ? [getOperatorQcTargetKey()] : []);
+      var activeSess = activePlateSessions.find(function (s) { return s.session_id === activePlateSessionId; }) || activePlateSessions[0];
+      if (!activeSess) {
+        toast('Step 1 required: Download your Test Plate .ZIP first to receive your unique verification code.', 'err');
+        return;
+      }
+      var keys = (activeSess.design_keys && activeSess.design_keys.length)
+        ? activeSess.design_keys
+        : (testBedItems.length ? testBedItems.map(function (x) { return x.key; }) : []);
       if (!keys.length) {
-        toast('Select a catalog design or add parts to your test bed first.', 'err');
+        toast('Select a catalog design or download a Test Plate .ZIP first.', 'err');
         return;
       }
       if (!evPhotoDataUrl) {
-        toast('Please upload a photo of your completed test print bed.', 'err');
+        toast('Please upload a photo of your completed test print bed showing code ' + activeSess.challenge_nonce + '.', 'err');
         return;
       }
       try {
@@ -4009,6 +4289,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            plate_session_id: activeSess.session_id,
             design_keys: keys,
             design_key: keys[0],
             material_used: document.getElementById('evMaterial').value || 'PETG',
@@ -4020,15 +4301,20 @@
         });
         var rw = Number(res.total_reward_ada != null ? res.total_reward_ada : ((res.claim && res.claim.reward_ada) || 0));
         var cnt = Number(res.verified_count || 1);
-        toast(
-          rw > 0
-            ? ('Verified ' + cnt + ' part' + (cnt > 1 ? 's' : '') + ' on bed! Earned +' + rw + ' ADA (ready to claim above).')
-            : ('Verified ' + cnt + ' part' + (cnt > 1 ? 's' : '') + ' on bed! Rewards unlock as soon as the bounty pool is funded.'),
-          'ok'
-        );
+        if (res.pending_review) {
+          toast('Submitted ' + cnt + ' item(s) with code ' + activeSess.challenge_nonce + '! Queued in 48h challenge escrow (+' + rw + ' ADA pending).', 'ok');
+        } else {
+          toast(
+            rw > 0
+              ? ('Verified ' + cnt + ' item(s) on bed! Earned +' + rw + ' ADA (ready to claim).')
+              : ('Verified ' + cnt + ' item(s) on bed!'),
+            'ok'
+          );
+        }
         evSubmitForm.reset();
         evPhotoDataUrl = '';
         testBedItems = [];
+        activePlateSessionId = '';
         renderTestBedChips();
         var wrap = document.getElementById('evPhotoPreviewWrap');
         if (wrap) wrap.style.display = 'none';

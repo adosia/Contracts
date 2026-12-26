@@ -19,6 +19,7 @@ from .cardano_bond import (
     compute_order_cap_usd,
     moonpay_ada_topup_url,
 )
+from .evidence_guard import DEFAULT_PHASH_MAX_HAMMING, hamming_distance_hex
 from .slicer import ALL_MATERIALS, BASE_HANDLING_USD
 
 MIN_PRICE_MULTIPLIER = 0.70
@@ -447,6 +448,19 @@ CREATE TABLE IF NOT EXISTS test_print_asset_claims (
 );
 CREATE INDEX IF NOT EXISTS idx_tp_asset_claims_user ON test_print_asset_claims(user_id, status);
 
+CREATE TABLE IF NOT EXISTS test_plate_sessions (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    challenge_nonce TEXT NOT NULL,
+    design_keys_json TEXT NOT NULL DEFAULT '[]',
+    est_print_minutes REAL NOT NULL DEFAULT 30.0,
+    min_wait_minutes REAL NOT NULL DEFAULT 10.0,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL,
+    used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_test_plate_sessions_user ON test_plate_sessions(user_id, status);
+
 CREATE TABLE IF NOT EXISTS test_print_claims (
     claim_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -457,8 +471,21 @@ CREATE TABLE IF NOT EXISTS test_print_claims (
     notes TEXT NOT NULL DEFAULT '',
     evidence_url TEXT NOT NULL DEFAULT '',
     evidence_sha256 TEXT NOT NULL DEFAULT '',
+    evidence_phash TEXT NOT NULL DEFAULT '',
+    image_width INTEGER NOT NULL DEFAULT 0,
+    image_height INTEGER NOT NULL DEFAULT 0,
+    plate_session_id TEXT NOT NULL DEFAULT '',
+    challenge_nonce TEXT NOT NULL DEFAULT '',
+    screen_score REAL NOT NULL DEFAULT 0.0,
+    screen_notes TEXT NOT NULL DEFAULT '',
+    release_after INTEGER NOT NULL DEFAULT 0,
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    reviewed_at INTEGER,
+    review_reason TEXT NOT NULL DEFAULT '',
+    slash_voucher_json TEXT NOT NULL DEFAULT '',
+    claim_receipt_hash TEXT NOT NULL DEFAULT '',
     reward_lovelace INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'claimable',
+    status TEXT NOT NULL DEFAULT 'pending_review',
     claim_destination TEXT NOT NULL DEFAULT '',
     claim_address TEXT NOT NULL DEFAULT '',
     oracle_signature_hex TEXT NOT NULL DEFAULT '',
@@ -467,6 +494,7 @@ CREATE TABLE IF NOT EXISTS test_print_claims (
     claimed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_test_print_claims_user ON test_print_claims(user_id);
+CREATE INDEX IF NOT EXISTS idx_test_print_claims_design ON test_print_claims(design_key, status);
 
 CREATE TABLE IF NOT EXISTS digital_licenses (
     license_id TEXT PRIMARY KEY,
@@ -559,6 +587,27 @@ class SpaceFabDB:
                     "free_shipping_enabled": "INTEGER NOT NULL DEFAULT 0",
                     "free_shipping_threshold": "REAL NOT NULL DEFAULT 0.0",
                     "multi_color_capable": "INTEGER NOT NULL DEFAULT 0",
+                    "test_print_banned": "INTEGER NOT NULL DEFAULT 0",
+                    "test_print_ban_reason": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
+            self._ensure_columns(
+                conn,
+                "test_print_claims",
+                {
+                    "evidence_phash": "TEXT NOT NULL DEFAULT ''",
+                    "image_width": "INTEGER NOT NULL DEFAULT 0",
+                    "image_height": "INTEGER NOT NULL DEFAULT 0",
+                    "plate_session_id": "TEXT NOT NULL DEFAULT ''",
+                    "challenge_nonce": "TEXT NOT NULL DEFAULT ''",
+                    "screen_score": "REAL NOT NULL DEFAULT 0.0",
+                    "screen_notes": "TEXT NOT NULL DEFAULT ''",
+                    "release_after": "INTEGER NOT NULL DEFAULT 0",
+                    "reviewed_by": "TEXT NOT NULL DEFAULT ''",
+                    "reviewed_at": "INTEGER",
+                    "review_reason": "TEXT NOT NULL DEFAULT ''",
+                    "slash_voucher_json": "TEXT NOT NULL DEFAULT ''",
+                    "claim_receipt_hash": "TEXT NOT NULL DEFAULT ''",
                 },
             )
             self._ensure_columns(
@@ -3594,8 +3643,47 @@ class SpaceFabDB:
     # Funded Test-Print Bounty Pool & Claimable ADA Rewards
     # ------------------------------------------------------------------
 
+    def _settle_matured_test_print_claims(self, conn: sqlite3.Connection, now: Optional[int] = None) -> int:
+        """Auto-promote unchallenged pending_review claims past their challenge window (if not flagged)."""
+        ts = int(now if now is not None else time.time())
+        rows = conn.execute(
+            """
+            SELECT claim_id, reward_lovelace
+            FROM test_print_claims
+            WHERE status = 'pending_review'
+              AND release_after > 0
+              AND release_after <= ?
+              AND screen_score >= 0.50
+            """,
+            (ts,),
+        ).fetchall()
+        promoted = 0
+        for r in rows:
+            cid = str(r["claim_id"])
+            ll = int(r["reward_lovelace"] or 0)
+            has_assets = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM test_print_asset_claims WHERE claim_id = ? AND status = 'pending_review'",
+                    (cid,),
+                ).fetchone()[0]
+                or 0
+            )
+            next_st = "claimable" if (ll > 0 or has_assets > 0) else "verified_unfunded"
+            conn.execute(
+                "UPDATE test_print_claims SET status = ?, reviewed_by = 'auto_window', reviewed_at = ? WHERE claim_id = ?",
+                (next_st, ts, cid),
+            )
+            if has_assets > 0:
+                conn.execute(
+                    "UPDATE test_print_asset_claims SET status = 'claimable' WHERE claim_id = ? AND status = 'pending_review'",
+                    (cid,),
+                )
+            promoted += 1
+        return promoted
+
     def _ensure_ada_asset_pool_row(self, conn: sqlite3.Connection) -> Dict[str, Any]:
         """Keep the canonical ADA entry in bounty_asset_pools synchronized with bounty_pool_ledger."""
+        self._settle_matured_test_print_claims(conn)
         row = conn.execute("SELECT * FROM bounty_asset_pools WHERE asset_key = 'ADA'").fetchone()
         deposited_ll = int(
             conn.execute(
@@ -3611,7 +3699,7 @@ class SpaceFabDB:
         )
         allocated_ll = int(
             conn.execute(
-                "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('claimable', 'claimed')"
+                "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('pending_review', 'claimable', 'claimed')"
             ).fetchone()[0]
             or 0
         )
@@ -3671,8 +3759,243 @@ class SpaceFabDB:
             pass
         return s.encode("utf-8").hex()
 
-    def get_bounty_pool_summary(self, user_id: str = "") -> Dict[str, Any]:
-        """Return multi-asset funded pools (ADA + native Cardano tokens), operator claimable balances, and history."""
+    def create_test_plate_session(
+        self,
+        *,
+        user_id: str,
+        challenge_nonce: str,
+        design_keys: List[str],
+        est_print_minutes: float,
+        min_wait_minutes: float,
+    ) -> Dict[str, Any]:
+        """Layer 3 & 4: Create a server-issued single-use test-plate session bound to a challenge nonce."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise ValueError("user_id is required to create a test plate session.")
+        now = int(time.time())
+        sid = f"TPS-{now}-{secrets.token_hex(4).upper()}"
+        clean_keys = [str(k).strip() for k in (design_keys or []) if str(k).strip()]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO test_plate_sessions (
+                    session_id, user_id, challenge_nonce, design_keys_json,
+                    est_print_minutes, min_wait_minutes, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
+                """,
+                (
+                    sid,
+                    uid,
+                    str(challenge_nonce).strip().upper(),
+                    json.dumps(clean_keys),
+                    round(max(1.0, float(est_print_minutes or 30.0)), 1),
+                    round(max(0.0, float(min_wait_minutes or 0.0)), 1),
+                    now,
+                ),
+            )
+        return {
+            "session_id": sid,
+            "user_id": uid,
+            "challenge_nonce": str(challenge_nonce).strip().upper(),
+            "design_keys": clean_keys,
+            "est_print_minutes": round(max(1.0, float(est_print_minutes or 30.0)), 1),
+            "min_wait_minutes": round(max(0.0, float(min_wait_minutes or 0.0)), 1),
+            "status": "open",
+            "created_at": now,
+        }
+
+    def get_test_plate_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        sid = str(session_id or "").strip()
+        if not sid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM test_plate_sessions WHERE session_id = ?", (sid,)
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["design_keys"] = json.loads(d.get("design_keys_json") or "[]")
+            except Exception:
+                d["design_keys"] = []
+            return d
+
+    def mark_test_plate_session_submitted(self, session_id: str) -> None:
+        sid = str(session_id or "").strip()
+        if not sid:
+            return
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE test_plate_sessions SET status = 'submitted', used_at = ? WHERE session_id = ?",
+                (now, sid),
+            )
+
+    def get_operator_test_print_eligibility(
+        self,
+        user_id: str,
+        *,
+        daily_max_designs: int = 10,
+        daily_max_ada: float = 50.0,
+        trusted_shipments_min: int = 5,
+    ) -> Dict[str, Any]:
+        """Return Layer 1 & Layer 6 eligibility telemetry (bond, ban, completed shipments, 24h quotas)."""
+        uid = str(user_id or "").strip()
+        now = int(time.time())
+        cutoff = now - 86400
+        if not uid:
+            return {
+                "is_bonded": False,
+                "bond_ada": 0.0,
+                "bond_status": "Unbonded",
+                "operator_pkh": "",
+                "is_banned": False,
+                "ban_reason": "",
+                "completed_shipments": 0,
+                "trusted_fast_track": False,
+                "daily_designs_used": 0,
+                "daily_designs_limit": daily_max_designs,
+                "daily_ada_used": 0.0,
+                "daily_ada_limit": daily_max_ada,
+            }
+        with self._lock, self._connect() as conn:
+            acct = conn.execute(
+                "SELECT bond_lovelace, bond_status, operator_pkh, cardano_address, test_print_banned, test_print_ban_reason FROM operator_accounts WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+            bond_ll = int(acct["bond_lovelace"] or 0) if acct else 0
+            bond_st = str(acct["bond_status"] or "Unbonded") if acct else "Unbonded"
+            op_pkh = str(acct["operator_pkh"] or "") if acct else ""
+            is_banned = bool(int(acct["test_print_banned"] or 0)) if acct else False
+            ban_reason = str(acct["test_print_ban_reason"] or "") if acct else ""
+
+            # Also check bonded machines & multi-wallet bonds owned by this operator
+            pr_bond = conn.execute(
+                """
+                SELECT COALESCE(MAX(bond_lovelace), 0) AS max_ll,
+                       COUNT(*) AS cnt
+                FROM printers
+                WHERE owner_user_id = ? AND bond_lovelace > 0 AND lower(status) IN ('active', 'bonded')
+                """,
+                (uid,),
+            ).fetchone()
+            pr_ll = int(pr_bond["max_ll"] or 0) if pr_bond else 0
+            wb_bond = conn.execute(
+                """
+                SELECT COALESCE(SUM(bond_lovelace), 0) AS sum_ll
+                FROM operator_wallet_bonds
+                WHERE user_id = ? AND bond_lovelace > 0 AND lower(bond_status) IN ('active', 'bonded')
+                """,
+                (uid,),
+            ).fetchone()
+            wb_ll = int(wb_bond["sum_ll"] or 0) if wb_bond else 0
+            eff_bond_ll = max(bond_ll if bond_st.lower() in ("active", "bonded") else 0, pr_ll, wb_ll)
+            is_bonded = eff_bond_ll > 0
+
+            # Count real paid customer shipments completed by this operator's printers
+            ship_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM orders o
+                JOIN printers p ON o.machine_id = p.machine_id
+                WHERE p.owner_user_id = ?
+                  AND o.payment_status = 'paid'
+                  AND o.fulfillment_status IN ('shipped', 'delivered')
+                """,
+                (uid,),
+            ).fetchone()
+            completed_shipments = int(ship_row["cnt"] or 0) if ship_row else 0
+
+            daily_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(reward_lovelace), 0) AS total_ll
+                FROM test_print_claims
+                WHERE user_id = ?
+                  AND created_at >= ?
+                  AND status IN ('pending_review', 'claimable', 'claimed', 'verified_unfunded')
+                """,
+                (uid, cutoff),
+            ).fetchone()
+            daily_cnt = int(daily_row["cnt"] or 0) if daily_row else 0
+            daily_ada = round(int(daily_row["total_ll"] or 0) / LOVELACE_PER_ADA, 2) if daily_row else 0.0
+
+        return {
+            "is_bonded": is_bonded,
+            "bond_ada": round(eff_bond_ll / LOVELACE_PER_ADA, 2),
+            "bond_status": "Active" if is_bonded else bond_st,
+            "operator_pkh": op_pkh,
+            "is_banned": is_banned,
+            "ban_reason": ban_reason,
+            "completed_shipments": completed_shipments,
+            "trusted_fast_track": is_bonded and not is_banned and completed_shipments >= int(trusted_shipments_min),
+            "daily_designs_used": daily_cnt,
+            "daily_designs_limit": int(daily_max_designs),
+            "daily_ada_used": daily_ada,
+            "daily_ada_limit": round(float(daily_max_ada), 2),
+        }
+
+    def get_design_verification_count(self, design_key: str) -> int:
+        dk = str(design_key or "").strip()
+        if not dk:
+            return 0
+        with self._lock, self._connect() as conn:
+            return int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM test_print_claims
+                    WHERE design_key = ?
+                      AND status IN ('pending_review', 'claimable', 'claimed', 'verified_unfunded')
+                    """,
+                    (dk,),
+                ).fetchone()[0]
+                or 0
+            )
+
+    def find_duplicate_evidence_photo(
+        self,
+        *,
+        evidence_sha256: str,
+        evidence_phash: str,
+        max_hamming: int = DEFAULT_PHASH_MAX_HAMMING,
+        exclude_session_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Layer 4: Detect exact SHA-256 or perceptual-hash (dHash) photo reuse across ALL accounts."""
+        sha = str(evidence_sha256 or "").strip().lower()
+        ph = str(evidence_phash or "").strip().lower()
+        excl = str(exclude_session_id or "").strip()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT claim_id, user_id, design_key, plate_session_id, evidence_sha256, evidence_phash
+                FROM test_print_claims
+                WHERE status != 'rejected'
+                """
+            ).fetchall()
+            for r in rows:
+                if excl and str(r["plate_session_id"] or "") == excl:
+                    continue
+                if sha and str(r["evidence_sha256"] or "").strip().lower() == sha:
+                    return {"match_type": "exact_sha256", "claim_id": r["claim_id"], "distance": 0}
+                existing_ph = str(r["evidence_phash"] or "").strip().lower()
+                if ph and existing_ph:
+                    dist = hamming_distance_hex(ph, existing_ph)
+                    if dist <= int(max_hamming):
+                        return {"match_type": "perceptual_dhash", "claim_id": r["claim_id"], "distance": dist}
+        return None
+
+    def get_bounty_pool_summary(
+        self,
+        user_id: str = "",
+        *,
+        include_admin: bool = False,
+        daily_max_designs: int = 10,
+        daily_max_ada: float = 50.0,
+        trusted_shipments_min: int = 5,
+    ) -> Dict[str, Any]:
+        """Return multi-asset funded pools (ADA + native Cardano tokens), operator claimable balances, sessions, and moderation queue."""
         with self._lock, self._connect() as conn:
             ada_row = self._ensure_ada_asset_pool_row(conn)
             deposited_ll = int(
@@ -3689,7 +4012,7 @@ class SpaceFabDB:
             )
             allocated_ll = int(
                 conn.execute(
-                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('claimable', 'claimed')"
+                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('pending_review', 'claimable', 'claimed')"
                 ).fetchone()[0]
                 or 0
             )
@@ -3700,7 +4023,10 @@ class SpaceFabDB:
                 or 0
             )
             total_submissions = int(
-                conn.execute("SELECT COUNT(*) FROM test_print_claims").fetchone()[0] or 0
+                conn.execute(
+                    "SELECT COUNT(*) FROM test_print_claims WHERE status != 'rejected'"
+                ).fetchone()[0]
+                or 0
             )
 
             raw_pools = conn.execute(
@@ -3725,10 +4051,29 @@ class SpaceFabDB:
 
             my_claims: List[Dict[str, Any]] = []
             my_claimable_ll = 0
+            my_pending_ll = 0
             my_claimed_ll = 0
             my_asset_claimable: Dict[str, Dict[str, Any]] = {}
+            my_asset_pending: Dict[str, Dict[str, Any]] = {}
             my_asset_claimed: Dict[str, Dict[str, Any]] = {}
+            active_sessions: List[Dict[str, Any]] = []
             if user_id:
+                srows = conn.execute(
+                    """
+                    SELECT * FROM test_plate_sessions
+                    WHERE user_id = ? AND status = 'open'
+                    ORDER BY created_at DESC LIMIT 8
+                    """,
+                    (user_id,),
+                ).fetchall()
+                for sr in srows:
+                    sd = dict(sr)
+                    try:
+                        sd["design_keys"] = json.loads(sd.get("design_keys_json") or "[]")
+                    except Exception:
+                        sd["design_keys"] = []
+                    active_sessions.append(sd)
+
                 rows = conn.execute(
                     "SELECT * FROM test_print_claims WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
                     (user_id,),
@@ -3745,6 +4090,19 @@ class SpaceFabDB:
                     amt = float(ad.get("reward_amount") or 0.0)
                     if ad["status"] == "claimable" and amt > 0:
                         bucket = my_asset_claimable.setdefault(
+                            ak,
+                            {
+                                "asset_key": ak,
+                                "ticker": ad["ticker"],
+                                "policy_id": ad["policy_id"],
+                                "asset_name_hex": ad["asset_name_hex"],
+                                "decimals": int(ad["decimals"] or 0),
+                                "amount": 0.0,
+                            },
+                        )
+                        bucket["amount"] = round(bucket["amount"] + amt, 6)
+                    elif ad["status"] == "pending_review" and amt > 0:
+                        bucket = my_asset_pending.setdefault(
                             ak,
                             {
                                 "asset_key": ak,
@@ -3776,9 +4134,31 @@ class SpaceFabDB:
                     d["asset_rewards"] = asset_rows_by_claim.get(str(d["claim_id"]), [])
                     if d["status"] == "claimable":
                         my_claimable_ll += int(d["reward_lovelace"])
+                    elif d["status"] == "pending_review":
+                        my_pending_ll += int(d["reward_lovelace"])
                     elif d["status"] == "claimed":
                         my_claimed_ll += int(d["reward_lovelace"])
                     my_claims.append(d)
+
+            admin_pending_claims: List[Dict[str, Any]] = []
+            if include_admin:
+                prows = conn.execute(
+                    """
+                    SELECT c.*, u.email AS operator_email, u.display_name AS operator_name,
+                           oa.bond_lovelace AS operator_bond_lovelace, oa.operator_pkh AS operator_pkh
+                    FROM test_print_claims c
+                    LEFT JOIN users u ON u.user_id = c.user_id
+                    LEFT JOIN operator_accounts oa ON oa.user_id = c.user_id
+                    WHERE c.status = 'pending_review'
+                    ORDER BY c.created_at DESC
+                    LIMIT 60
+                    """
+                ).fetchall()
+                for pr in prows:
+                    pd = dict(pr)
+                    pd["reward_ada"] = round(int(pd.get("reward_lovelace") or 0) / LOVELACE_PER_ADA, 2)
+                    pd["operator_bond_ada"] = round(int(pd.get("operator_bond_lovelace") or 0) / LOVELACE_PER_ADA, 2)
+                    admin_pending_claims.append(pd)
 
             deposits = [
                 {
@@ -3804,21 +4184,38 @@ class SpaceFabDB:
 
         available_ll = max(0, deposited_ll - withdrawn_ll - allocated_ll)
         ada_per_print = round(float(ada_row.get("reward_per_print") or 5.0), 4)
-        return {
+        elig = (
+            self.get_operator_test_print_eligibility(
+                user_id,
+                daily_max_designs=daily_max_designs,
+                daily_max_ada=daily_max_ada,
+                trusted_shipments_min=trusted_shipments_min,
+            )
+            if user_id
+            else None
+        )
+        out = {
             "pool_deposited_ada": round(deposited_ll / LOVELACE_PER_ADA, 2),
             "pool_available_ada": round(available_ll / LOVELACE_PER_ADA, 2),
             "pool_claimed_ada": round(claimed_ll / LOVELACE_PER_ADA, 2),
             "bounty_per_print_ada": ada_per_print,
             "total_verified_prints": total_submissions,
             "my_claimable_ada": round(my_claimable_ll / LOVELACE_PER_ADA, 2),
+            "my_pending_ada": round(my_pending_ll / LOVELACE_PER_ADA, 2),
             "my_claimed_ada": round(my_claimed_ll / LOVELACE_PER_ADA, 2),
             "my_claimable_assets": list(my_asset_claimable.values()),
+            "my_pending_assets": list(my_asset_pending.values()),
             "my_claimed_assets": list(my_asset_claimed.values()),
+            "active_plate_sessions": active_sessions,
+            "operator_eligibility": elig,
             "asset_pools": asset_pools,
             "my_claims": my_claims,
             "recent_deposits": deposits,
             "recent_asset_deposits": asset_deposits,
         }
+        if include_admin:
+            out["admin_pending_claims"] = admin_pending_claims
+        return out
 
     def deposit_bounty_pool(
         self,
@@ -4007,8 +4404,22 @@ class SpaceFabDB:
         evidence_url: str,
         evidence_sha256: str,
         reward_ada: Optional[float] = None,
+        *,
+        evidence_phash: str = "",
+        image_width: int = 0,
+        image_height: int = 0,
+        plate_session_id: str = "",
+        challenge_nonce: str = "",
+        screen_score: float = 0.75,
+        screen_notes: str = "",
+        claim_receipt_hash: str = "",
+        max_per_design: int = 2,
+        challenge_window_seconds: int = 48 * 3600,
+        trusted_fast_track: bool = False,
+        daily_max_designs: int = 10,
+        daily_max_ada: float = 50.0,
     ) -> Dict[str, Any]:
-        """Record a photo-evidenced test print and allocate stacked ADA + all active funded native-asset rewards."""
+        """Record a photo-evidenced test print with all 6 anti-abuse layers enforced atomically."""
         uid = str(user_id or "").strip()
         dk = str(design_key or "").strip()
         if not uid or not dk:
@@ -4021,16 +4432,69 @@ class SpaceFabDB:
 
         with self._lock, self._connect() as conn:
             ada_pool = self._ensure_ada_asset_pool_row(conn)
+
+            # Layer 1: Banned check
+            ban_row = conn.execute(
+                "SELECT test_print_banned, test_print_ban_reason FROM operator_accounts WHERE user_id = ?",
+                (uid,),
+            ).fetchone()
+            if ban_row and int(ban_row["test_print_banned"] or 0):
+                reason = str(ban_row["test_print_ban_reason"] or "Fraudulent test-print submission")
+                raise ValueError(f"Operator suspended from Test-Print & Earn: {reason}")
+
+            # Duplicate check for same operator + design
             dup = conn.execute(
-                "SELECT claim_id FROM test_print_claims WHERE user_id = ? AND design_key = ?",
+                "SELECT claim_id FROM test_print_claims WHERE user_id = ? AND design_key = ? AND status != 'rejected'",
                 (uid, dk),
             ).fetchone()
             if dup:
                 raise ValueError("You have already submitted test-print evidence for this design.")
 
+            # Layer 2: Global verification cap per design across ALL operators
+            if int(max_per_design) > 0:
+                g_cnt = int(
+                    conn.execute(
+                        """
+                        SELECT COUNT(*) FROM test_print_claims
+                        WHERE design_key = ? AND status IN ('pending_review', 'claimable', 'claimed', 'verified_unfunded')
+                        """,
+                        (dk,),
+                    ).fetchone()[0]
+                    or 0
+                )
+                if g_cnt >= int(max_per_design):
+                    raise ValueError(
+                        f"Design '{dk}' has already reached its global verification cap ({max_per_design}/{max_per_design})."
+                    )
+
+            # Layer 6: Rolling 24-hour per-operator design & ADA caps
+            cutoff = now - 86400
+            daily_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt, COALESCE(SUM(reward_lovelace), 0) AS total_ll
+                FROM test_print_claims
+                WHERE user_id = ? AND created_at >= ? AND status IN ('pending_review', 'claimable', 'claimed', 'verified_unfunded')
+                """,
+                (uid, cutoff),
+            ).fetchone()
+            daily_cnt = int(daily_row["cnt"] or 0) if daily_row else 0
+            daily_ll = int(daily_row["total_ll"] or 0) if daily_row else 0
+            if int(daily_max_designs) > 0 and daily_cnt >= int(daily_max_designs):
+                raise ValueError(
+                    f"Daily test-print cap reached ({daily_cnt}/{daily_max_designs} designs in the last 24h)."
+                )
+
             eff_ada_rate = float(ada_pool["reward_per_print"]) if reward_ada is None else float(reward_ada)
             ada_active = bool(ada_pool.get("active", 1))
             req_ll = int(round(max(0.0, eff_ada_rate) * LOVELACE_PER_ADA)) if ada_active else 0
+            daily_max_ll = int(round(max(0.0, float(daily_max_ada)) * LOVELACE_PER_ADA))
+            if daily_max_ll > 0 and req_ll > 0:
+                rem_daily_ll = max(0, daily_max_ll - daily_ll)
+                if rem_daily_ll <= 0:
+                    raise ValueError(
+                        f"Daily ADA bounty cap reached ({round(daily_ll / LOVELACE_PER_ADA, 2)}/{daily_max_ada} ADA in the last 24h)."
+                    )
+                req_ll = min(req_ll, rem_daily_ll)
 
             deposited_ll = int(
                 conn.execute(
@@ -4046,27 +4510,53 @@ class SpaceFabDB:
             )
             allocated_ll = int(
                 conn.execute(
-                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('claimable', 'claimed')"
+                    "SELECT COALESCE(SUM(reward_lovelace), 0) FROM test_print_claims WHERE status IN ('pending_review', 'claimable', 'claimed')"
                 ).fetchone()[0]
                 or 0
             )
             avail_ll = max(0, deposited_ll - withdrawn_ll - allocated_ll)
             if req_ll > 0 and avail_ll >= req_ll:
                 granted_ll = req_ll
-                st = "claimable"
             elif req_ll > 0 and avail_ll > 0:
                 granted_ll = avail_ll
-                st = "claimable"
             else:
                 granted_ll = 0
-                st = "verified_unfunded"
+
+            # Layer 5: Escrow into pending_review for 48h challenge window unless trusted_fast_track & clean screen
+            fast_ok = bool(trusted_fast_track) and float(screen_score) >= 0.70
+            release_after = 0 if fast_ok else (now + max(60, int(challenge_window_seconds)))
+
+            # Check active native pools first so we know if any reward was reserved
+            native_pools = conn.execute(
+                "SELECT * FROM bounty_asset_pools WHERE asset_key != 'ADA' AND active = 1 AND reward_per_print > 0"
+            ).fetchall()
+            pending_native_grants: List[tuple] = []
+            for np in native_pools:
+                dep = float(np["deposited_amount"] or 0.0)
+                alloc = float(np["allocated_amount"] or 0.0)
+                avail_tok = round(max(0.0, dep - alloc), 6)
+                rpp = float(np["reward_per_print"] or 0.0)
+                if avail_tok <= 0 or rpp <= 0:
+                    continue
+                grant_amt = round(min(avail_tok, rpp), 6)
+                if grant_amt > 0:
+                    pending_native_grants.append((np, grant_amt))
+
+            has_any_reward = granted_ll > 0 or bool(pending_native_grants)
+            if not has_any_reward:
+                st = "verified_unfunded" if fast_ok else "pending_review"
+            else:
+                st = "claimable" if fast_ok else "pending_review"
 
             conn.execute(
                 """
                 INSERT INTO test_print_claims (
                     claim_id, user_id, design_key, material_used, print_score, fit_score,
-                    notes, evidence_url, evidence_sha256, reward_lovelace, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    notes, evidence_url, evidence_sha256, evidence_phash,
+                    image_width, image_height, plate_session_id, challenge_nonce,
+                    screen_score, screen_notes, release_after, claim_receipt_hash,
+                    reward_lovelace, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     claim_id,
@@ -4078,33 +4568,30 @@ class SpaceFabDB:
                     str(notes or "").strip()[:400],
                     evidence_url,
                     evidence_sha256,
+                    str(evidence_phash or "").strip().lower(),
+                    int(image_width or 0),
+                    int(image_height or 0),
+                    str(plate_session_id or "").strip(),
+                    str(challenge_nonce or "").strip().upper(),
+                    round(float(screen_score or 0.0), 2),
+                    str(screen_notes or "").strip()[:300],
+                    release_after,
+                    str(claim_receipt_hash or "").strip().lower(),
                     granted_ll,
                     st,
                     now,
                 ),
             )
 
-            # Allocate stacked rewards from every active funded native-asset pool (USDM, HOSKY, NIGHT, ADO, etc.)
-            native_pools = conn.execute(
-                "SELECT * FROM bounty_asset_pools WHERE asset_key != 'ADA' AND active = 1 AND reward_per_print > 0"
-            ).fetchall()
-            for np in native_pools:
-                dep = float(np["deposited_amount"] or 0.0)
-                alloc = float(np["allocated_amount"] or 0.0)
-                avail_tok = round(max(0.0, dep - alloc), 6)
-                rpp = float(np["reward_per_print"] or 0.0)
-                if avail_tok <= 0 or rpp <= 0:
-                    continue
-                grant_amt = round(min(avail_tok, rpp), 6)
-                if grant_amt <= 0:
-                    continue
+            asset_st = "claimable" if fast_ok else "pending_review"
+            for np, grant_amt in pending_native_grants:
                 ac_id = f"ACLM-{secrets.token_hex(4).upper()}"
                 conn.execute(
                     """
                     INSERT INTO test_print_asset_claims (
                         asset_claim_id, claim_id, user_id, design_key, asset_key, ticker,
                         policy_id, asset_name_hex, decimals, reward_amount, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'claimable', ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ac_id,
@@ -4117,6 +4604,7 @@ class SpaceFabDB:
                         str(np["asset_name_hex"] or ""),
                         int(np["decimals"] or 0),
                         grant_amt,
+                        asset_st,
                         now,
                     ),
                 )
@@ -4131,6 +4619,7 @@ class SpaceFabDB:
                         "ticker": str(np["ticker"]),
                         "reward_amount": grant_amt,
                         "decimals": int(np["decimals"] or 0),
+                        "status": asset_st,
                     }
                 )
 
@@ -4139,11 +4628,116 @@ class SpaceFabDB:
             "design_key": dk,
             "reward_ada": round(granted_ll / LOVELACE_PER_ADA, 2),
             "asset_rewards": granted_assets,
-            "status": "claimable" if (granted_ll > 0 or granted_assets) else st,
+            "status": st,
+            "release_after": release_after,
+            "challenge_nonce": str(challenge_nonce or "").strip().upper(),
+            "screen_score": round(float(screen_score or 0.0), 2),
+            "screen_notes": str(screen_notes or "").strip()[:300],
+            "claim_receipt_hash": str(claim_receipt_hash or "").strip().lower(),
             "evidence_url": evidence_url,
             "evidence_sha256": evidence_sha256,
             "pool": self.get_bounty_pool_summary(uid),
         }
+
+    def review_test_print_claim(
+        self,
+        *,
+        claim_id: str,
+        action: str,
+        admin_email: str,
+        reason: str = "",
+        slash_voucher: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Layer 1 & Layer 5: Admin approve, reject, or reject_and_slash a pending/claimable test-print claim."""
+        cid = str(claim_id or "").strip()
+        act = str(action or "").strip().lower()
+        if act not in ("approve", "reject", "reject_and_slash"):
+            raise ValueError("action must be 'approve', 'reject', or 'reject_and_slash'.")
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM test_print_claims WHERE claim_id = ?", (cid,)).fetchone()
+            if not row:
+                raise KeyError(f"Test-print claim not found: {cid}")
+            cur_status = str(row["status"] or "")
+            uid = str(row["user_id"] or "")
+            if cur_status == "claimed":
+                raise ValueError("This claim has already been paid out on-chain.")
+            if act == "approve":
+                ll = int(row["reward_lovelace"] or 0)
+                has_assets = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM test_print_asset_claims WHERE claim_id = ? AND status IN ('pending_review', 'claimable')",
+                        (cid,),
+                    ).fetchone()[0]
+                    or 0
+                )
+                next_st = "claimable" if (ll > 0 or has_assets > 0) else "verified_unfunded"
+                conn.execute(
+                    """
+                    UPDATE test_print_claims
+                    SET status = ?, reviewed_by = ?, reviewed_at = ?, review_reason = ?, release_after = 0
+                    WHERE claim_id = ?
+                    """,
+                    (next_st, admin_email, now, reason.strip()[:240] or "Admin approved", cid),
+                )
+                conn.execute(
+                    "UPDATE test_print_asset_claims SET status = 'claimable' WHERE claim_id = ? AND status = 'pending_review'",
+                    (cid,),
+                )
+                return {"claim_id": cid, "user_id": uid, "status": next_st, "action": act}
+
+            # Reject or Reject + Slash: refund reserved native tokens back into bounty_asset_pools
+            arows = conn.execute(
+                "SELECT asset_claim_id, asset_key, reward_amount FROM test_print_asset_claims WHERE claim_id = ? AND status IN ('pending_review', 'claimable')",
+                (cid,),
+            ).fetchall()
+            for ar in arows:
+                amt = float(ar["reward_amount"] or 0.0)
+                ak = str(ar["asset_key"])
+                conn.execute(
+                    "UPDATE test_print_asset_claims SET status = 'rejected' WHERE asset_claim_id = ?",
+                    (str(ar["asset_claim_id"]),),
+                )
+                if amt > 0:
+                    conn.execute(
+                        "UPDATE bounty_asset_pools SET allocated_amount = MAX(0.0, ROUND(allocated_amount - ?, 6)), updated_at = ? WHERE asset_key = ?",
+                        (amt, now, ak),
+                    )
+            sv_json = json.dumps(slash_voucher) if slash_voucher else ""
+            conn.execute(
+                """
+                UPDATE test_print_claims
+                SET status = 'rejected',
+                    reviewed_by = ?,
+                    reviewed_at = ?,
+                    review_reason = ?,
+                    slash_voucher_json = ?
+                WHERE claim_id = ?
+                """,
+                (admin_email, now, reason.strip()[:240] or "Rejected as invalid/fraudulent evidence", sv_json, cid),
+            )
+            banned = False
+            if act == "reject_and_slash" and uid:
+                conn.execute(
+                    """
+                    UPDATE operator_accounts
+                    SET test_print_banned = 1,
+                        test_print_ban_reason = ?,
+                        updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (reason.strip()[:200] or f"Fraudulent test-print evidence ({cid})", now, uid),
+                )
+                banned = True
+            self._ensure_ada_asset_pool_row(conn)
+            return {
+                "claim_id": cid,
+                "user_id": uid,
+                "status": "rejected",
+                "action": act,
+                "operator_banned": banned,
+                "slash_voucher": slash_voucher,
+            }
 
     def claim_earned_bounty_ada(
         self,
