@@ -7730,6 +7730,86 @@ details.co-adv-drawer {
   max-width: 240px;
   line-height: 1.4;
 }
+.qc-bed-canvas.qc-bed-3d-wrap {
+  background: #5b6675;
+  padding: 0;
+}
+.qc-bed-3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.qc-bed-3d-canvas:active {
+  cursor: grabbing;
+}
+.qc-bed-3d-toolbar {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(8px);
+}
+.qc-bed-3d-btn {
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.1;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.qc-bed-3d-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.qc-bed-3d-btn.active {
+  background: rgba(249, 115, 22, 0.9);
+  color: #fff;
+}
+.qc-bed-loading-pill {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 4;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(249, 115, 22, 0.48);
+  color: #fed7aa;
+  font-size: 0.68rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+.qc-bed-empty.qc-bed-empty-float {
+  pointer-events: none;
+  inset: auto 14px 14px 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  backdrop-filter: blur(8px);
+  gap: 3px;
+}
+.catalog-picker-row.is-no-fit {
+  opacity: 0.58;
+}
+.catalog-picker-row .btn.btn-wont-fit {
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #94a3b8;
+  cursor: not-allowed;
+}
 .qc-bed-front-bezel {
   text-align: center;
   font-size: 0.64rem;

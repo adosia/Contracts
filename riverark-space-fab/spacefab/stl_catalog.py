@@ -1228,6 +1228,33 @@ class ModelCatalog:
                 return (score, 0 if it.get("item_type") == "kit" else 1, nm)
             matched.sort(key=_rank)
 
+        def _build_plate_parts(it: Dict[str, Any]) -> List[Dict[str, Any]]:
+            if it.get("item_type") == "kit":
+                expanded: List[Dict[str, Any]] = []
+                for p in (it.get("parts") or []):
+                    qty = max(1, int(p.get("quantity") or 1))
+                    entry = {
+                        "name": str(p.get("name") or it["name"]),
+                        "stl_url": str(p.get("stl_url") or ""),
+                        "x_mm": round(float(p.get("size_x_mm") or 35.0), 1),
+                        "y_mm": round(float(p.get("size_y_mm") or 35.0), 1),
+                        "z_mm": round(float(p.get("size_z_mm") or 18.0), 1),
+                    }
+                    for _ in range(qty):
+                        expanded.append(entry)
+                        if len(expanded) >= 48:
+                            return expanded
+                return expanded
+            return [
+                {
+                    "name": str(it["name"]),
+                    "stl_url": f"/api/models/{it['model_id']}/stl",
+                    "x_mm": round(float(it.get("size_x_mm") or 45.0), 1),
+                    "y_mm": round(float(it.get("size_y_mm") or 45.0), 1),
+                    "z_mm": round(float(it.get("size_z_mm") or 20.0), 1),
+                }
+            ]
+
         out_items = [
             {
                 "design_key": f"{it['item_type']}:{it['model_id']}",
@@ -1236,6 +1263,7 @@ class ModelCatalog:
                 "item_type": it["item_type"],
                 "category": it["category"],
                 "part_count": int(it.get("part_count") or 1),
+                "total_pieces": int(it.get("total_pieces") or it.get("part_count") or 1),
                 "thumb_url": it.get("hero_url") or it.get("thumb_url") or "",
                 "recommended_material": it.get("recommended_material") or "PETG",
                 "size_x_mm": round(float(it.get("size_x_mm") or 45.0), 1),
@@ -1243,6 +1271,7 @@ class ModelCatalog:
                 "size_z_mm": round(float(it.get("size_z_mm") or 20.0), 1),
                 "filament_grams": round(float((it.get("quote") or {}).get("filament_grams") or 18.0), 1),
                 "print_hours": round(float((it.get("quote") or {}).get("print_hours") or 0.8), 2),
+                "plate_parts": _build_plate_parts(it),
             }
             for it in matched[:lim]
         ]

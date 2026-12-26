@@ -240,6 +240,97 @@
     };
   }
 
+  function buildFixedBedMeshBuffers(placedParts, bedSizeMm) {
+    var bed = Number(bedSizeMm || 220);
+    var halfBed = bed / 2;
+    // Match WebGL PEI plate geometry [-1.32, +1.32] => 2.64 world units = bedSizeMm
+    var mmScale = 2.64 / bed;
+    var valid = [];
+    var totalFloats = 0;
+    (placedParts || []).forEach(function (entry) {
+      if (entry && entry.raw && entry.raw.verts && entry.raw.verts.length >= 9) {
+        valid.push(entry);
+        totalFloats += entry.raw.verts.length;
+      }
+    });
+    if (!valid.length || totalFloats < 9) return null;
+
+    var positioned = new Float32Array(totalFloats);
+    var colorMeta = new Float32Array((totalFloats / 3) * 2);
+    var maxZ = 0;
+    var cursor = 0;
+    var metaCursor = 0;
+
+    valid.forEach(function (entry) {
+      var p = entry.raw;
+      var pcx = (p.minX + p.maxX) / 2;
+      var pcy = (p.minY + p.maxY) / 2;
+      var pzSpan = Math.max(0.001, p.maxZ - p.minZ);
+      var rot = !!entry.rotate90;
+      var tx = Number(entry.cxMm || 0) - halfBed;
+      var ty = halfBed - Number(entry.cyMm || 0);
+      var accentVal = entry.accent ? 1.0 : 0.0;
+      var v = p.verts;
+      for (var i = 0; i < v.length; i += 3) {
+        var lx = v[i] - pcx;
+        var ly = v[i + 1] - pcy;
+        var rx = rot ? -ly : lx;
+        var ry = rot ? lx : ly;
+        var x = (rx + tx) * mmScale;
+        var y = (ry + ty) * mmScale;
+        var z = (v[i + 2] - p.minZ) * mmScale;
+        positioned[cursor++] = x;
+        positioned[cursor++] = y;
+        positioned[cursor++] = z;
+        colorMeta[metaCursor++] = accentVal;
+        colorMeta[metaCursor++] = Math.max(0.0, Math.min(1.0, (v[i + 2] - p.minZ) / pzSpan));
+        if (z > maxZ) maxZ = z;
+      }
+    });
+
+    var normals = new Float32Array(totalFloats);
+    for (var t = 0; t < totalFloats; t += 9) {
+      var ax = positioned[t], ay = positioned[t + 1], az = positioned[t + 2];
+      var bx = positioned[t + 3], by = positioned[t + 4], bz = positioned[t + 5];
+      var cxv = positioned[t + 6], cyv = positioned[t + 7], czv = positioned[t + 8];
+      var ux = bx - ax, uy = by - ay, uz = bz - az;
+      var wx = cxv - ax, wy = cyv - ay, wz = czv - az;
+      var nx = uy * wz - uz * wy;
+      var ny = uz * wx - ux * wz;
+      var nz = ux * wy - uy * wx;
+      var nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      for (var k2 = 0; k2 < 3; k2++) {
+        normals[t + k2 * 3] = nx;
+        normals[t + k2 * 3 + 1] = ny;
+        normals[t + k2 * 3 + 2] = nz;
+      }
+    }
+
+    var triCount = totalFloats / 9;
+    var wire = new Float32Array(triCount * 18);
+    var wo = 0;
+    for (var j = 0; j < totalFloats; j += 9) {
+      wire[wo++] = positioned[j];     wire[wo++] = positioned[j + 1]; wire[wo++] = positioned[j + 2];
+      wire[wo++] = positioned[j + 3]; wire[wo++] = positioned[j + 4]; wire[wo++] = positioned[j + 5];
+      wire[wo++] = positioned[j + 3]; wire[wo++] = positioned[j + 4]; wire[wo++] = positioned[j + 5];
+      wire[wo++] = positioned[j + 6]; wire[wo++] = positioned[j + 7]; wire[wo++] = positioned[j + 8];
+      wire[wo++] = positioned[j + 6]; wire[wo++] = positioned[j + 7]; wire[wo++] = positioned[j + 8];
+      wire[wo++] = positioned[j];     wire[wo++] = positioned[j + 1]; wire[wo++] = positioned[j + 2];
+    }
+
+    return {
+      positions: positioned,
+      normals: normals,
+      colorMeta: colorMeta,
+      wire: wire,
+      vertexCount: totalFloats / 3,
+      wireVertexCount: wire.length / 3,
+      heightNorm: maxZ,
+      partCount: valid.length,
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // WebGL Shaders
   // ---------------------------------------------------------------------------
@@ -516,6 +607,39 @@
     this.resetCamera();
     this.render();
   };
+
+  STLViewer.prototype.loadFixedBedParts = function (placedParts, bedSizeMm, keepCamera) {
+    var info = buildFixedBedMeshBuffers(placedParts, bedSizeMm || 220);
+    this._uploadMesh(info);
+    if (!keepCamera) {
+      this.yaw = 0.68;
+      this.pitch = 0.58;
+      this.zoom = 0.86;
+    }
+    this.render();
+  };
+
+  STLViewer.prototype.clearMesh = function () {
+    this.meshInfo = null;
+    this.render();
+  };
+
+  STLViewer.prototype.setTopView = function (isTop) {
+    if (isTop) {
+      this.spinning = false;
+      this.yaw = -Math.PI / 2;
+      this.pitch = 1.47;
+      this.zoom = 0.86;
+    } else {
+      this.yaw = 0.68;
+      this.pitch = 0.58;
+      this.zoom = 0.86;
+    }
+    if (this.onSpinChange) this.onSpinChange(this.spinning);
+    this.render();
+  };
+
+  STLViewer.parseRawSTL = parseRawSTL;
 
   STLViewer.prototype.render = function () {
     var gl = this.gl;

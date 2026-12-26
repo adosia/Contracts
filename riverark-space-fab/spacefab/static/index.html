@@ -32,7 +32,7 @@
   <meta name="twitter:description" content="Order ready-to-print multi-part kits, replacement hardware, and custom STLs printed by bonded makers worldwide. Pay with Card, Bitcoin, or Cash App." />
   <meta name="twitter:image" content="__PUBLIC_ORIGIN__/assets/og-share.jpg?v=2" />
   <meta name="twitter:image:alt" content="Adosia Space Fab - On-Demand 3D Printed Hardware and Multi-Part Kits" />
-  <link rel="stylesheet" href="/styles.css?v=20261225d" />
+  <link rel="stylesheet" href="/styles.css?v=20261226a" />
 </head>
 <body>
   <header class="topbar">
@@ -1123,17 +1123,17 @@
                 <span class="qc-step-num">1</span>
                 <div>
                   <h2>Create Your Test Plate</h2>
-                  <p>Pack 1 or more catalog designs onto a 220 &times; 220 mm bed, download the ready-to-slice .ZIP, and print them together in one run.</p>
+                  <p>Pack designs onto one 220 &times; 220 mm build plate with live 3D STL placement, download the ready-to-slice .ZIP, and print them together in one run.</p>
                 </div>
               </div>
 
               <div class="qc-plate-builder">
-                <!-- LEFT: LIVE 220x220 mm PEI BUILD PLATE -->
+                <!-- LEFT: LIVE 3D 220x220 mm PEI BUILD PLATE -->
                 <div class="qc-plate-stage">
                   <div class="qc-plate-topbar">
                     <div class="qc-plate-title">
                       <span class="qc-plate-dot"></span>
-                      <span>220 &times; 220 mm PEI Build Plate</span>
+                      <span>220 &times; 220 mm 3D Build Plate</span>
                     </div>
                     <div style="display:flex;align-items:center;gap:8px">
                       <span id="qcBedBountyBadge" class="badge green num">+0 ADA</span>
@@ -1142,25 +1142,26 @@
                   </div>
 
                   <div class="qc-bed-frame">
-                    <div class="qc-bed-ruler-x"><span>0 mm</span><span>110 mm</span><span>220 mm</span></div>
-                    <div id="qcBedCanvas" class="qc-bed-canvas" aria-label="220 by 220 millimeter 3D printer build plate preview">
-                      <div class="qc-bed-purge-line" title="Nozzle prime line"></div>
-                      <div id="qcBedPartsLayer" class="qc-bed-parts-layer"></div>
-                      <div id="qcBedEmptyState" class="qc-bed-empty">
-                        <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                          <rect x="6" y="6" width="36" height="36" rx="5" stroke-dasharray="4 4"/>
-                          <path d="M24 16v16M16 24h16" stroke-linecap="round"/>
-                        </svg>
-                        <strong>Empty Build Plate</strong>
-                        <span>Click <b>+ Add</b> on any design to nest it on your bed (+5 ADA per verified design)</span>
+                    <div id="qcBedCanvas" class="qc-bed-canvas qc-bed-3d-wrap" aria-label="Interactive 3D 220 by 220 millimeter printer build plate preview">
+                      <canvas id="qcBed3DCanvas" class="qc-bed-3d-canvas"></canvas>
+                      <div class="qc-bed-3d-toolbar">
+                        <button id="btnQcBed3DView" type="button" class="qc-bed-3d-btn active">3D</button>
+                        <button id="btnQcBedTopView" type="button" class="qc-bed-3d-btn">Top</button>
+                        <button id="btnQcBedSpin" type="button" class="qc-bed-3d-btn active">Spin</button>
+                        <button id="btnQcBedReset" type="button" class="qc-bed-3d-btn">Reset</button>
+                      </div>
+                      <div id="qcBedLoadingPill" class="qc-bed-loading-pill" style="display:none">Loading 3D meshes...</div>
+                      <div id="qcBedEmptyState" class="qc-bed-empty qc-bed-empty-float">
+                        <strong>Empty 220 &times; 220 mm Build Plate</strong>
+                        <span>Click <b>+ Add</b> on the right to drop real 3D parts onto this single plate (drag to orbit, scroll to zoom)</span>
                       </div>
                     </div>
-                    <div class="qc-bed-front-bezel">FRONT EDGE &middot; 220 &times; 220 mm</div>
+                    <div class="qc-bed-front-bezel">SINGLE PLATE &middot; 220 &times; 220 mm PEI &middot; DRAG TO ORBIT</div>
                   </div>
 
                   <div class="qc-plate-telemetry">
                     <div class="qc-tel-cell">
-                      <span>Bed Area</span>
+                      <span>Bed Used</span>
                       <strong id="qcTelArea" class="num">0%</strong>
                       <div class="qc-tel-bar"><div id="qcTelAreaFill" style="width:0%"></div></div>
                     </div>
@@ -1179,7 +1180,7 @@
                     <span id="btnDownloadTestPlateLbl">Add Designs to Create Test Plate (.ZIP)</span>
                   </button>
                   <div id="testBedChips" class="test-bed-chips" style="margin-top:8px"></div>
-                  <div id="testBedHint" class="qc-bed-hint" style="margin-top:4px">Unzip &rarr; drag STLs into Bambu Studio, OrcaSlicer, PrusaSlicer, or Anycubic Slicer &rarr; print &rarr; upload 1 bed photo below.</div>
+                  <div id="testBedHint" class="qc-bed-hint" style="margin-top:4px">Fill one 220 &times; 220 mm plate &rarr; download .ZIP &rarr; slice &amp; print &rarr; upload 1 bed photo below.</div>
                 </div>
 
                 <!-- RIGHT: FULL-CATALOG PICKER (5,000+ DESIGNS) -->
@@ -1198,7 +1199,7 @@
                     </div>
                     <div class="catalog-picker-meta">
                       <span id="opQcMatchMeta">Loading full catalog...</span>
-                      <button id="btnQcQuickFill" class="btn-qc-quickfill" type="button">+ Quick Fill 3 Parts</button>
+                      <button id="btnQcQuickFill" class="btn-qc-quickfill" type="button" title="Auto-pack designs that fit cleanly on one 220x220 mm bed">+ Auto-Fill Plate</button>
                     </div>
                     <div id="opQcSearchResults" class="catalog-picker-list qc-tall-list"></div>
                   </div>
@@ -2325,8 +2326,8 @@
   </div>
 
   <script src="/riverark-qr.js"></script>
-  <script src="/stl-viewer.js?v=20261225d"></script>
-  <script type="module" src="/cardano-tx.js?v=20261225d"></script>
-  <script src="/app.js?v=20261225d"></script>
+  <script src="/stl-viewer.js?v=20261226a"></script>
+  <script type="module" src="/cardano-tx.js?v=20261226a"></script>
+  <script src="/app.js?v=20261226a"></script>
 </body>
 </html>
