@@ -14,7 +14,8 @@
     "withdraw": "tsx index.ts withdraw"
   },
   "dependencies": {
-    "@lucid-evolution/lucid": "^0.4.29"
+    "@lucid-evolution/lucid": "^0.4.29",
+    "@noble/hashes": "^1.7.1"
   },
   "devDependencies": {
     "tsx": "^4.19.0",

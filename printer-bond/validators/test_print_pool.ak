@@ -200,11 +200,20 @@ validator test_print_pool(params: PoolParams) {
         let cont = find_continuing_pool_output(tx.outputs, own_address)
         expect InlineDatum(raw) = cont.datum
         expect out_datum: PoolDatum = raw
+        let expected_non_ada =
+          if is_ada_pool {
+            assets.without_lovelace(own_input.output.value)
+          } else {
+            assets.without_lovelace(own_input.output.value)
+              |> assets.add(datum.asset_policy_id, datum.asset_name, added_lovelace)
+          }
         and {
           signed_by_sponsor?,
           (added_lovelace > 0)?,
+          (cont.reference_script == None)?,
           (quantity_of(cont.value, datum.asset_policy_id, datum.asset_name) >= in_asset_qty + added_lovelace)?,
           (lovelace_of(cont.value) >= in_lovelace)?,
+          (assets.without_lovelace(cont.value) == expected_non_ada)?,
           (out_datum == datum)?,
         }
       }
@@ -247,26 +256,58 @@ validator test_print_pool(params: PoolParams) {
             datum.asset_name,
           ) >= reward_lovelace
         let remaining = in_asset_qty - reward_lovelace
+        let in_non_ada = assets.without_lovelace(own_input.output.value)
+        // H6: Native-asset pools ALWAYS keep a continuing UTxO (preserving all sponsor ADA
+        // and every other token); ADA pools keep a continuing UTxO whenever >= 2 ADA remains
+        // OR any piggybacked native assets exist on the UTxO.
         let needs_continuing =
           if is_ada_pool {
-            remaining >= 2_000_000
+            remaining >= 2_000_000 || in_non_ada != assets.zero
           } else {
-            remaining > 0
+            True
           }
         let cont_ok =
           if needs_continuing {
             let cont = find_continuing_pool_output(tx.outputs, own_address)
             expect InlineDatum(raw) = cont.datum
             expect out_datum: PoolDatum = raw
+            let expected_non_ada =
+              if is_ada_pool {
+                in_non_ada
+              } else {
+                in_non_ada
+                  |> assets.add(
+                      datum.asset_policy_id,
+                      datum.asset_name,
+                      -reward_lovelace,
+                    )
+              }
+            let min_cont_lovelace =
+              if is_ada_pool {
+                remaining
+              } else {
+                in_lovelace
+              }
             and {
-              (quantity_of(cont.value, datum.asset_policy_id, datum.asset_name) >= remaining)?,
-              (is_ada_pool || lovelace_of(cont.value) >= 2_000_000)?,
+              (cont.reference_script == None)?,
+              (lovelace_of(cont.value) >= min_cont_lovelace)?,
+              (assets.without_lovelace(cont.value) == expected_non_ada)?,
+              (quantity_of(cont.value, datum.asset_policy_id, datum.asset_name) == remaining)?,
               (out_datum.claim_nonce == datum.claim_nonce + 1)?,
               (out_datum.total_claimed_lovelace == datum.total_claimed_lovelace + reward_lovelace)?,
               (out_datum.claims_paid == datum.claims_paid + 1)?,
               (out_datum.asset_policy_id == datum.asset_policy_id)?,
               (out_datum.asset_name == datum.asset_name)?,
             }
+          } else if remaining > 0 {
+            // H6: Return any sub-min-UTxO ADA remainder on final ADA pool claim to sponsor_pkh.
+            asset_paid_to_pkh_tagged(
+              tx.outputs,
+              params.sponsor_pkh,
+              own_ref,
+              #"",
+              #"",
+            ) >= remaining
           } else {
             True
           }
@@ -737,6 +778,81 @@ test fund_native_asset_pool_requires_sponsor_and_preserves_asset_datum() {
     pool_test_params(),
     Some(datum),
     FundPool { added_lovelace: 50_000_000 },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_piggybacked_token_theft_on_ada_pool() fail {
+  // H6: An ADA pool UTxO carrying a piggybacked native token must preserve that token.
+  let policy = #"c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad"
+  let token = #"0014df105553444d"
+  let datum = pool_base_datum()
+  let next_datum = pool_next_datum_ada()
+  let in_val =
+    assets.from_lovelace(100_000_000) |> assets.add(policy, token, 10_000_000)
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, pool_test_ref())
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [
+        Input {
+          output_reference: pool_test_ref(),
+          output: Output {
+            address: pool_test_addr(),
+            value: in_val,
+            datum: InlineDatum(datum),
+            reference_script: None,
+          },
+        },
+      ],
+      outputs: [make_pool_output(next_datum, 95_000_000), op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
+      signature: pool_test_claim_sig,
+    },
+    pool_test_ref(),
+    tx,
+  )
+}
+
+test claim_bounty_rejects_reference_script_attachment() fail {
+  // H6: Attaching a reference script to the continuing pool UTxO must FAIL!
+  let datum = pool_base_datum()
+  let next_datum = pool_next_datum_ada()
+  let op_out = make_tagged_payout(pool_test_operator_pkh, 5_000_000, pool_test_ref())
+  let griefed_cont =
+    Output {
+      address: pool_test_addr(),
+      value: assets.from_lovelace(95_000_000),
+      datum: InlineDatum(next_datum),
+      reference_script: Some(pool_test_script_hash),
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_pool_input(datum, 100_000_000)],
+      outputs: [griefed_cont, op_out],
+      validity_range: interval.between(pool_test_now - 60_000, pool_test_now),
+    }
+  test_print_pool.spend(
+    pool_test_params(),
+    Some(datum),
+    ClaimTestPrintBounty {
+      operator_pkh: pool_test_operator_pkh,
+      reward_lovelace: 5_000_000,
+      evidence_hash: pool_test_evidence_hash,
+      expires_at: pool_test_expires_at,
+      signature: pool_test_claim_sig,
+    },
     pool_test_ref(),
     tx,
   )

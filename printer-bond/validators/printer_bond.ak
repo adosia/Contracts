@@ -25,11 +25,35 @@ use printer_bond/types.{
 fn expected_protocol_stake_cred(
   protocol_stake_key_hash: VerificationKeyHash,
 ) -> Option<address.StakeCredential> {
-  if bytearray.length(protocol_stake_key_hash) == 28 {
+  // L11: Reject malformed non-empty staking key hashes instead of silently disabling staking.
+  let len = bytearray.length(protocol_stake_key_hash)
+  if len == 28 {
     Some(address.Inline(address.VerificationKey(protocol_stake_key_hash)))
   } else {
+    expect len == 0
     None
   }
+}
+
+/// H16: Ensure no other script-locked UTxOs are spent in the same transaction
+/// so two validator deployments cannot share a single `tx.treasury_donation` or `tx.fee`.
+fn no_other_script_inputs(
+  inputs: List<Input>,
+  own_ref: OutputReference,
+) -> Bool {
+  list.all(
+    inputs,
+    fn(i) {
+      if i.output_reference == own_ref {
+        True
+      } else {
+        when i.output.address.payment_credential is {
+          VerificationKey(_) -> True
+          Script(_) -> False
+        }
+      }
+    },
+  )
 }
 
 /// Verify `value` holds EXACTLY ONE token under `own_policy` and that it is
@@ -176,7 +200,11 @@ validator printer_bond(params: BondParams) {
     // 4. Operator must sign registration, lock >= min_bond_lovelace (+ min-UTxO),
     //    respect field length bounds, and initialize clean reputation counters.
     let valid_initial_state =
-      list.has(self.extra_signatories, datum.operator_pkh) && bytearray.length(
+      ref_out.reference_script == None && assets.without_lovelace(ref_out.value) == assets.from_asset(
+        policy_id,
+        ref_name,
+        1,
+      ) && list.has(self.extra_signatories, datum.operator_pkh) && bytearray.length(
         datum.operator_pkh,
       ) == 28 && bytearray.length(datum.machine_id) > 0 && bytearray.length(
         datum.machine_id,
@@ -226,6 +254,14 @@ validator printer_bond(params: BondParams) {
         ref_name,
       )
     let next = expect_printer_datum(continuing)
+
+    // M4: Reject dust-token griefing and reference-script attachment on continuing bond UTxOs.
+    expect continuing.reference_script == None
+    expect assets.without_lovelace(continuing.value) == assets.from_asset(
+      own_policy,
+      ref_name,
+      1,
+    )
 
     let in_lovelace = lovelace_of(own_input.output.value)
     let out_lovelace = lovelace_of(continuing.value)
@@ -383,6 +419,7 @@ validator printer_bond(params: BondParams) {
           }
 
         and {
+          no_other_script_inputs(self.inputs, own_ref)?,
           (count > 0)?,
           (upper <= expires_at)?,
           (bytearray.length(designer_pkh) == 28)?,
@@ -443,6 +480,7 @@ validator printer_bond(params: BondParams) {
           }
 
         and {
+          no_other_script_inputs(self.inputs, own_ref)?,
           (slash_lovelace > 0)?,
           (datum.bond_lovelace > 0)?,
           (upper <= expires_at)?,
@@ -525,6 +563,7 @@ validator printer_bond(params: BondParams) {
           }
 
         and {
+          no_other_script_inputs(self.inputs, own_ref)?,
           (bounty_lovelace > 0)?,
           (treasury_lovelace > 0)?,
           ratio_ok?,
@@ -1978,6 +2017,113 @@ test mint_rejects_two_ref_nfts_in_same_bond_output() fail {
     test_params(),
     RegisterPrinter { seed_utxo: seed },
     test_policy_id,
+    tx,
+  )
+}
+
+test slash_rejects_other_script_input_treasury_sharing() fail {
+  // H16: Spending a second script input in the same Slash tx must FAIL so two
+  // deployments cannot share a single `tx.treasury_donation`.
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      bond_lovelace: 450_000_000,
+      jobs_missed: 1,
+      attestation_nonce: 1,
+      last_attestation_hash: test_order_hash,
+    }
+  let other_script_in =
+    Input {
+      output_reference: OutputReference {
+        transaction_id: #"7777777777777777777777777777777777777777777777777777777777777777",
+        output_index: 0,
+      },
+      output: Output {
+        address: Address {
+          payment_credential: Script(#"55555555555555555555555555555555555555555555555555555555"),
+          stake_credential: None,
+        },
+        value: assets.from_lovelace(10_000_000),
+        datum: transaction.NoDatum,
+        reference_script: None,
+      },
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000), other_script_in],
+      outputs: [make_bond_output(test_script_addr(), d1, 452_000_000)],
+      validity_range: interval.between(test_now - 60_000, test_now),
+      treasury_donation: Some(50_000_000),
+    }
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    Slash {
+      order_hash: test_order_hash,
+      slash_lovelace: 50_000_000,
+      expires_at: test_expires_at,
+      signature: test_slash_sig,
+    },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test spend_rejects_foreign_dust_token_on_continuing_bond() fail {
+  // M4: Injecting a foreign dust token onto the continuing bond UTxO must FAIL.
+  let d0 = base_datum()
+  let d1 =
+    PrinterDatum {
+      ..d0,
+      bond_lovelace: 600_000_000,
+    }
+  let dust_out =
+    Output {
+      address: test_script_addr(),
+      value: make_bond_value(602_000_000)
+        |> assets.add(#"99999999999999999999999999999999999999999999999999999999", #"64757374", 1),
+      datum: InlineDatum(d1),
+      reference_script: None,
+    }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [dust_out],
+      extra_signatories: [test_operator_pkh],
+    }
+  printer_bond.spend(
+    test_params(),
+    Some(d0),
+    TopUp { added_lovelace: 100_000_000 },
+    test_seed_ref(),
+    tx,
+  )
+}
+
+test malformed_protocol_stake_key_hash_fails() fail {
+  // L11: A non-empty protocol_stake_key_hash with length != 28 must FAIL.
+  let bad_params =
+    BondParams {
+      ..test_params(),
+      protocol_stake_key_hash: #"1234",
+    }
+  let d0 = base_datum()
+  let d1 = PrinterDatum { ..d0, bond_lovelace: 600_000_000 }
+  let tx =
+    Transaction {
+      ..transaction.placeholder,
+      inputs: [make_bond_input(d0, 502_000_000)],
+      outputs: [make_bond_output(test_script_addr(), d1, 602_000_000)],
+      extra_signatories: [test_operator_pkh],
+    }
+  printer_bond.spend(
+    bad_params,
+    Some(d0),
+    TopUp { added_lovelace: 100_000_000 },
+    test_seed_ref(),
     tx,
   )
 }

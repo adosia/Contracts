@@ -21,7 +21,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
+import { blake2b } from "@noble/hashes/blake2b";
 import {
   Constr,
   Data,
@@ -54,7 +54,9 @@ function deriveAssetSuffix(txHash: string, outputIndex: number): string {
   const idxBuf = Buffer.alloc(4);
   idxBuf.writeUInt32BE(outputIndex, 0);
   const raw = Buffer.concat([Buffer.from(txHash, "hex"), idxBuf]);
-  return crypto.createHash("blake2b512").update(raw).digest().subarray(0, 28).toString("hex");
+  // M16: Must match Aiken's `bytearray.take(blake2b_256(raw), 28)`:
+  // BLAKE2b-256 (dkLen=32) truncated to 28 bytes (NOT BLAKE2b-512!).
+  return Buffer.from(blake2b(raw, { dkLen: 32 }).subarray(0, 28)).toString("hex");
 }
 
 function encodePrinterDatum(d: {
@@ -267,7 +269,10 @@ async function main() {
     );
     const royaltyLov = BigInt(att.royalty_lovelace || 0);
     const oracleFeeLov = BigInt(att.oracle_fee_lovelace || 0);
+    const treasuryLov = BigInt(att.treasury_lovelace || 0);
+    const minTxFeeLov = BigInt(att.min_tx_fee_lovelace || 0);
     const expiresAt = BigInt(att.expires_at);
+    // H7: Canonical 10-field RecordShipmentWithRoyalty v3 redeemer
     const redeemer = Data.to(
       new Constr(2, [
         BigInt(att.count),
@@ -276,6 +281,8 @@ async function main() {
         royaltyLov,
         att.oracle_fee_pkh,
         oracleFeeLov,
+        treasuryLov,
+        minTxFeeLov,
         expiresAt,
         att.signature_hex,
       ])
@@ -311,11 +318,27 @@ async function main() {
       }
     }
 
+    if (treasuryLov > 0n) {
+      const tbAny = txBuilder as any;
+      if (typeof tbAny.addTreasuryDonation === "function") {
+        txBuilder = tbAny.addTreasuryDonation(treasuryLov);
+      } else if (typeof tbAny.donateToTreasury === "function") {
+        txBuilder = tbAny.donateToTreasury(treasuryLov);
+      } else {
+        throw new Error(
+          `Lucid version does not support addTreasuryDonation required for treasury_lovelace=${treasuryLov.toString()}`
+        );
+      }
+    }
+
     if (att.tx_metadata_6810) {
       txBuilder = txBuilder.attachMetadata(6810, att.tx_metadata_6810);
     }
 
-    const tx = await txBuilder.complete();
+    const tx =
+      minTxFeeLov > 0n
+        ? await (txBuilder as any).complete({ setFee: minTxFeeLov })
+        : await txBuilder.complete();
     const txHash = await (await tx.sign.withWallet().complete()).submit();
     console.log(
       JSON.stringify(
@@ -326,6 +349,8 @@ async function main() {
           count: att.count,
           royaltyLovelace: royaltyLov.toString(),
           oracleFeeLovelace: oracleFeeLov.toString(),
+          treasuryLovelace: treasuryLov.toString(),
+          minTxFeeLovelace: minTxFeeLov.toString(),
         },
         null,
         2
