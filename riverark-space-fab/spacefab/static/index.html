@@ -1101,7 +1101,7 @@
               <span class="shop-tab-pill ok">+5 ADA</span>
             </button>
             <button id="qcTabBtn-claim" class="shop-subtab" type="button" role="tab" aria-selected="false" data-qc-tab="claim">
-              <span>Claim ADA</span>
+              <span id="qcTabLbl-claim">Claim Rewards</span>
               <span id="qcTabPill-claim" class="shop-tab-pill" style="display:none"></span>
             </button>
             <button id="qcTabBtn-history" class="shop-subtab" type="button" role="tab" aria-selected="false" data-qc-tab="history">
@@ -1273,14 +1273,15 @@
             </div>
           </div>
 
-          <!-- 2. CLAIM EARNED ADA & NATIVE ASSETS -->
+          <!-- 2. CLAIM VERIFIED CONTRACT REWARDS -->
           <div id="qcSection-claim" class="panel shop-card qc-tab-pane" data-qc-pane="claim">
             <div class="panel-head" style="margin-bottom:14px">
               <div>
-                <h2>Claim Earned ADA &amp; Native Tokens</h2>
-                <p>Claim your verified test-print ADA and Cardano native assets (USDM, HOSKY, NIGHT, ADO, etc.) to your wallet, Account Bond, or Wallet B gas.</p>
+                <h2 id="bpClaimHeading">Claim Verified Rewards</h2>
+                <p id="bpClaimSubtitle">Loading contract balances...</p>
               </div>
             </div>
+            <div id="bpContractAvailBox" class="bp-claimable-assets-box" style="display:none;margin-bottom:10px"></div>
             <div id="bpClaimableAssetsBox" class="bp-claimable-assets-box" style="display:none;margin-bottom:14px"></div>
             <div class="field-grid" style="margin-bottom:14px">
               <div>

@@ -3023,15 +3023,67 @@
       }
     }
 
-    var claimAssetsBox = document.getElementById('bpClaimableAssetsBox');
+    var fundedContractPools = pools.filter(function (p) { return Number(p.available_amount || 0) > 0; });
+    var myClaimableAda = Number((pool && pool.my_claimable_ada) || 0);
     var claimableAssets = (pool && pool.my_claimable_assets) || [];
-    if (claimAssetsBox) {
-      if (claimableAssets.length) {
-        claimAssetsBox.style.display = 'flex';
-        claimAssetsBox.innerHTML = '<span style="font-size:0.76rem;color:#86efac;font-weight:700;align-self:center">Claimable Native Tokens:</span>' +
-          claimableAssets.map(function (a) {
-            return '<span class="badge green num">+' + escapeHtml(fmtTokenAmt(a.amount)) + ' ' + escapeHtml(a.ticker) + '</span>';
+
+    var activeTickers = [];
+    fundedContractPools.forEach(function (p) {
+      if (p.ticker && activeTickers.indexOf(p.ticker) === -1) activeTickers.push(p.ticker);
+    });
+    if (myClaimableAda > 0 && activeTickers.indexOf('ADA') === -1) activeTickers.unshift('ADA');
+    claimableAssets.forEach(function (a) {
+      if (a.ticker && activeTickers.indexOf(a.ticker) === -1) activeTickers.push(a.ticker);
+    });
+
+    var claimHeadingEl = document.getElementById('bpClaimHeading');
+    var claimSubEl = document.getElementById('bpClaimSubtitle');
+    var claimTabLblEl = document.getElementById('qcTabLbl-claim');
+    if (claimHeadingEl) {
+      if (activeTickers.length === 1) {
+        claimHeadingEl.textContent = 'Claim Earned ' + activeTickers[0];
+      } else if (activeTickers.length > 1) {
+        claimHeadingEl.textContent = 'Claim Earned ' + activeTickers.join(' & ');
+      } else {
+        claimHeadingEl.textContent = 'Claim Verified Rewards';
+      }
+    }
+    if (claimTabLblEl) {
+      claimTabLblEl.textContent = (activeTickers.length === 1) ? ('Claim ' + activeTickers[0]) : 'Claim Rewards';
+    }
+    if (claimSubEl) {
+      if (fundedContractPools.length || myClaimableAda > 0 || claimableAssets.length) {
+        claimSubEl.textContent = 'Send your verified rewards to your Cardano wallet, Account Bond, or Wallet B gas.';
+      } else {
+        claimSubEl.textContent = 'No reward balances are currently funded in the bounty contract.';
+      }
+    }
+
+    var contractAvailBox = document.getElementById('bpContractAvailBox');
+    if (contractAvailBox) {
+      if (fundedContractPools.length) {
+        contractAvailBox.style.display = 'flex';
+        contractAvailBox.innerHTML = '<span style="font-size:0.76rem;color:#93c5fd;font-weight:700;align-self:center">Available in Contract:</span>' +
+          fundedContractPools.map(function (p) {
+            return '<span class="badge blue num">' + escapeHtml(fmtTokenAmt(p.available_amount)) + ' ' + escapeHtml(p.ticker) + '</span>';
           }).join('');
+      } else {
+        contractAvailBox.style.display = 'none';
+      }
+    }
+
+    var claimAssetsBox = document.getElementById('bpClaimableAssetsBox');
+    if (claimAssetsBox) {
+      if (myClaimableAda > 0 || claimableAssets.length) {
+        var myPills = [];
+        if (myClaimableAda > 0) {
+          myPills.push('<span class="badge green num">+' + escapeHtml(fmtTokenAmt(myClaimableAda)) + ' ADA</span>');
+        }
+        claimableAssets.forEach(function (a) {
+          myPills.push('<span class="badge green num">+' + escapeHtml(fmtTokenAmt(a.amount)) + ' ' + escapeHtml(a.ticker) + '</span>');
+        });
+        claimAssetsBox.style.display = 'flex';
+        claimAssetsBox.innerHTML = '<span style="font-size:0.76rem;color:#86efac;font-weight:700;align-self:center">Your Claimable Balance:</span>' + myPills.join('');
       } else {
         claimAssetsBox.style.display = 'none';
       }
